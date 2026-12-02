@@ -872,7 +872,10 @@ module.exports = async function handler(req, res) {
 
   for (var [league, config] of Object.entries(EVENT_LEAGUES)) {
     console.log('Processing ' + league + '...');
-    var leagueActive = config.frozenUntilDraft ? isGolfActive(seasonYear, majorWindow) : isActive(config);
+    // Golf's start is the draft (fy_start) even when fy_end is missing and
+    // majorWindow couldn't be built.
+    var golfWindow = majorWindow || (season.fy_start ? { start: String(season.fy_start).slice(0, 10) } : null);
+    var leagueActive = config.frozenUntilDraft ? isGolfActive(seasonYear, golfWindow) : isActive(config);
     if (!leagueActive) {
       // Frozen: base and bonus stay exactly as they are. Breakdown rows are
       // still synced, since they're display-only and their points come

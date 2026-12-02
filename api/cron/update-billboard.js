@@ -858,7 +858,13 @@ module.exports = async function handler(req, res) {
   // here, before ranking, so a locked song's weeks count toward the total.
   var { data: currentSongRows, error: currentSongErr } = await supabase
     .from('music_songs').select('pick_id, title, weeks, num_one_weeks, note').in('pick_id', picks.map(function(p) { return p.id; }));
-  if (currentSongErr) console.error('  Could not read current songs, locks not applied this run:', currentSongErr.message);
+  // Fail closed: without the stored songs, the rewrite below would drop
+  // locked rows and the ranking would miss their weeks. Stop before any
+  // write; the chart cache above is already saved and the next run retries.
+  if (currentSongErr) {
+    console.error('  Could not read current songs; skipping Musician scoring this run so locked songs aren\'t lost:', currentSongErr.message);
+    return res.status(500).json({ error: 'Could not read music_songs; Musician scoring skipped this run', detail: currentSongErr.message });
+  }
   var currentSongsByPick = {};
   (currentSongRows || []).forEach(function(row) { (currentSongsByPick[row.pick_id] = currentSongsByPick[row.pick_id] || []).push(row); });
   Object.values(artistStats).forEach(function(st) {
@@ -866,7 +872,7 @@ module.exports = async function handler(req, res) {
     var fresh = st.songs.map(function(sg) {
       return { title: sg.title, weeks: sg.weeks, num_one_weeks: sg.numOneWeeks, note: sg.numOneWeeks > 0 ? sg.numOneWeeks + ' week' + (sg.numOneWeeks > 1 ? 's' : '') + ' at #1' : null };
     });
-    var result = currentSongErr ? { rows: fresh, kept: 0, moved: 0 } : applyRowLocks({
+    var result = applyRowLocks({
       current: (currentSongsByPick[st.id] || []).map(function(r) { return { title: r.title, weeks: Number(r.weeks) || 0, num_one_weeks: Number(r.num_one_weeks) || 0, note: r.note }; }),
       next: fresh,
       keyOf: function(sg) { return String(sg.title || '').toLowerCase(); },

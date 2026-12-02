@@ -519,6 +519,7 @@ module.exports = async function handler(req, res) {
     var oscarCategoryResults = oscarWikitext ? computeOscarCategoryResults(oscarWikitext, OSCAR_CATEGORIES[category]) : [];
 
     var rankings = [];
+    var filmReadFailed = false;
  
     for (var pick of picks) {
       var actorName = pick.pick, ownerName = memberNameById[pick.member_id] || pick.member_id;
@@ -601,7 +602,17 @@ module.exports = async function handler(req, res) {
  
       if (filmResults.length > 0) {
         var tmdbTitles = filmResults.map(function(f) { return f.title.toLowerCase(); });
-        var { data: currentFilms } = await supabase.from('film_entries').select('*').eq('pick_id', pick.id);
+        var { data: currentFilms, error: currentFilmsErr } = await supabase.from('film_entries').select('*').eq('pick_id', pick.id);
+        // Fail closed: without the stored rows, the rewrite below would drop
+        // locked films and hand-added (non-TMDB) films alike, and this
+        // pick's total would be wrong. Leave its films untouched and skip
+        // this category's base/bonus writes this run (see below).
+        if (currentFilmsErr) {
+          console.error('    ' + ownerName + ': could not read current films, leaving them untouched this run:', currentFilmsErr.message);
+          filmReadFailed = true;
+          rankings.push({ member: pick.member_id, pick: actorName, totalScore: 0, films: [], status: 'film read failed' });
+          continue;
+        }
         var preservedFilms = (currentFilms || []).filter(function(f) { return !tmdbTitles.includes(f.title.toLowerCase()); }).map(function(f) { return { title: f.title, releaseDate: f.release_date, bo: Number(f.box_office) || 0, rt: Number(f.rotten_tom) || 0, score: Number(f.score) || 0, note: f.note }; });
         var freshRows = filmResults.concat(preservedFilms).map(function(f) { return { title: f.title, release_date: f.releaseDate || '', box_office: f.bo, rotten_tom: f.rt, score: f.score, note: f.note || null }; });
 
@@ -654,6 +665,12 @@ module.exports = async function handler(req, res) {
     }
  
     // Sort descending by totalScore, then apply tiebreaker
+    if (filmReadFailed) {
+      console.error('  ' + category + ': a film read failed, so this ranking is incomplete; skipping base/bonus writes for ' + category + ' this run');
+      results[category] = { status: 'skipped', reason: 'film read failed for at least one pick; base/bonus not updated this run' };
+      continue;
+    }
+
     rankings.sort(function(a, b) { return b.totalScore - a.totalScore; });
     rankings = assignBasePointsWithTiebreaker(rankings, picks.length);
  
