@@ -40,12 +40,18 @@
  */
 // Loose title comparison, used only to pair a locked row whose title the
 // commissioner edited with the provider row it came from (so that row isn't
-// added back alongside it): ignores case, punctuation and parenthetical
-// suffixes (so "Song X" and "Song X (feat. Y)" compare equal), then accepts
+// added back alongside it): ignores case, punctuation and featured-artist
+// credits (so "Song X" and "Song X (feat. Y)" compare equal), then accepts
 // only a near-identical spelling (a small typo fix). No "one title contains
 // the other" rule: "Dune" and "Dune: Part Two" are different films.
 function normTitle(t) {
-  return String(t || '').toLowerCase().replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/[^a-z0-9]+/g, ' ').trim();
+  // Only credit annotations are dropped ("(feat. Y)", "[with Y]", " ft. Y").
+  // Other qualifiers ("(Remix)", "(Live)", "(Taylor's Version)") mark a
+  // different work and must keep the titles apart.
+  return String(t || '').toLowerCase()
+    .replace(/[\(\[]\s*(feat\.?|ft\.?|featuring|with)\b[^\)\]]*[\)\]]/g, ' ')
+    .replace(/\s(feat\.?|ft\.?|featuring)\s.*$/, ' ')
+    .replace(/[^a-z0-9]+/g, ' ').trim();
 }
 function editDistance(a, b) {
   var prev = [], cur, i, j;
