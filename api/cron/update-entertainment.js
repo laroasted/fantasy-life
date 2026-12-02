@@ -613,7 +613,16 @@ module.exports = async function handler(req, res) {
           rankings.push({ member: pick.member_id, pick: actorName, totalScore: 0, films: [], status: 'film read failed' });
           continue;
         }
-        var preservedFilms = (currentFilms || []).filter(function(f) { return !tmdbTitles.includes(f.title.toLowerCase()); }).map(function(f) { return { title: f.title, releaseDate: f.release_date, bo: Number(f.box_office) || 0, rt: Number(f.rotten_tom) || 0, score: Number(f.score) || 0, note: f.note }; });
+        // Locked films are left out here: applyRowLocks keeps them itself, and
+        // pairs a renamed locked film with TMDB's copy under the original
+        // title. Carrying it over as a "hand-added" film first would make it
+        // look already present, so TMDB's copy would be written too and the
+        // film counted twice.
+        var filmLockedAt = function(i) {
+          return !!locks[category + '|' + ownerName + '|row' + i] ||
+            ['title', 'date', 'bo', 'rt', 'note'].some(function(k) { return !!locks[category + '|' + ownerName + '|d' + i + '|' + k]; });
+        };
+        var preservedFilms = (currentFilms || []).filter(function(f, i) { return !filmLockedAt(i) && !tmdbTitles.includes(f.title.toLowerCase()); }).map(function(f) { return { title: f.title, releaseDate: f.release_date, bo: Number(f.box_office) || 0, rt: Number(f.rotten_tom) || 0, score: Number(f.score) || 0, note: f.note }; });
         var freshRows = filmResults.concat(preservedFilms).map(function(f) { return { title: f.title, release_date: f.releaseDate || '', box_office: f.bo, rotten_tom: f.rt, score: f.score, note: f.note || null }; });
 
         // Commissioner locks from Settings (row and per-field) survive the
