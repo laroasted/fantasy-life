@@ -140,7 +140,9 @@ export function rerankAutoCategory(newCats, newDetail, cat, log, locks) {
   var mm = memberMetrics[ri];
   var newBase = tiedBase[ri];
   var oldBase = mm.entry.base;
-  if (locks && locks[cat + "|" + mm.owner + "|base"]) continue;
+  // Country has one lock, on the GDP field, and update-country.js treats
+  // it as guarding base too, so honor it the same way here.
+  if (locks && (locks[cat + "|" + mm.owner + "|base"] || (cat === "Country" && locks["Country|" + mm.owner + "|gdp"]))) continue;
   if (oldBase !== newBase) {
    log.push(cat + ' \u2014 ' + mm.owner + ': base auto-recalculated ' + oldBase + ' \u2192 ' + newBase + ' (metric: ' + (mm.metric === null ? 'none' : Math.round(mm.metric * 100) / 100) + ')');
    mm.entry.base = newBase;

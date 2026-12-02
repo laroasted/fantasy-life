@@ -81,6 +81,11 @@ Golf's four majors (April to July) always fall inside one window.
 ESPN and keeps only events dated inside it. If the active season has no
 `fy_start`/`fy_end`, it falls back to the calendar year.
 
+If any part of the read fails (a calendar year, or one major's
+leaderboard), the run writes no Tennis/Golf bonus or breakdown row at all:
+partial totals would lower the bonus of someone whose major didn't load.
+Everything stays as it was until a complete read.
+
 When the source was read successfully, two cleanups keep a season from
 carrying the previous window's results:
 

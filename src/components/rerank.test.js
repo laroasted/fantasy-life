@@ -27,3 +27,10 @@ test("a locked base is left alone but still holds its place in the ranking", () 
   rerankAutoCategory(s.cats, s.detail, "Country", [], { "Country|A|base": true });
   expect([baseOf(s, "A"), baseOf(s, "B"), baseOf(s, "C")]).toEqual([9, 2, 1]);
 });
+
+test("Country's GDP lock also protects its base, as in update-country.js", () => {
+  const s = country({ A: 3.0, B: 2.0, C: 1.0 });
+  s.cats.Country[2].base = 7;
+  rerankAutoCategory(s.cats, s.detail, "Country", [], { "Country|C|gdp": true });
+  expect([baseOf(s, "A"), baseOf(s, "B"), baseOf(s, "C")]).toEqual([3, 2, 7]);
+});

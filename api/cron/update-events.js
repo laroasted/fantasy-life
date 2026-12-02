@@ -413,7 +413,11 @@ async function fetchGolfMajorBonus(win) {
       try {
         var lbUrl = 'https://site.api.espn.com/apis/site/v2/sports/golf/pga/leaderboard?tournamentId=' + major.id;
         var lres = await fetch(lbUrl, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
-        if (!lres.ok) continue;
+        // A major ESPN lists as finished but whose leaderboard can't be read
+        // would otherwise look "not yet played", and the stale-bonus cleanup
+        // could clear a real result during an outage. Treat the whole read
+        // as failed instead.
+        if (!lres.ok) { ok = false; console.error('  Golf major leaderboard HTTP ' + lres.status + ' for ' + major.name); continue; }
         var ldata = await lres.json();
         var competitors = ldata?.events?.[0]?.competitions?.[0]?.competitors || [];
         var field = [];
@@ -439,10 +443,12 @@ async function fetchGolfMajorBonus(win) {
       } catch (err) { ok = false; console.error('  Golf major leaderboard fetch failed for ' + major.name + ':', err.message); }
     }
   } catch (err) { console.error('  Golf major scoreboard fetch failed:', err.message); }
-  if (ok) {
-    var played = events.map(function (e) { return e.label; });
-    GOLF_MAJORS.forEach(function (def) { if (played.indexOf(def.label) === -1) events.push(pendingMajorEvent(def)); });
-  }
+  // An incomplete read (any year or any leaderboard failed) writes nothing:
+  // partial totals would lower the bonus of someone whose major didn't
+  // load, so leave every stored bonus and row as it is until a full read.
+  if (!ok) return { byAthlete: {}, events: [], ok: false };
+  var played = events.map(function (e) { return e.label; });
+  GOLF_MAJORS.forEach(function (def) { if (played.indexOf(def.label) === -1) events.push(pendingMajorEvent(def)); });
   return { byAthlete: byGolfer, events: events, ok: ok };
 }
 
@@ -515,10 +521,10 @@ async function fetchTennisMajorBonus(win) {
   var events = Object.keys(finalists).map(function (k) { return finalists[k]; })
     .filter(function (b) { return b.finalSeen; })
     .map(tennisBreakdownEvent);
-  if (ok) {
-    var played = events.map(function (e) { return e.label; });
-    TENNIS_MAJORS.forEach(function (def) { if (played.indexOf(def.label) === -1) events.push(pendingMajorEvent(def)); });
-  }
+  // Same rule as Golf: if either calendar year failed to load, write nothing.
+  if (!ok) return { byAthlete: {}, events: [], ok: false };
+  var played = events.map(function (e) { return e.label; });
+  TENNIS_MAJORS.forEach(function (def) { if (played.indexOf(def.label) === -1) events.push(pendingMajorEvent(def)); });
   return { byAthlete: byPlayer, events: events, ok: ok };
 }
 
