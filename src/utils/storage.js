@@ -608,7 +608,9 @@ try {
   return {
    owner: memberNameById[p.member_id],
    pick: p.pick,
-   gdp: Number(p.metric) || 0,
+   // null when there's no GDP figure, so Settings can rank it last like
+   // update-country.js does (displays still fall back to 0).
+   gdp: p.metric === null || p.metric === undefined ? null : Number(p.metric),
    base: Number(p.base) || 0,
    bonus: Number(p.bonus) || 0,
    total: Number(p.total) || 0,

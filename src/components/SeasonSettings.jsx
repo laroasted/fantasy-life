@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Lock, Trophy } from "lucide-react";
 import { CATEGORY_ORDER, CATEGORY_LABELS, SPORT_CATEGORIES } from "../constants/categories";
+import { OLYMPIC_BONUS, olympicMedalNote } from "../constants/countries";
 import { MEMBER_COLORS } from "../constants/members";
 import { theme, cardStyle, inputStyle, buttonStyle, space, type as typeScale } from "../constants/theme";
 import { track, EVENTS } from "../utils/analytics";
@@ -86,8 +87,11 @@ function LockBtn({ locked, onToggle, size }) {
 // line per base change onto `log`. Shared by applyChanges (after editing
 // rows) and deleteDetailRow (removing a film or song changes the metric
 // too), so both persist a base that matches the rows they persist.
-var AUTO_RANK_CATS = ["Actor", "Actress", "Musician", "Stock"];
-function rerankAutoCategory(newCats, newDetail, cat, log) {
+var AUTO_RANK_CATS = ["Actor", "Actress", "Musician", "Stock", "Country"];
+// A pick whose base the commissioner has locked keeps it: it still takes
+// its place in the ranking, but its own base isn't rewritten, same as the
+// crons treat a base lock.
+export function rerankAutoCategory(newCats, newDetail, cat, log, locks) {
  var catArr = newCats[cat];
  var detArr = newDetail[cat];
  if (!catArr || !detArr) return;
@@ -102,12 +106,20 @@ function rerankAutoCategory(newCats, newDetail, cat, log) {
    metric = d.songs.reduce(function (s, sg) { return s + (Number(sg.weeks) || 0); }, 0);
   } else if (cat === 'Stock' && d) {
    metric = Number(d.pctChange) || 0;
+  } else if (cat === 'Country') {
+   // A country with no GDP figure ranks last, as in update-country.js.
+   metric = d && d.gdp !== null && d.gdp !== undefined ? Number(d.gdp) : null;
   }
 
   return { owner: entry.owner, metric: metric, entry: entry, detail: d };
  });
 
- memberMetrics.sort(function (a, b) { return b.metric - a.metric; });
+ memberMetrics.sort(function (a, b) {
+  if (a.metric === null && b.metric === null) return 0;
+  if (a.metric === null) return 1;
+  if (b.metric === null) return -1;
+  return b.metric - a.metric;
+ });
 
  // Ties split the points they jointly occupy, e.g. a 2-way tie for
  // 1st–2nd of 12 = (12+11)/2 = 11.5 each, the same rule every scoring
@@ -128,8 +140,11 @@ function rerankAutoCategory(newCats, newDetail, cat, log) {
   var mm = memberMetrics[ri];
   var newBase = tiedBase[ri];
   var oldBase = mm.entry.base;
+  // Country has one lock, on the GDP field, and update-country.js treats
+  // it as guarding base too, so honor it the same way here.
+  if (locks && (locks[cat + "|" + mm.owner + "|base"] || (cat === "Country" && locks["Country|" + mm.owner + "|gdp"]))) continue;
   if (oldBase !== newBase) {
-   log.push(cat + ' \u2014 ' + mm.owner + ': base auto-recalculated ' + oldBase + ' \u2192 ' + newBase + ' (metric: ' + Math.round(mm.metric * 100) / 100 + ')');
+   log.push(cat + ' \u2014 ' + mm.owner + ': base auto-recalculated ' + oldBase + ' \u2192 ' + newBase + ' (metric: ' + (mm.metric === null ? 'none' : Math.round(mm.metric * 100) / 100) + ')');
    mm.entry.base = newBase;
    mm.entry.total = newBase + (mm.entry.bonus || 0);
    if (mm.detail) {
@@ -492,7 +507,7 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
    var removed = arr[idx];
    label = removed.title || removed.round || removed.event || removed.category || "row";
    arr.splice(idx, 1);
-   if (AUTO_RANK_CATS.includes(cat)) rerankAutoCategory(newSeason.categories, newSeason.detailedData, cat, []);
+   if (AUTO_RANK_CATS.includes(cat)) rerankAutoCategory(newSeason.categories, newSeason.detailedData, cat, [], newSeason.locks);
 
    // Every lock on a row AFTER idx needs its own embedded index shifted
    // down by one to keep tracking the row it actually belongs to, now
@@ -616,6 +631,8 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
   });
 
   // 3) Detail field edits
+  var rerankCats = {};
+  var olympicsTouched = [];
   Object.keys(detailEdits).forEach(function (key) {
    var parts = key.split("|");
    var cat = parts[0], owner = parts[1], subArray = parts[2], idxStr = parts[3], field = parts[4];
@@ -624,6 +641,37 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
    var d = (newDetail[cat] || []).find(function (x) { return x.owner === owner; });
    if (!d) return;
    var ct = catType(cat);
+   // Country (GDP %, Olympic medals/rank) and Stock (open/close price) are
+   // single fields per pick, not rows in a list. These edits used to fall
+   // through the array lookup below and be silently dropped, even locally.
+   if (ct === "country" || ct === "stock") {
+    var numVal = parseFloat(newVal);
+    if (isNaN(numVal)) numVal = 0;
+    if (ct === "country" && field === "gdp") {
+     if (Number(d.gdp) !== numVal) {
+      log.push(cat + " \u2014 " + owner + ": GDP % " + d.gdp + " \u2192 " + numVal);
+      d.gdp = numVal;
+      rerankCats[cat] = true;
+     }
+    } else if (ct === "country" && ["gold", "silver", "bronze", "rank"].indexOf(field) !== -1) {
+     d.olympics = d.olympics || { rank: null, gold: 0, silver: 0, bronze: 0, total: 0, pts: 0, note: "" };
+     var oVal = field === "rank" ? (String(newVal).trim() === "" ? null : (parseInt(newVal, 10) || null)) : (parseInt(newVal, 10) || 0);
+     if (d.olympics[field] !== oVal) {
+      log.push(cat + " \u2014 " + owner + ": Olympics " + field + " " + d.olympics[field] + " \u2192 " + oVal);
+      d.olympics[field] = oVal;
+      olympicsTouched.push(d);
+     }
+    } else if (ct === "stock" && (field === "openPrice" || field === "closePrice")) {
+     if (Number(d[field]) !== numVal) {
+      log.push(cat + " \u2014 " + owner + ": " + (field === "openPrice" ? "open" : "close") + " $" + d[field] + " \u2192 $" + numVal);
+      d[field] = numVal;
+      // Same formula as update-stocks.js.
+      d.pctChange = Number(d.openPrice) > 0 ? ((Number(d.closePrice) - Number(d.openPrice)) / Number(d.openPrice)) * 100 : 0;
+      rerankCats[cat] = true;
+     }
+    }
+    return;
+   }
    var arr;
    if (subArray === "grammys") arr = d.grammys;
    else if (subArray === "songs") arr = d.songs;
@@ -639,6 +687,24 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
      arr[idx][field] = parsed;
     }
    }
+  });
+
+  // 3b) Olympic medal edits: total, points, note and bonus follow the same
+  // rules as update-country.js (shared OLYMPIC_BONUS / olympicMedalNote).
+  olympicsTouched.forEach(function (d) {
+   var o = d.olympics;
+   o.total = (Number(o.gold) || 0) + (Number(o.silver) || 0) + (Number(o.bronze) || 0);
+   o.pts = OLYMPIC_BONUS[o.rank] || 0;
+   o.note = olympicMedalNote(o.rank, o.total);
+   var entry = (newCats.Country || []).find(function (x) { return x.owner === d.owner; });
+   if (entry && entry.bonus !== o.pts) {
+    log.push("Country \u2014 " + d.owner + ": bonus " + entry.bonus + " \u2192 " + o.pts + " (Olympics)");
+    entry.bonus = o.pts;
+    entry.total = (entry.base || 0) + o.pts;
+   }
+   d.bonus = o.pts;
+   d.total = (d.base || 0) + o.pts;
+   d.bonusNote = o.pts > 0 ? o.note : "";
   });
 
   // 4) Recalculate film scores after edits
@@ -661,10 +727,15 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
   // (src/utils/seasonEdits.js), and re-ranking an untouched category
   // would rewrite its real base scores as a side effect of, say, an NFL
   // bonus edit.
-  var editedCats = {};
-  Object.keys(detailEdits).forEach(function (key) { editedCats[key.split("|")[0]] = true; });
+  // Country and Stock re-rank only when GDP or a price actually changed
+  // (rerankCats, set above), not on an Olympics-only edit.
+  var editedCats = Object.assign({}, rerankCats);
+  Object.keys(detailEdits).forEach(function (key) {
+   var c = key.split("|")[0];
+   if (c !== "Country" && c !== "Stock") editedCats[c] = true;
+  });
   var autoRankCats = AUTO_RANK_CATS.filter(function (c) { return editedCats[c]; });
-  autoRankCats.forEach(function (cat) { rerankAutoCategory(newCats, newDetail, cat, log); });
+  autoRankCats.forEach(function (cat) { rerankAutoCategory(newCats, newDetail, cat, log, newSeason.locks); });
 
   // 5) Pick swaps
   Object.keys(swaps).forEach(function (key) {
@@ -941,6 +1012,23 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: space.sm }}>
       {["openPrice", "closePrice", "pctChange"].map(function (f) {
        var sKey = editCat + "|" + owner + "|" + f;
+       if (f === "pctChange") {
+        // Derived from open/close (same formula as update-stocks.js), so
+        // it's shown, not edited; it updates as you type a price.
+        var openV = parseFloat(getDetailEdit(editCat, owner, 0, "openPrice") || d.openPrice) || 0;
+        var closeV = parseFloat(getDetailEdit(editCat, owner, 0, "closePrice") || d.closePrice) || 0;
+        var pctV = openV > 0 ? ((closeV - openV) / openV) * 100 : 0;
+        return (
+         <div key={f}>
+          <div style={{ marginBottom: space.xs }}>
+           <label style={{ fontSize: 9, color: theme.dim }}>% Change</label>
+          </div>
+          <div style={{ ...inputStyle, padding: `${space.xs}px ${space.sm}px`, fontSize: typeScale.sm, opacity: 0.75 }}>
+           {(pctV >= 0 ? "+" : "") + pctV.toFixed(2) + "%"}
+          </div>
+         </div>
+        );
+       }
        return (
         <div key={f}>
          <div style={{ display: "flex", justifyContent: "space-between", marginBottom: space.xs }}>

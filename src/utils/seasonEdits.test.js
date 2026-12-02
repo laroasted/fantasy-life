@@ -143,3 +143,70 @@ test("pick swaps are conditioned on the pick they replace", async () => {
   expect(update.pick).toBe("Lando Norris");
   expect(filters).toContainEqual(["pick", "Max Verstappen"]);
 });
+
+describe("Country and Stock single fields", () => {
+  const base = {
+    year: 2026,
+    members: [{ id: "auzy", name: "Auzy" }, { id: "scott", name: "Scott" }],
+    categories: {
+      Country: [{ owner: "Auzy", pick: "USA", base: 6, bonus: 0, total: 6 }],
+      Stock: [{ owner: "Scott", pick: "NVDA", base: 9, bonus: 0, total: 9 }],
+    },
+    detailedData: {
+      Country: [{ owner: "Auzy", pick: "USA", gdp: 2.1, base: 6, bonus: 0, total: 6, bonusNote: "",
+        olympics: { rank: null, gold: 0, silver: 0, bronze: 0, total: 0, pts: 0, note: "" } }],
+      Stock: [{ owner: "Scott", pick: "NVDA", openPrice: 100.5, closePrice: 140, pctChange: 39.30348, base: 9, total: 9 }],
+    },
+  };
+
+  test("GDP edit writes picks.metric", () => {
+    const next = clone(base);
+    next.detailedData.Country[0].gdp = 2.6;
+    const d = diffSeasonEdits(base, next);
+    expect(d.pickUpdates[0].changes).toEqual({ metric: 2.6 });
+    expect(d.singleRowUpdates).toHaveLength(0);
+  });
+
+  test("Olympic edit writes only the changed columns, with what the commissioner saw", () => {
+    const next = clone(base);
+    Object.assign(next.detailedData.Country[0].olympics, { rank: 1, gold: 40, silver: 44, bronze: 42, total: 126, pts: 10, note: "#1 by total medals (126)" });
+    next.categories.Country[0].bonus = 10;
+    next.detailedData.Country[0].bonusNote = "#1 by total medals (126)";
+    const d = diffSeasonEdits(base, next);
+    expect(d.pickUpdates[0].changes).toEqual({ bonus: 10, bonus_note: "#1 by total medals (126)" });
+    expect(d.singleRowUpdates).toEqual([{
+      category: "Country", owner: "Auzy", table: "country_olympics",
+      values: { medal_rank: 1, gold: 40, silver: 44, bronze: 42, total_medals: 126, pts: 10, note: "#1 by total medals (126)" },
+      expected: { medal_rank: null, gold: 0, silver: 0, bronze: 0, total_medals: 0, pts: 0, note: "" },
+    }]);
+  });
+
+  test("open-price edit writes open_price and the new % change metric, never pct_change", () => {
+    const next = clone(base);
+    next.detailedData.Stock[0].openPrice = 120;
+    next.detailedData.Stock[0].pctChange = ((140 - 120) / 120) * 100;
+    const d = diffSeasonEdits(base, next);
+    expect(d.pickUpdates[0].changes).toEqual({ metric: 16.67 });
+    expect(d.singleRowUpdates).toEqual([{ category: "Stock", owner: "Scott", table: "stock_prices", values: { open_price: 120 }, expected: { open_price: 100.5 } }]);
+  });
+
+  test("single-row updates go through update_pick_single_row", async () => {
+    const next = clone(base);
+    next.detailedData.Stock[0].closePrice = 150;
+    next.detailedData.Stock[0].pctChange = ((150 - 100.5) / 100.5) * 100;
+    const calls = [];
+    const client = mockClient([], calls);
+    client.from = ((orig) => (t) => {
+      const q = orig(t);
+      if (t === "picks") {
+        const then = q.then;
+        q.then = (resolve) => (q.patch ? then(resolve) : resolve({ data: [{ id: 3, category: "Stock", member_id: "scott" }] }));
+      }
+      return q;
+    })(client.from);
+    const r = await persistSeasonEdits(client, next, diffSeasonEdits(base, next));
+    expect(r.failures).toEqual([]);
+    const [, args] = calls.find((c) => c[0] === "update_pick_single_row");
+    expect(args).toEqual({ p_table: "stock_prices", p_pick_id: "3", p_values: { close_price: 150 }, p_expected: { close_price: 140 } });
+  });
+});
