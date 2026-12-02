@@ -571,6 +571,13 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   Oscars, Mar 14 2027). That date moves yearly, so `api/_lib/fantasyYear.js`
   resolves it live from Wikipedia; `seasons.fy_end` is only the fallback.
   `update-entertainment.js` scores only the {Y+1} ceremony for season Y.
+- **A season's window is `seasons.fy_start` → `fy_end`.** From the 2027
+  season on, `fy_start` is draft day: finalizing a draft (`DraftTool.jsx`,
+  via `newSeasonWindow()` in `src/utils/seasonDates.js`) sets it to the
+  drafter's local date, and `fy_end` to March 31 of the next year (only a
+  fallback; the crons use the live Oscar date). Dates already on the row
+  are kept. 2026 is the one exception, with a deliberate `fy_start` of
+  2026-02-13 entered by hand.
 - **The active season switches only at the next draft**, which can be on
   Oscar day itself. `update-entertainment.js` therefore also settles the
   prior season's Oscars for 30 days after that ceremony.
