@@ -886,7 +886,9 @@ module.exports = async function handler(req, res) {
       // Same scoring as above: every chart week counts, each #1 week twice.
       st.totalWeeks = result.rows.reduce(function(sum, sg) { return sum + (Number(sg.weeks) || 0) + (Number(sg.num_one_weeks) || 0); }, 0);
       st.songs = result.rows.map(function(sg) { return { title: sg.title, weeks: Number(sg.weeks) || 0, numOneWeeks: Number(sg.num_one_weeks) || 0 }; });
-      console.log('  ' + ownerName + ': kept ' + result.kept + ' locked song row(s)' + (result.moved ? ' (' + result.moved + ' moved up, re-check those locks in Settings)' : ''));
+      console.log('  ' + ownerName + (result.unchanged
+        ? ': fewer songs than before, so a locked song could not keep its position; left this pick\'s songs as stored. Re-check its locks in Settings.'
+        : ': kept ' + result.kept + ' locked song row(s)'));
     }
   });
 

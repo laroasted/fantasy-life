@@ -629,7 +629,8 @@ module.exports = async function handler(req, res) {
           fieldPrefix: category + '|' + ownerName + '|d',
           fieldMap: { title: 'title', date: 'release_date', bo: 'box_office', rt: 'rotten_tom', note: 'note' },
         });
-        if (locked.kept > 0) console.log('    ' + ownerName + ': kept ' + locked.kept + ' locked film row(s)' + (locked.moved ? ' (' + locked.moved + ' moved up: fewer films than before, re-check those locks in Settings)' : ''));
+        if (locked.unchanged) console.log('    ' + ownerName + ': fewer films than before, so a locked film could not keep its position; left this pick\'s films as stored. Re-check its locks in Settings.');
+        else if (locked.kept > 0) console.log('    ' + ownerName + ': kept ' + locked.kept + ' locked film row(s)');
         // Only a field-locked film's score is recomputed; every other row
         // keeps the score it came with (fresh from TMDB, or as stored).
         var fieldLockedTitles = {};
