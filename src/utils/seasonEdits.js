@@ -94,6 +94,34 @@ export const DETAIL_TABLES = {
 // filled in it stops matching the template and is written like any row.
 function realRows(spec, rows) { return (rows || []).filter((r) => !spec.isPlaceholder(r)); }
 
+// Single-row-per-pick values that Settings edits as plain fields rather
+// than rows in a list: Country's Olympic medals (country_olympics) and
+// Stock's prices (stock_prices). UI field → database column. Only the
+// fields that changed are written, each conditioned on the value the
+// commissioner was looking at, so e.g. the weekday Stock cron moving
+// close_price doesn't block a correction to open_price.
+// stock_prices.pct_change is deliberately absent: nothing in this repo
+// writes it (it follows open/close), and Settings now shows it read-only.
+export const SINGLE_ROW_TABLES = {
+  Country: {
+    table: "country_olympics",
+    read: (d) => d.olympics || null,
+    fields: { rank: "medal_rank", gold: "gold", silver: "silver", bronze: "bronze", total: "total_medals", pts: "pts", note: "note" },
+  },
+  Stock: {
+    table: "stock_prices",
+    read: (d) => d,
+    fields: { openPrice: "open_price", closePrice: "close_price" },
+  },
+};
+
+// The value each cron keeps in picks.metric for these two categories:
+// Country = GDP growth %, Stock = % change rounded to 2 places.
+const METRIC_FROM_DETAIL = {
+  Country: (d) => num(d.gdp),
+  Stock: (d) => Math.round(num(d.pctChange) * 100) / 100,
+};
+
 // Comparable signature of a UI row: its DB form minus derived fields and
 // minus the order column (order is compared by array position instead).
 function rowSig(spec, row) {
@@ -122,7 +150,8 @@ function sameRows(spec, a, b) {
 export function diffSeasonEdits(prev, next) {
   const pickUpdates = [];
   const detailReplacements = [];
-  if (!prev || !next || prev === next) return { pickUpdates, detailReplacements };
+  const singleRowUpdates = [];
+  if (!prev || !next || prev === next) return { pickUpdates, detailReplacements, singleRowUpdates };
 
   const cats = new Set([...Object.keys(next.categories || {}), ...Object.keys(next.detailedData || {})]);
   cats.forEach((cat) => {
@@ -143,6 +172,10 @@ export function diffSeasonEdits(prev, next) {
         if (num(nc.bonus) !== num(pc.bonus)) changes.bonus = num(nc.bonus);
       }
       if (pd && nd && (nd.bonusNote || "") !== (pd.bonusNote || "")) changes.bonus_note = nd.bonusNote || null;
+      if (pd && nd && METRIC_FROM_DETAIL[cat]) {
+        const m = METRIC_FROM_DETAIL[cat];
+        if (m(nd) !== m(pd)) changes.metric = m(nd);
+      }
       if (Object.keys(changes).length > 0) {
         pickUpdates.push({ category: cat, owner, changes, prev: { pick: pc ? pc.pick : null, base: pc ? num(pc.base) : null, bonus: pc ? num(pc.bonus) : null } });
       }
@@ -157,9 +190,26 @@ export function diffSeasonEdits(prev, next) {
           detailReplacements.push({ category: cat, owner, key, table: spec.table, prevRows, nextRows });
         });
       }
+
+      const single = SINGLE_ROW_TABLES[cat];
+      if (single && pd && nd) {
+        const before = single.read(pd) || {};
+        const after = single.read(nd) || {};
+        const values = {};
+        const expected = {};
+        Object.keys(single.fields).forEach((f) => {
+          const a = before[f] === undefined ? null : before[f];
+          const b = after[f] === undefined ? null : after[f];
+          if (a === b || (typeof a === "number" && typeof b === "number" && a === b)) return;
+          if ((a === null || a === "") && (b === null || b === "")) return;
+          values[single.fields[f]] = b;
+          expected[single.fields[f]] = a;
+        });
+        if (Object.keys(values).length > 0) singleRowUpdates.push({ category: cat, owner, table: single.table, values, expected });
+      }
     });
   });
-  return { pickUpdates, detailReplacements };
+  return { pickUpdates, detailReplacements, singleRowUpdates };
 }
 
 /**
@@ -171,7 +221,8 @@ export function diffSeasonEdits(prev, next) {
 export async function persistSeasonEdits(client, season, diff) {
   const failures = [];
   let written = 0;
-  if (!diff.pickUpdates.length && !diff.detailReplacements.length) return { written, failures };
+  const singles = diff.singleRowUpdates || [];
+  if (!diff.pickUpdates.length && !diff.detailReplacements.length && !singles.length) return { written, failures };
 
   // Settings addresses rows by (category, owner name); the database by
   // pick id. Resolve once per save.
@@ -232,6 +283,17 @@ export async function persistSeasonEdits(client, season, diff) {
       return o;
     });
     const { error } = await client.rpc("replace_pick_detail_rows", { p_table: spec.table, p_pick_id: String(pickId), p_rows: rows, p_expected: expected });
+    if (error) failures.push(label + ": " + error.message);
+    else written++;
+  }
+
+  for (const u of singles) {
+    const label = u.category + " / " + u.owner + " (" + u.table + ")";
+    const pickId = pickIdFor(u.category, u.owner);
+    if (!pickId) { failures.push(label + ": pick not found"); continue; }
+    const { error } = await client.rpc("update_pick_single_row", {
+      p_table: u.table, p_pick_id: String(pickId), p_values: u.values, p_expected: u.expected,
+    });
     if (error) failures.push(label + ": " + error.message);
     else written++;
   }

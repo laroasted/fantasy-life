@@ -551,8 +551,16 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   picks columns and detail rows. Detail rows are written through the
   commissioner-checked `replace_pick_detail_rows` RPC
   (`supabase/phase24_settings_detail_writes.sql`), never by opening table
-  RLS. If you add an editable field to Settings, add it to
-  `diffSeasonEdits`/`DETAIL_TABLES` too, or it will silently stay local.
+  RLS. Country's Olympic medals (`country_olympics`) and Stock's prices
+  (`stock_prices`) are single fields, not rows, and go through
+  `update_pick_single_row` (`supabase/phase25_settings_single_row_writes.sql`)
+  instead, writing only the changed columns; GDP and % change go to
+  `picks.metric`. Stock `pct_change` is never written (it follows
+  open/close; Settings shows it read-only). If you add an editable field to
+  Settings, add it to `diffSeasonEdits`/`DETAIL_TABLES`/`SINGLE_ROW_TABLES`
+  too, or it will silently stay local. Settings never sets a lock on its
+  own: an edited value the next cron run would recompute (Country GDP and
+  Olympics, Stock close price) only sticks if the commissioner locks it.
 - Breakdown rows for Tennis/Golf/F1 (`event_majors`) are also written by
   `update-events.js`; see "Breakdown rows" in `docs/bonus-automation.md`.
 

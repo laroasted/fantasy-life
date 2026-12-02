@@ -93,6 +93,16 @@ carrying the previous window's results:
 
 ### Settings edits persist (phase 24)
 
+Country (GDP %, Olympic medals/rank) and Stock (open/close price) edits
+were dropped before they were even applied locally; they now save too, via
+`update_pick_single_row` in `supabase/phase25_settings_single_row_writes.sql`
+(run it after phase24). An Olympic rank edit sets the bonus from the same
+`OLYMPIC_BONUS` table the cron uses (`src/constants/countries.js`), a GDP or
+price edit re-ranks that category's base (ties split, locked bases left
+alone, missing GDP last), and Stock % change is shown read-only. Nothing is
+locked automatically: lock a field if the next cron run shouldn't replace
+it.
+
 Settings → Scores & Bonus edits used to stop at the browser: only locks
 and paywalls reached Supabase, so a manual bonus fix or breakdown-row edit
 reverted on the next live load. `src/utils/seasonEdits.js` now diffs each

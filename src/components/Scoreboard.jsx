@@ -631,7 +631,7 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
     <div style={wp}>
      <div style={hd}>
       <b style={{ color: "#cbd5e1" }}>GDP Growth: </b>
-      <span style={{ color: "#f8fafc", fontSize: 13, fontWeight: 700 }}>{d.gdp}%</span>
+      <span style={{ color: "#f8fafc", fontSize: 13, fontWeight: 700 }}>{d.gdp === null || d.gdp === undefined ? "No data" : d.gdp + "%"}</span>
       {" \u2192 " + m.base + " base pts"}
      </div>
      {d.olympics && d.olympics.total > 0 ? (

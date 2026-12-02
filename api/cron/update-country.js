@@ -39,7 +39,7 @@
  
 const { createClient } = require('@supabase/supabase-js');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
-const { COUNTRY_ISO3 } = require('../../src/constants/countries');
+const { COUNTRY_ISO3, OLYMPIC_BONUS, olympicMedalNote } = require('../../src/constants/countries');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -97,7 +97,7 @@ const COUNTRY_NOC = {
   'Liechtenstein': 'LIE', 'Uzbekistan': 'UZB',
 };
  
-const OLYMPIC_BONUS = { 1: 10, 2: 7, 3: 5, 4: 3, 5: 2 };
+// OLYMPIC_BONUS now lives in src/constants/countries.js (shared with Settings).
  
 // ═══════════════════════════════════════════════════════════════════════
 // HELPER FUNCTIONS
@@ -501,11 +501,7 @@ module.exports = async function handler(req, res) {
           // bonusPts is derived from rank specifically, so that's the lock
           // that should guard it.
           var bonusLocked = isFieldLocked(locks, 'Country', ownerName2, 'olympics.rank');
-          var medalNote = medalRank && medalRank <= 5
-            ? '#' + medalRank + ' by total medals (' + medals.total + ')'
-            : medals.total > 0
-              ? medals.total + ' medals, outside top 5'
-              : 'No medals';
+          var medalNote = olympicMedalNote(medalRank, medals.total);
 
           var { error: olyErr } = await supabase
             .from('country_olympics')

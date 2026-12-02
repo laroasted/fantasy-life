@@ -125,4 +125,15 @@ const CANONICAL_COUNTRIES = Object.keys(COUNTRY_ISO3)
   .filter((name) => !ALIAS_KEYS.has(name))
   .sort((a, b) => a.localeCompare(b));
 
-module.exports = { COUNTRY_ISO3, CANONICAL_COUNTRIES };
+// Country Olympic bonus by medal-table rank (CATEGORY_BONUS_RULES.Country),
+// and the note text that goes with it. Shared by update-country.js and
+// Settings (SeasonSettings.jsx), so a manual Olympic edit in Settings
+// produces exactly the points and note the cron would.
+const OLYMPIC_BONUS = { 1: 10, 2: 7, 3: 5, 4: 3, 5: 2 };
+function olympicMedalNote(medalRank, totalMedals) {
+  if (medalRank && medalRank <= 5) return '#' + medalRank + ' by total medals (' + totalMedals + ')';
+  if (totalMedals > 0) return totalMedals + ' medals, outside top 5';
+  return 'No medals';
+}
+
+module.exports = { COUNTRY_ISO3, CANONICAL_COUNTRIES, OLYMPIC_BONUS, olympicMedalNote };
