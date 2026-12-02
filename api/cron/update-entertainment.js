@@ -48,6 +48,7 @@
 const { createClient } = require('@supabase/supabase-js');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, parseInfoboxDate } = require('../_lib/fantasyYear');
+const { applyRowLocks } = require('../_lib/rowLocks');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -518,6 +519,7 @@ module.exports = async function handler(req, res) {
     var oscarCategoryResults = oscarWikitext ? computeOscarCategoryResults(oscarWikitext, OSCAR_CATEGORIES[category]) : [];
 
     var rankings = [];
+    var filmReadFailed = false;
  
     for (var pick of picks) {
       var actorName = pick.pick, ownerName = memberNameById[pick.member_id] || pick.member_id;
@@ -600,12 +602,61 @@ module.exports = async function handler(req, res) {
  
       if (filmResults.length > 0) {
         var tmdbTitles = filmResults.map(function(f) { return f.title.toLowerCase(); });
-        var { data: currentFilms } = await supabase.from('film_entries').select('*').eq('pick_id', pick.id);
-        var preservedFilms = (currentFilms || []).filter(function(f) { return !tmdbTitles.includes(f.title.toLowerCase()); }).map(function(f) { return { title: f.title, releaseDate: f.release_date, bo: Number(f.box_office) || 0, rt: Number(f.rotten_tom) || 0, score: Number(f.score) || 0, note: f.note }; });
-        var allFilms = filmResults.concat(preservedFilms);
- 
+        var { data: currentFilms, error: currentFilmsErr } = await supabase.from('film_entries').select('*').eq('pick_id', pick.id).order('id');
+        // Fail closed: without the stored rows, the rewrite below would drop
+        // locked films and hand-added (non-TMDB) films alike, and this
+        // pick's total would be wrong. Leave its films untouched and skip
+        // this category's base/bonus writes this run (see below).
+        if (currentFilmsErr) {
+          console.error('    ' + ownerName + ': could not read current films, leaving them untouched this run:', currentFilmsErr.message);
+          filmReadFailed = true;
+          rankings.push({ member: pick.member_id, pick: actorName, totalScore: 0, films: [], status: 'film read failed' });
+          continue;
+        }
+        // Locked films are left out here: applyRowLocks keeps them itself, and
+        // pairs a renamed locked film with TMDB's copy under the original
+        // title. Carrying it over as a "hand-added" film first would make it
+        // look already present, so TMDB's copy would be written too and the
+        // film counted twice.
+        var filmLockedAt = function(i) {
+          return !!locks[category + '|' + ownerName + '|row' + i] ||
+            ['title', 'date', 'bo', 'rt', 'note'].some(function(k) { return !!locks[category + '|' + ownerName + '|d' + i + '|' + k]; });
+        };
+        var preservedFilms = (currentFilms || []).filter(function(f, i) { return !filmLockedAt(i) && !tmdbTitles.includes(f.title.toLowerCase()); }).map(function(f) { return { title: f.title, releaseDate: f.release_date, bo: Number(f.box_office) || 0, rt: Number(f.rotten_tom) || 0, score: Number(f.score) || 0, note: f.note }; });
+        var freshRows = filmResults.concat(preservedFilms).map(function(f) { return { title: f.title, release_date: f.releaseDate || '', box_office: f.bo, rotten_tom: f.rt, score: f.score, note: f.note || null }; });
+
+        // Commissioner locks from Settings (row and per-field) survive the
+        // rewrite below; see api/_lib/rowLocks.js. A film whose box office
+        // or RT was field-locked gets its score recomputed from the kept
+        // values (BO × RT%), the same formula as above.
+        var locked = applyRowLocks({
+          current: (currentFilms || []).map(function(f) { return { title: f.title, release_date: f.release_date, box_office: Number(f.box_office) || 0, rotten_tom: Number(f.rotten_tom) || 0, score: Number(f.score) || 0, note: f.note }; }),
+          next: freshRows,
+          keyOf: function(f) { return String(f.title || '').toLowerCase(); },
+          locks: locks,
+          rowPrefix: category + '|' + ownerName + '|row',
+          fieldPrefix: category + '|' + ownerName + '|d',
+          fieldMap: { title: 'title', date: 'release_date', bo: 'box_office', rt: 'rotten_tom', note: 'note' },
+        });
+        if (locked.unchanged) console.log('    ' + ownerName + ': fewer films than before, so a locked film could not keep its position; left this pick\'s films as stored. Re-check its locks in Settings.');
+        else if (locked.kept > 0) console.log('    ' + ownerName + ': kept ' + locked.kept + ' locked film row(s)');
+        // Only a field-locked film's score is recomputed; every other row
+        // keeps the score it came with (fresh from TMDB, or as stored).
+        var fieldLockedTitles = {};
+        (currentFilms || []).forEach(function(f, i) {
+          if (locks[category + '|' + ownerName + '|row' + i]) return;
+          var any = ['title', 'date', 'bo', 'rt', 'note'].some(function(k) { return locks[category + '|' + ownerName + '|d' + i + '|' + k]; });
+          if (any) fieldLockedTitles[String(f.title).toLowerCase()] = true;
+        });
+        var filmRows = locked.rows.map(function(f) {
+          var score = fieldLockedTitles[String(f.title).toLowerCase()]
+            ? Math.round(((Number(f.box_office) || 0) * (Number(f.rotten_tom) || 0) / 100) * 100) / 100
+            : Number(f.score) || 0;
+          return { pick_id: pick.id, title: f.title, release_date: f.release_date || '', box_office: f.box_office, rotten_tom: f.rotten_tom, score: score, note: f.note || null };
+        });
+        var allFilms = filmRows.map(function(f) { return { title: f.title, releaseDate: f.release_date, bo: f.box_office, rt: f.rotten_tom, score: f.score, note: f.note }; });
+
         await supabase.from('film_entries').delete().eq('pick_id', pick.id);
-        var filmRows = allFilms.map(function(f) { return { pick_id: pick.id, title: f.title, release_date: f.releaseDate || '', box_office: f.bo, rotten_tom: f.rt, score: f.score, note: f.note || null }; });
         var { error: filmErr } = await supabase.from('film_entries').insert(filmRows);
         if (filmErr) console.error('    Failed to update films for ' + actorName + ':', filmErr.message);
  
@@ -624,6 +675,12 @@ module.exports = async function handler(req, res) {
     }
  
     // Sort descending by totalScore, then apply tiebreaker
+    if (filmReadFailed) {
+      console.error('  ' + category + ': a film read failed, so this ranking is incomplete; skipping base/bonus writes for ' + category + ' this run');
+      results[category] = { status: 'skipped', reason: 'film read failed for at least one pick; base/bonus not updated this run' };
+      continue;
+    }
+
     rankings.sort(function(a, b) { return b.totalScore - a.totalScore; });
     rankings = assignBasePointsWithTiebreaker(rankings, picks.length);
  

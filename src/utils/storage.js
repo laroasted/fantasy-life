@@ -475,8 +475,11 @@ try {
  { data: stockPrices },
  ] = await Promise.all([
  supabasePublic.from('sport_rounds').select('*').in('pick_id', pickIds).order('round_order'),
- supabasePublic.from('film_entries').select('*').in('pick_id', pickIds),
- supabasePublic.from('music_songs').select('*').in('pick_id', pickIds),
+ // Ordered by id (insertion order): Settings' film/song locks are keyed by
+ // row position, and the crons that rewrite these rows read them in the
+ // same order (api/_lib/rowLocks.js), so both must agree on it.
+ supabasePublic.from('film_entries').select('*').in('pick_id', pickIds).order('id'),
+ supabasePublic.from('music_songs').select('*').in('pick_id', pickIds).order('id'),
  supabasePublic.from('music_grammys').select('*').in('pick_id', pickIds),
  supabasePublic.from('event_majors').select('*').in('pick_id', pickIds).order('event_order'),
  supabasePublic.from('country_olympics').select('*').in('pick_id', pickIds),

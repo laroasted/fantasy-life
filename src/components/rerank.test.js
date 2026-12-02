@@ -34,3 +34,14 @@ test("Country's GDP lock also protects its base, as in update-country.js", () =>
   rerankAutoCategory(s.cats, s.detail, "Country", [], { "Country|C|gdp": true });
   expect([baseOf(s, "A"), baseOf(s, "B"), baseOf(s, "C")]).toEqual([3, 2, 7]);
 });
+
+test("Musician ranks by chart weeks with each #1 week counted twice, like update-billboard.js", () => {
+  const cats = { Musician: [{ owner: "A", base: 0, bonus: 0 }, { owner: "B", base: 0, bonus: 0 }] };
+  const detail = { Musician: [
+    { owner: "A", songs: [{ title: "x", weeks: 10, numOneWeeks: 0 }] },
+    { owner: "B", songs: [{ title: "y", weeks: 8, numOneWeeks: 3 }] },
+  ] };
+  rerankAutoCategory(cats, detail, "Musician", []);
+  expect(cats.Musician.find((x) => x.owner === "B").base).toBe(2);
+  expect(cats.Musician.find((x) => x.owner === "A").base).toBe(1);
+});

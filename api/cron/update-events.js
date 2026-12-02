@@ -53,7 +53,10 @@ const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
  
 const EVENT_LEAGUES = {
   Tennis: { metricType: 'points', sortDirection: 'desc', activeStart: { month: 2, day: 1 }, freezeDate: { month: 1, day: 31 } },
-  Golf:   { metricType: 'position', sortDirection: 'asc',  activeStart: { month: 1, day: 1 }, freezeDate: { month: 8, day: 31 } },
+  // Golf: league rule (commissioner, 2026-12) is that base freezes on Aug 31
+  // and stays frozen until the next draft, not just until Jan 1. Handled by
+  // isGolfActive() below; activeStart/freezeDate are kept for reference.
+  Golf:   { metricType: 'position', sortDirection: 'asc',  activeStart: { month: 1, day: 1 }, freezeDate: { month: 8, day: 31 }, frozenUntilDraft: true },
   F1:     { metricType: 'points', sortDirection: 'desc', activeStart: { month: 3, day: 1 }, freezeDate: { month: 12, day: 15 } },
 };
  
@@ -540,6 +543,17 @@ function tennisBreakdownEvent(bucket) {
   };
 }
 
+// Golf scores from the season's draft (seasons.fy_start; Jan 1 of the season
+// year if that's missing) through Aug 31 of the season year. After that it
+// stays frozen until the next draft starts a new season. A plain month/day
+// window can't express that: the old Jan 1 restart rescored the still-active
+// season from the new year's world ranking every January.
+function isGolfActive(seasonYear, majorWindow, now) {
+  var today = (now || new Date()).toISOString().slice(0, 10);
+  var start = (majorWindow && majorWindow.start) || (seasonYear + '-01-01');
+  return today >= start && today <= seasonYear + '-08-31';
+}
+
 function isActive(config) {
   var now = new Date(), month = now.getMonth() + 1, day = now.getDate(), today = month * 100 + day;
   var start = config.activeStart.month * 100 + config.activeStart.day, freeze = config.freezeDate.month * 100 + config.freezeDate.day;
@@ -858,7 +872,11 @@ module.exports = async function handler(req, res) {
 
   for (var [league, config] of Object.entries(EVENT_LEAGUES)) {
     console.log('Processing ' + league + '...');
-    if (!isActive(config)) {
+    // Golf's start is the draft (fy_start) even when fy_end is missing and
+    // majorWindow couldn't be built.
+    var golfWindow = majorWindow || (season.fy_start ? { start: String(season.fy_start).slice(0, 10) } : null);
+    var leagueActive = config.frozenUntilDraft ? isGolfActive(seasonYear, golfWindow) : isActive(config);
+    if (!leagueActive) {
       // Frozen: base and bonus stay exactly as they are. Breakdown rows are
       // still synced, since they're display-only and their points come
       // from the same data that set the (now frozen) bonus. Without this,
@@ -886,8 +904,18 @@ module.exports = async function handler(req, res) {
  
     var matched = [];
     for (var pick of picks) {
-      var athlete = matchAthlete(pick.pick, espnData);
-      var metric = 0, record = 'Not found';
+      // Strict matching here too (see matchAthleteStrict): a pick who drops
+      // out of the ESPN rankings list must read "Not found", not score a
+      // same-surname player's ranking.
+      var athlete = matchAthleteStrict(pick.pick, espnData);
+      if (!athlete && matchAthlete(pick.pick, espnData)) {
+        console.log('  ' + league + ': "' + pick.pick + '" only loosely matches "' + matchAthlete(pick.pick, espnData).name + '"; not counting it. Check the pick spelling if that is the same player.');
+      }
+      // Golf ranks ascending (lower world position is better), so an
+      // unmatched golfer must rank last (999, as for a matched golfer with
+      // no position), not at 0, which would hand them first place. Tennis
+      // and F1 rank descending, where 0 already means last.
+      var metric = config.sortDirection === 'asc' ? 999 : 0, record = 'Not found';
       if (athlete) {
         if (league === 'Golf') { metric = athlete.position || 999; record = '#' + metric; }
         else { metric = athlete.points || 0; record = metric.toLocaleString() + ' pts'; }
@@ -897,6 +925,10 @@ module.exports = async function handler(req, res) {
 
     var totalMetric = matched.reduce(function(sum, m) { return sum + m.metric; }, 0);
     if (totalMetric === 0) { results[league] = { status: 'skipped', reason: 'all metrics zero' }; continue; }
+    // Nobody matched (e.g. a bad ESPN response): don't rescore everyone as
+    // tied. For Golf, unmatched picks no longer read 0, so the check above
+    // wouldn't catch this on its own.
+    if (matched.every(function(m) { return !m.espnName; })) { results[league] = { status: 'skipped', reason: 'no pick matched the rankings' }; continue; }
 
     if (config.sortDirection === 'asc') matched.sort(function(a, b) { return a.metric - b.metric; });
     else matched.sort(function(a, b) { return b.metric - a.metric; });

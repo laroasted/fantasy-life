@@ -66,6 +66,7 @@
 const { createClient } = require('@supabase/supabase-js');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd } = require('../_lib/fantasyYear');
+const { applyRowLocks } = require('../_lib/rowLocks');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -852,6 +853,45 @@ module.exports = async function handler(req, res) {
     };
   }
  
+  // Commissioner song locks from Settings (row and per-field) survive the
+  // delete/insert rewrite further down; see api/_lib/rowLocks.js. Applied
+  // here, before ranking, so a locked song's weeks count toward the total.
+  var { data: currentSongRows, error: currentSongErr } = await supabase
+    .from('music_songs').select('pick_id, title, weeks, num_one_weeks, note').in('pick_id', picks.map(function(p) { return p.id; })).order('id');
+  // Fail closed: without the stored songs, the rewrite below would drop
+  // locked rows and the ranking would miss their weeks. Stop before any
+  // write; the chart cache above is already saved and the next run retries.
+  if (currentSongErr) {
+    console.error('  Could not read current songs; skipping Musician scoring this run so locked songs aren\'t lost:', currentSongErr.message);
+    return res.status(500).json({ error: 'Could not read music_songs; Musician scoring skipped this run', detail: currentSongErr.message });
+  }
+  var currentSongsByPick = {};
+  (currentSongRows || []).forEach(function(row) { (currentSongsByPick[row.pick_id] = currentSongsByPick[row.pick_id] || []).push(row); });
+  Object.values(artistStats).forEach(function(st) {
+    var ownerName = memberNameById[st.member_id] || st.member_id;
+    var fresh = st.songs.map(function(sg) {
+      return { title: sg.title, weeks: sg.weeks, num_one_weeks: sg.numOneWeeks, note: sg.numOneWeeks > 0 ? sg.numOneWeeks + ' week' + (sg.numOneWeeks > 1 ? 's' : '') + ' at #1' : null };
+    });
+    var result = applyRowLocks({
+      current: (currentSongsByPick[st.id] || []).map(function(r) { return { title: r.title, weeks: Number(r.weeks) || 0, num_one_weeks: Number(r.num_one_weeks) || 0, note: r.note }; }),
+      next: fresh,
+      keyOf: function(sg) { return String(sg.title || '').toLowerCase(); },
+      locks: locks,
+      rowPrefix: 'Musician|' + ownerName + '|songs|row',
+      fieldPrefix: 'Musician|' + ownerName + '|d',
+      fieldMap: { title: 'title', weeks: 'weeks', numOneWeeks: 'num_one_weeks' },
+    });
+    st.songRows = result.rows;
+    if (result.kept > 0) {
+      // Same scoring as above: every chart week counts, each #1 week twice.
+      st.totalWeeks = result.rows.reduce(function(sum, sg) { return sum + (Number(sg.weeks) || 0) + (Number(sg.num_one_weeks) || 0); }, 0);
+      st.songs = result.rows.map(function(sg) { return { title: sg.title, weeks: Number(sg.weeks) || 0, numOneWeeks: Number(sg.num_one_weeks) || 0 }; });
+      console.log('  ' + ownerName + (result.unchanged
+        ? ': fewer songs than before, so a locked song could not keep its position; left this pick\'s songs as stored. Re-check its locks in Settings.'
+        : ': kept ' + result.kept + ' locked song row(s)'));
+    }
+  });
+
   var ranked = Object.values(artistStats).sort(function(a, b) { return b.totalWeeks - a.totalWeeks; });
   ranked = assignBasePointsWithTiebreaker(ranked, picks.length);
  
@@ -917,15 +957,9 @@ module.exports = async function handler(req, res) {
     }
 
     await supabase.from('music_songs').delete().eq('pick_id', r.id);
-    if (r.songs.length > 0) {
-      var songRows = r.songs.map(function(s) {
-        return {
-          pick_id: r.id,
-          title: s.title,
-          weeks: s.weeks,
-          num_one_weeks: s.numOneWeeks,
-          note: s.numOneWeeks > 0 ? s.numOneWeeks + ' week' + (s.numOneWeeks > 1 ? 's' : '') + ' at #1' : null,
-        };
+    if (r.songRows.length > 0) {
+      var songRows = r.songRows.map(function(s) {
+        return { pick_id: r.id, title: s.title, weeks: s.weeks, num_one_weeks: s.num_one_weeks, note: s.note };
       });
       var { error: songErr } = await supabase.from('music_songs').insert(songRows);
       if (songErr) console.error('✗ Songs insert error for ' + r.member_id + ':', songErr.message);
