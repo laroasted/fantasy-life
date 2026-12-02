@@ -20,6 +20,7 @@ import { notifyTurn } from "../utils/push";
 import { track, timeEvent, EVENTS } from "../utils/analytics";
 import { Avatar, Skeleton } from "./Badges";
 import StatusCard from "./StatusCard";
+import { newSeasonWindow } from "../utils/seasonDates";
 
 const TIMER_DURATION = 120;
 
@@ -791,9 +792,15 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
       // We do NOT overwrite locks — if the row already exists with locks, keep them.
       const { data: existingSeason } = await supabase
         .from("seasons")
-        .select("locks")
+        .select("locks, fy_start, fy_end")
         .eq("year", yearNum)
         .maybeSingle();
+
+      // Season window: starts on draft day, falls back to March 31 next
+      // year for the end (the crons use the live Oscar date). Dates already
+      // on an existing row are kept. See src/utils/seasonDates.js.
+      const draftedAt = new Date();
+      const seasonWindow = newSeasonWindow(yearNum, draftedAt, existingSeason);
 
       const { error: seasonErr } = await supabase
         .from("seasons")
@@ -801,7 +808,9 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
           year: yearNum,
           name: "Fantasy Life " + yearNum,
           status: "active",
-          draft_date: new Date().toISOString(),
+          draft_date: draftedAt.toISOString(),
+          fy_start: seasonWindow.fy_start,
+          fy_end: seasonWindow.fy_end,
           draft_board: draftBoardData,
           locks: existingSeason?.locks || {},
         }, { onConflict: "year" });
