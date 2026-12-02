@@ -8,9 +8,10 @@
 //   row lock:   "<cat>|<owner>|row<idx>"            (films)
 //               "<cat>|<owner>|songs|row<idx>"      (Musician songs)
 //   field lock: "<cat>|<owner>|d<idx>|<uiField>"
-// where <idx> is the row's position in the order the app reads them back
-// (storage.js selects these tables without an ORDER BY, so: the order the
-// rows were inserted). This helper keeps every locked row at its original
+// where <idx> is the row's position in id order. storage.js and both crons
+// read these tables ordered by id (an auto-increment, so insertion order),
+// and the crons insert rows in list order, so a row's position survives the
+// delete/re-insert. This helper keeps every locked row at its original
 // position, so the lock goes on pointing at the same row after the rewrite.
 //
 // - A row lock keeps the stored row exactly as it is.

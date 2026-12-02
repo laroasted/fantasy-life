@@ -602,7 +602,7 @@ module.exports = async function handler(req, res) {
  
       if (filmResults.length > 0) {
         var tmdbTitles = filmResults.map(function(f) { return f.title.toLowerCase(); });
-        var { data: currentFilms, error: currentFilmsErr } = await supabase.from('film_entries').select('*').eq('pick_id', pick.id);
+        var { data: currentFilms, error: currentFilmsErr } = await supabase.from('film_entries').select('*').eq('pick_id', pick.id).order('id');
         // Fail closed: without the stored rows, the rewrite below would drop
         // locked films and hand-added (non-TMDB) films alike, and this
         // pick's total would be wrong. Leave its films untouched and skip

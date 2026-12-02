@@ -857,7 +857,7 @@ module.exports = async function handler(req, res) {
   // delete/insert rewrite further down; see api/_lib/rowLocks.js. Applied
   // here, before ranking, so a locked song's weeks count toward the total.
   var { data: currentSongRows, error: currentSongErr } = await supabase
-    .from('music_songs').select('pick_id, title, weeks, num_one_weeks, note').in('pick_id', picks.map(function(p) { return p.id; }));
+    .from('music_songs').select('pick_id, title, weeks, num_one_weeks, note').in('pick_id', picks.map(function(p) { return p.id; })).order('id');
   // Fail closed: without the stored songs, the rewrite below would drop
   // locked rows and the ranking would miss their weeks. Stop before any
   // write; the chart cache above is already saved and the next run retries.
