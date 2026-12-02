@@ -911,7 +911,11 @@ module.exports = async function handler(req, res) {
       if (!athlete && matchAthlete(pick.pick, espnData)) {
         console.log('  ' + league + ': "' + pick.pick + '" only loosely matches "' + matchAthlete(pick.pick, espnData).name + '"; not counting it. Check the pick spelling if that is the same player.');
       }
-      var metric = 0, record = 'Not found';
+      // Golf ranks ascending (lower world position is better), so an
+      // unmatched golfer must rank last (999, as for a matched golfer with
+      // no position), not at 0, which would hand them first place. Tennis
+      // and F1 rank descending, where 0 already means last.
+      var metric = config.sortDirection === 'asc' ? 999 : 0, record = 'Not found';
       if (athlete) {
         if (league === 'Golf') { metric = athlete.position || 999; record = '#' + metric; }
         else { metric = athlete.points || 0; record = metric.toLocaleString() + ' pts'; }
@@ -921,6 +925,10 @@ module.exports = async function handler(req, res) {
 
     var totalMetric = matched.reduce(function(sum, m) { return sum + m.metric; }, 0);
     if (totalMetric === 0) { results[league] = { status: 'skipped', reason: 'all metrics zero' }; continue; }
+    // Nobody matched (e.g. a bad ESPN response): don't rescore everyone as
+    // tied. For Golf, unmatched picks no longer read 0, so the check above
+    // wouldn't catch this on its own.
+    if (matched.every(function(m) { return !m.espnName; })) { results[league] = { status: 'skipped', reason: 'no pick matched the rankings' }; continue; }
 
     if (config.sortDirection === 'asc') matched.sort(function(a, b) { return a.metric - b.metric; });
     else matched.sort(function(a, b) { return b.metric - a.metric; });
