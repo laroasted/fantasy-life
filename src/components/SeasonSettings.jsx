@@ -103,7 +103,8 @@ export function rerankAutoCategory(newCats, newDetail, cat, log, locks) {
   if (FILM_CATS.includes(cat) && d && d.films) {
    metric = d.films.reduce(function (s, f) { return s + (f.score || 0); }, 0);
   } else if (cat === 'Musician' && d && d.songs) {
-   metric = d.songs.reduce(function (s, sg) { return s + (Number(sg.weeks) || 0); }, 0);
+   // Same as update-billboard.js: every chart week counts, each #1 week twice.
+   metric = d.songs.reduce(function (s, sg) { return s + (Number(sg.weeks) || 0) + (Number(sg.numOneWeeks) || 0); }, 0);
   } else if (cat === 'Stock' && d) {
    metric = Number(d.pctChange) || 0;
   } else if (cat === 'Country') {

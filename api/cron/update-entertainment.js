@@ -48,6 +48,7 @@
 const { createClient } = require('@supabase/supabase-js');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, parseInfoboxDate } = require('../_lib/fantasyYear');
+const { applyRowLocks } = require('../_lib/rowLocks');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -602,10 +603,39 @@ module.exports = async function handler(req, res) {
         var tmdbTitles = filmResults.map(function(f) { return f.title.toLowerCase(); });
         var { data: currentFilms } = await supabase.from('film_entries').select('*').eq('pick_id', pick.id);
         var preservedFilms = (currentFilms || []).filter(function(f) { return !tmdbTitles.includes(f.title.toLowerCase()); }).map(function(f) { return { title: f.title, releaseDate: f.release_date, bo: Number(f.box_office) || 0, rt: Number(f.rotten_tom) || 0, score: Number(f.score) || 0, note: f.note }; });
-        var allFilms = filmResults.concat(preservedFilms);
- 
+        var freshRows = filmResults.concat(preservedFilms).map(function(f) { return { title: f.title, release_date: f.releaseDate || '', box_office: f.bo, rotten_tom: f.rt, score: f.score, note: f.note || null }; });
+
+        // Commissioner locks from Settings (row and per-field) survive the
+        // rewrite below; see api/_lib/rowLocks.js. A film whose box office
+        // or RT was field-locked gets its score recomputed from the kept
+        // values (BO × RT%), the same formula as above.
+        var locked = applyRowLocks({
+          current: (currentFilms || []).map(function(f) { return { title: f.title, release_date: f.release_date, box_office: Number(f.box_office) || 0, rotten_tom: Number(f.rotten_tom) || 0, score: Number(f.score) || 0, note: f.note }; }),
+          next: freshRows,
+          keyOf: function(f) { return String(f.title || '').toLowerCase(); },
+          locks: locks,
+          rowPrefix: category + '|' + ownerName + '|row',
+          fieldPrefix: category + '|' + ownerName + '|d',
+          fieldMap: { title: 'title', date: 'release_date', bo: 'box_office', rt: 'rotten_tom', note: 'note' },
+        });
+        if (locked.kept > 0) console.log('    ' + ownerName + ': kept ' + locked.kept + ' locked film row(s)' + (locked.moved ? ' (' + locked.moved + ' moved up: fewer films than before, re-check those locks in Settings)' : ''));
+        // Only a field-locked film's score is recomputed; every other row
+        // keeps the score it came with (fresh from TMDB, or as stored).
+        var fieldLockedTitles = {};
+        (currentFilms || []).forEach(function(f, i) {
+          if (locks[category + '|' + ownerName + '|row' + i]) return;
+          var any = ['title', 'date', 'bo', 'rt', 'note'].some(function(k) { return locks[category + '|' + ownerName + '|d' + i + '|' + k]; });
+          if (any) fieldLockedTitles[String(f.title).toLowerCase()] = true;
+        });
+        var filmRows = locked.rows.map(function(f) {
+          var score = fieldLockedTitles[String(f.title).toLowerCase()]
+            ? Math.round(((Number(f.box_office) || 0) * (Number(f.rotten_tom) || 0) / 100) * 100) / 100
+            : Number(f.score) || 0;
+          return { pick_id: pick.id, title: f.title, release_date: f.release_date || '', box_office: f.box_office, rotten_tom: f.rotten_tom, score: score, note: f.note || null };
+        });
+        var allFilms = filmRows.map(function(f) { return { title: f.title, releaseDate: f.release_date, bo: f.box_office, rt: f.rotten_tom, score: f.score, note: f.note }; });
+
         await supabase.from('film_entries').delete().eq('pick_id', pick.id);
-        var filmRows = allFilms.map(function(f) { return { pick_id: pick.id, title: f.title, release_date: f.releaseDate || '', box_office: f.bo, rotten_tom: f.rt, score: f.score, note: f.note || null }; });
         var { error: filmErr } = await supabase.from('film_entries').insert(filmRows);
         if (filmErr) console.error('    Failed to update films for ' + actorName + ':', filmErr.message);
  

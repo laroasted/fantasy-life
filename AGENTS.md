@@ -558,7 +558,11 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   `picks.metric`. Stock `pct_change` is never written (it follows
   open/close; Settings shows it read-only). If you add an editable field to
   Settings, add it to `diffSeasonEdits`/`DETAIL_TABLES`/`SINGLE_ROW_TABLES`
-  too, or it will silently stay local. Settings never sets a lock on its
+  too, or it will silently stay local. The crons that rebuild a pick's rows
+  from scratch (`update-entertainment.js` films, `update-billboard.js` songs)
+  keep Settings' row and field locks via `api/_lib/rowLocks.js`, before
+  totals are computed, so a locked film or song counts toward the ranking.
+  Settings never sets a lock on its
   own: an edited value the next cron run would recompute (Country GDP and
   Olympics, Stock close price) only sticks if the commissioner locks it.
 - Breakdown rows for Tennis/Golf/F1 (`event_majors`) are also written by
@@ -588,6 +592,8 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   season. Tennis/Golf majors use the same draft→Oscars window: the 2026
   Tennis "year" is French Open 2026 → Australian Open Jan 2027 (see "Which
   majors count" in `docs/bonus-automation.md`). College postseason lookups pin ESPN `season=seasonYear` for this.
+  Golf base freezes on Aug 31 and stays frozen until the next draft
+  (`isGolfActive()` in `update-events.js`), not just until Jan 1.
   Don't auto-lock NBA/NHL base on regular-season end (see `AUTO_LOCK_RULES`).
   NBA/NHL base scores Oct–Feb plus March through Oscar night, the latter
   only while the ending season is still active (`extendBaseToOscarNight`).
