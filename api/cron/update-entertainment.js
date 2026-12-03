@@ -57,6 +57,13 @@
  *   genre_ids 10770 (TV Movie) check instead, to keep catching clip-show/
  *   recap specials ("Euphoria: A Look Back") without the self-character
  *   false positive on legitimate movie cameos.
+ * - FIX: Documentary/TV Movie/video genre flags are no longer sufficient
+ *   on their own either — a real theatrical documentary the pick stars in
+ *   or narrates (e.g. "You Can See Everything") shouldn't be dropped just
+ *   for sharing a genre tag with "Becoming Zendaya". Now also requires
+ *   TMDB vote_count === 0 (no audience/critic engagement at all), which a
+ *   vanity bio-doc/making-of reel has and a real release, however small,
+ *   doesn't.
  */
 
 const { createClient } = require('@supabase/supabase-js');
@@ -414,22 +421,29 @@ async function getActorFilms(personId, FY_START, FY_END) {
     //     specials like "Euphoria: A Look Back" that TMDB sometimes files
     //     as a standalone "movie" instead of a TV episode.
     //   - video === true (TMDB's flag for making-of/extras/direct-to-video)
-    // Deliberately NOT filtered on character being a self-reference
-    // ("Self"/"Herself"/"Himself") by itself — a real cameo-as-themselves
-    // in an actual theatrical release (not tagged Documentary/TV
-    // Movie/video) still counts as a real film appearance and should keep
-    // its score. A real movie with no box office or RT score yet (upcoming
-    // release, low-budget/indie) is also untouched: it isn't tagged
-    // Documentary/TV Movie/video, so missing numbers alone never gets it
-    // filtered.
+    // None of these alone is enough to call something noise, though — a
+    // Documentary-genre credit can be a REAL theatrical documentary film
+    // (e.g. "You Can See Everything") that the pick genuinely stars in or
+    // narrates, same as a TV-Movie-genre credit or a self-cameo can be a
+    // real release. So each is only dropped when it ALSO has zero TMDB
+    // vote_count — a vanity bio-doc/making-of reel/clip-show recap gets no
+    // audience ratings at all, while an actual distributed film (even a
+    // small indie one) picks up at least a few. Deliberately NOT filtered
+    // on character being a self-reference ("Self"/"Herself"/"Himself") by
+    // itself either, for the same reason — a real cameo-as-themselves in
+    // an actual release still counts. A real movie with no box office or
+    // RT score yet (upcoming release, low-budget/indie) is also untouched:
+    // it isn't tagged Documentary/TV Movie/video, so missing numbers alone
+    // never gets it filtered.
     raw = raw.filter(function(f) {
       var isDoc = Array.isArray(f.genre_ids) && f.genre_ids.indexOf(99) >= 0;
       var isTVMovie = Array.isArray(f.genre_ids) && f.genre_ids.indexOf(10770) >= 0;
       var isVideoExtra = f.video === true;
-      var dominated = isDoc || isTVMovie || isVideoExtra;
+      var hasNoAudience = (Number(f.vote_count) || 0) === 0;
+      var dominated = (isDoc || isTVMovie || isVideoExtra) && hasNoAudience;
       if (dominated) {
         var why = isDoc ? 'documentary' : isTVMovie ? 'TV movie/special' : 'video/extra';
-        console.log('    Filtered out ' + why + ': "' + f.title + '"' + (f.character ? ' (character: "' + f.character + '")' : ''));
+        console.log('    Filtered out ' + why + ' with no TMDB ratings: "' + f.title + '"' + (f.character ? ' (character: "' + f.character + '")' : ''));
       }
       return !dominated;
     });
