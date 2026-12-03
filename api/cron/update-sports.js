@@ -187,6 +187,23 @@ const PLAYOFF_ROUNDS = {
   ],
 };
 
+// FIX 13 (2026-12) — a reserved round_name written when a league's
+// postseason has definitely started (hasPostseason === true, a real
+// league-level signal — see fetchPostseasonExists) but THIS pick's team
+// has neither a completed nor a scheduled postseason game: it genuinely
+// missed the bracket. Caught by Codex's review on the PR that added
+// FIX 12's "qualified, not started yet" placeholder: that fix told
+// "missed" apart from "not started" by checking whether any OTHER member
+// in the category already had rows, which breaks whenever every one of
+// the 12 drafted teams in a category misses the playoffs (entirely
+// possible — a fantasy category covers only a subset of a real league) —
+// then NO pick would have rows, "missed" would look identical to
+// "hasn't started" again, for everyone at once. This sentinel instead
+// writes the real per-pick verdict straight from the one place that
+// actually knows it (this file's own `hasPostseason` check), so
+// Scoreboard never has to infer a league-wide state from sibling picks.
+const MISSED_PLAYOFFS_ROUND_NAME = '__MISSED_PLAYOFFS__';
+
 // Finds the most-advanced round whose keywords appear in `text`. Checked
 // from the championship round backwards so a label containing more than
 // one keyword-ish word resolves to the more specific/later round.
@@ -249,12 +266,23 @@ async function fetchPostseasonExists(sport, league) {
   }
 }
 
-// One team's completed postseason games, oldest first, each reduced to
-// just what classifyRound() + win/loss needs. Pulls text from every
-// field that plausibly carries a round name (event name/shortName,
-// week.text, competition notes headlines) rather than betting on one —
-// unverified live, intentionally defensive. Never throws; a fetch or
-// parse problem just means "no bonus signal yet" for that team.
+// One team's postseason games (completed AND still-scheduled), oldest
+// first, each reduced to just what classifyRound() + win/loss needs.
+// Pulls text from every field that plausibly carries a round name (event
+// name/shortName, week.text, competition notes headlines) rather than
+// betting on one — unverified live, intentionally defensive. Never
+// throws; a fetch or parse problem just means "no bonus signal yet" for
+// that team.
+//
+// Scheduled-but-not-yet-played games are deliberately kept in (not
+// filtered out here) — callers that only care about the bonus tier filter
+// to `g.completed` themselves, but buildPlayoffRoundRows also needs the
+// unfiltered list: a team that qualified for the bracket but hasn't played
+// its first game yet has zero completed games (nothing for the tier
+// logic to work with) while still having a real scheduled game sitting
+// right here, which is exactly the signal that distinguishes "alive,
+// hasn't started" from "actually missed the playoffs" (see that
+// function's own comment).
 async function fetchTeamPostseasonGames(sport, league, teamId) {
   try {
     // FIX 10 (2026-12) — `?seasontype=3` on THIS endpoint (team schedule,
@@ -289,7 +317,6 @@ async function fetchTeamPostseasonGames(sport, league, teamId) {
         const dateMs = e?.date ? new Date(e.date).getTime() : 0;
         return { completed, won, opponent, text: textParts.join(' | '), dateMs };
       })
-      .filter((g) => g.completed)
       .sort((a, b) => a.dateMs - b.dateMs);
   } catch (err) {
     console.error(`  Team schedule fetch failed for team ${teamId}:`, err.message);
@@ -297,11 +324,54 @@ async function fetchTeamPostseasonGames(sport, league, teamId) {
   }
 }
 
+// Groups a team's completed postseason games by round (reusing
+// classifyRound). Shared by computePlayoffTier and buildPlayoffRoundRows so
+// both settle on the same round boundaries from the same game list.
+function groupGamesByRound(games, rounds) {
+  const byRoundIndex = new Map();
+  for (const g of games) {
+    const classified = classifyRound(g.text, rounds);
+    if (!classified) continue;
+    if (!byRoundIndex.has(classified.index)) byRoundIndex.set(classified.index, []);
+    byRoundIndex.get(classified.index).push(g);
+  }
+  return byRoundIndex;
+}
+
+// true = the team's win/loss tally in this round has definitely cleared it,
+// false = definitely eliminated here, undefined = the round's tally hasn't
+// reached either threshold yet (series still live). Caught by Codex's
+// review on this PR: an earlier version collapsed "still live" into a
+// `wonItAll` (literally-won-the-championship) flag, which is false for
+// every ordinary round in progress — so a team very much alive at, say,
+// 3-1 in a best-of-7 got mislabeled "Lost" until it actually reached 4 wins
+// or 4 losses.
+function roundClearedStatus(roundGames, round) {
+  const wins = roundGames.filter((g) => g.won).length;
+  const losses = roundGames.length - wins;
+  const winsToAdvance = round.winsToAdvance || 1;
+  let cleared;
+  if (wins >= winsToAdvance) cleared = true;
+  else if (losses >= winsToAdvance) cleared = false;
+  return { cleared, wins, losses };
+}
+
 // Furthest-round-reached semantics: a team still alive gets credit for the
-// round it has already survived (its last completed game, won); a team
-// eliminated gets the tier for the round it lost; only winning the FINAL
-// round earns winTier. Returns null (no change) if the last game's round
-// can't be confidently classified — never guesses.
+// round it has already survived; a team eliminated gets the tier for the
+// round it lost; only winning the FINAL round earns winTier. Returns null
+// (no change) if the last game's round can't be confidently classified —
+// never guesses.
+//
+// FIX 11 (2026-12) — the label used to read `last.won ? 'Won' : 'Lost'`
+// gated only on the FINAL round, so a team that won its round outright
+// (e.g. a 2-0 sweep) but hadn't yet played the next round showed
+// `bonus_note: "Lost Round One"` — visibly contradictory next to a 2-0
+// result in the sport_rounds breakdown. The label now reuses the same
+// `roundClearedStatus` verdict buildPlayoffRoundRows renders from, so the
+// two never disagree: a cleared, not-yet-final round reads "Won … —
+// advancing", a round whose tally hasn't resolved yet reads "series live"
+// (never "Lost" while a team could still come back), and "Lost" is
+// reserved for an actual elimination.
 function computePlayoffTier(games, rounds) {
   if (!games || games.length === 0) return null;
   const last = games[games.length - 1];
@@ -313,7 +383,15 @@ function computePlayoffTier(games, rounds) {
   const { index, round } = classified;
   const isFinalRound = index === rounds.length - 1;
   const tier = last.won && isFinalRound ? round.winTier : round.loseTier;
-  const label = last.won && isFinalRound ? `Won ${round.label}` : `Lost ${round.label}`;
+
+  const roundGames = groupGamesByRound(games, rounds).get(index) || [last];
+  const { cleared } = roundClearedStatus(roundGames, round);
+  let label;
+  if (isFinalRound && cleared === true) label = `Won ${round.label}`;
+  else if (cleared === false) label = `Lost ${round.label}`;
+  else if (cleared === true) label = `Won ${round.label} — advancing`;
+  else label = `${round.label} — series live`;
+
   return { tier, label };
 }
 
@@ -341,15 +419,39 @@ function computePlayoffTier(games, rounds) {
 // drift from what the Bonus column shows. An earlier round being shown
 // "Won" is informational only (0 pts): the furthest-round-reached bonus
 // rule means a cleared round never scores on its own.
-function buildPlayoffRoundRows(games, rounds, bonusResult) {
-  if (!games || games.length === 0 || !bonusResult) return [];
-  const byRoundIndex = new Map();
-  for (const g of games) {
-    const classified = classifyRound(g.text, rounds);
-    if (!classified) continue;
-    if (!byRoundIndex.has(classified.index)) byRoundIndex.set(classified.index, []);
-    byRoundIndex.get(classified.index).push(g);
+//
+// FIX 12 (2026-12) — `allGames` (completed AND scheduled; see
+// fetchTeamPostseasonGames) lets this tell "qualified, hasn't played its
+// first game yet" apart from "actually missed the playoffs." With zero
+// completed games, `bonusResult` is always null (computePlayoffTier has
+// nothing to classify), and this used to just return `[]` either way —
+// Scoreboard's `d.rounds.length > 0 ? ... : "Missed Playoffs"` fallback
+// then showed "Missed Playoffs" for BOTH cases, which is wrong for a team
+// that's alive and simply waiting on its bracket to start. If ESPN's
+// schedule already lists a scheduled (not yet played) postseason game for
+// this team, that alone is proof they qualified, so this returns one
+// neutral placeholder row (0 pts — nothing earned yet) naming that round
+// instead of falling through to the generic fallback.
+function buildPlayoffRoundRows(games, rounds, bonusResult, allGames) {
+  if (!bonusResult) {
+    const upcoming = (allGames || [])
+      .filter((g) => !g.completed)
+      .slice()
+      .sort((a, b) => a.dateMs - b.dateMs)
+      .map((g) => ({ g, classified: classifyRound(g.text, rounds) }))
+      .find((x) => x.classified);
+    if (!upcoming) return [];
+    return [{
+      round_name: upcoming.classified.round.label,
+      opponent: upcoming.g.opponent || null,
+      result: '—',
+      series: '0-0',
+      pts: 0,
+      note: null,
+    }];
   }
+  if (!games || games.length === 0) return [];
+  const byRoundIndex = groupGamesByRound(games, rounds);
   const roundIndices = [...byRoundIndex.keys()].sort((a, b) => a - b);
   if (roundIndices.length === 0) return [];
   const lastRoundIndex = roundIndices[roundIndices.length - 1];
@@ -358,24 +460,10 @@ function buildPlayoffRoundRows(games, rounds, bonusResult) {
     const round = rounds[idx];
     const isFinalBracketRound = idx === rounds.length - 1;
     const isLastRound = idx === lastRoundIndex;
-    const wins = roundGames.filter((g) => g.won).length;
-    const losses = roundGames.length - wins;
     const opponent = roundGames[0].opponent || '';
-    const winsToAdvance = round.winsToAdvance || 1;
-    // true = definitely cleared this round, false = definitely eliminated
-    // here, undefined = series still live (only possible on their last
-    // round — any earlier round must already be cleared, or there'd be
-    // no later-round game to have grouped here in the first place).
-    // Caught by Codex's review on this PR: an earlier version collapsed
-    // "still live" into a `wonItAll` (literally-won-the-championship) flag,
-    // which is false for every ordinary round in progress — so a team
-    // very much alive at, say, 3-1 in a best-of-7 got mislabeled "Lost"
-    // until it actually reached 4 wins or 4 losses.
-    let cleared;
-    if (wins >= winsToAdvance) cleared = true;
-    else if (losses >= winsToAdvance) cleared = false;
-    else if (!isLastRound) cleared = true; // not their last round ⇒ they must have cleared it to get here
-    // else: still undecided — leave `cleared` undefined.
+    let { cleared, wins, losses } = roundClearedStatus(roundGames, round);
+    if (cleared === undefined && !isLastRound) cleared = true; // not their last round ⇒ they must have cleared it to get here
+    // else, on their last round: still undecided — leave `cleared` undefined.
     if (cleared === undefined) {
       return {
         round_name: round.label,
@@ -474,6 +562,17 @@ async function syncSportRoundsInner(supabase, league, picks, rowsByPickId, locks
       }
     }
     if (insertedNames.length > 0) await dedupeInsertedSportRows(supabase, league, pick.id, insertedNames);
+    // If a previously-written "missed playoffs" sentinel (see
+    // MISSED_PLAYOFFS_ROUND_NAME above) is no longer in this run's wanted
+    // rows, ESPN has since published a real game for this team — clear the
+    // stale sentinel so it doesn't sit alongside the real round data.
+    if (!rowsByPickId[pick.id].some((w) => w.round_name === MISSED_PLAYOFFS_ROUND_NAME)) {
+      const stale = rows.find((r) => r.round_name === MISSED_PLAYOFFS_ROUND_NAME);
+      if (stale) {
+        const { error: delErr } = await supabase.from('sport_rounds').delete().eq('id', stale.id);
+        if (delErr) console.error(`  ${league}: failed to clear stale "missed playoffs" sentinel for ${ownerName}:`, delErr.message);
+      }
+    }
   }
   if (inserted > 0 || changed > 0) console.log(`  ${league}: breakdown rows — ${inserted} added, ${changed} updated`);
 }
@@ -840,12 +939,19 @@ module.exports = async function handler(req, res) {
       if (hasPostseason) {
         for (const m of ranked) {
           if (!m.espnTeamId) continue;
-          const games = await fetchTeamPostseasonGames(config.sport, config.league, m.espnTeamId);
-          const result = computePlayoffTier(games, PLAYOFF_ROUNDS[league]);
-          if (result) {
-            bonusByPickId[m.id] = result;
-            roundRowsByPickId[m.id] = buildPlayoffRoundRows(games, PLAYOFF_ROUNDS[league], result);
-          }
+          const allGames = await fetchTeamPostseasonGames(config.sport, config.league, m.espnTeamId);
+          const completedGames = allGames.filter((g) => g.completed);
+          const result = computePlayoffTier(completedGames, PLAYOFF_ROUNDS[league]);
+          if (result) bonusByPickId[m.id] = result;
+          const rows = buildPlayoffRoundRows(completedGames, PLAYOFF_ROUNDS[league], result, allGames);
+          // hasPostseason (this branch) + zero rows here (no completed AND
+          // no scheduled game for this team) together mean this pick
+          // genuinely missed the bracket — write that verdict explicitly
+          // (see MISSED_PLAYOFFS_ROUND_NAME above) rather than leaving it
+          // for the frontend to infer.
+          roundRowsByPickId[m.id] = rows.length > 0 ? rows : [
+            { round_name: MISSED_PLAYOFFS_ROUND_NAME, opponent: null, result: 'Missed', series: '', pts: 0, note: null },
+          ];
         }
       } else {
         console.log(` ${league}: No postseason bracket live yet — bonus unchanged`);
