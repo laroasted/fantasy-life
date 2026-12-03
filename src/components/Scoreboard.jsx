@@ -315,6 +315,17 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
    );
   }
   var d = detailArr ? detailArr.find(function (x) { return x.owner === m.owner; }) : null;
+  // "No rounds" is ambiguous on its own — a team can have zero rounds either
+  // because it missed the playoffs or because the league's bracket just
+  // hasn't started yet this season, and update-sports.js's cron only ever
+  // writes rounds once it has (see that file's FIX 12). Rather than add a
+  // new backend signal for that, this reuses what's already loaded: if ANY
+  // member in this category has rounds, the bracket is live, so an empty
+  // one here really did miss it; if NO ONE does yet, nobody's missed
+  // anything — the season just hasn't gotten there.
+  var categoryPostseasonStarted = isSport && detailArr
+   ? detailArr.some(function (x) { return x.rounds && x.rounds.length > 0; })
+   : false;
   var wp = expandedWrapperStyle(rank);
   var hd = expandedHeaderStyle;
   var ft = expandedFooterStyle;
@@ -391,7 +402,9 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
        })}
       </div>
      ) : (
-      <div style={{ padding: `${space.sm}px ${space.md}px`, fontSize: 11, color: "#475569" }}>Missed Playoffs</div>
+      <div style={{ padding: `${space.sm}px ${space.md}px`, fontSize: 11, color: "#475569" }}>
+       {categoryPostseasonStarted ? "Missed Playoffs" : "Regular season in progress"}
+      </div>
      )}
      {totalLine}
     </div>
