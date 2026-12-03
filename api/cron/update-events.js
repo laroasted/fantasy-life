@@ -377,12 +377,18 @@ function inWindow(win, e) {
   return day >= win.start && day <= win.end;
 }
 async function fetchEspnYears(base, win) {
-  var all = [];
+  var all = [], thisYear = new Date().getFullYear();
   for (var year of windowYears(win)) {
     var res = await fetch(base + '?dates=' + year + '0101-' + year + '1231', { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
     if (!res.ok) throw new Error('HTTP ' + res.status + ' for ' + year);
     var data = await res.json();
-    (data?.events || []).forEach(function (e) { if (inWindow(win, e)) all.push(e); });
+    var yearEvents = data?.events || [];
+    // A year that has started always has events on ESPN's calendar, so an
+    // empty list is a bad read, not an empty season. Read as "no majors
+    // played", it would reset every major row and clear real bonuses.
+    // Next year's calendar may legitimately not be published yet.
+    if (yearEvents.length === 0 && year <= thisYear) throw new Error('no events returned for ' + year);
+    yearEvents.forEach(function (e) { if (inWindow(win, e)) all.push(e); });
   }
   return all;
 }
@@ -442,9 +448,13 @@ async function fetchGolfMajorBonus(win) {
           byGolfer[name].total += tier;
           byGolfer[name].notes.push(label);
         }
+        // A finished major always has a winner. A 200 response with no
+        // players, or none in 1st (an empty or reshaped body), is a failed
+        // read for the same reason as an HTTP error above.
+        if (!field.some(function (f) { return f.position === 1; })) { ok = false; console.error('  Golf major leaderboard for ' + major.name + ' has no winner (' + field.length + ' players read)'); continue; }
         var def = findMajor(GOLF_MAJORS, (major.name || '').toLowerCase());
-        if (def && field.length > 0) events.push(golfBreakdownEvent(def, field));
-        else if (!def) console.log('  Golf: completed major "' + major.name + '" has no breakdown-row mapping, skipping its row');
+        if (def) events.push(golfBreakdownEvent(def, field));
+        else console.log('  Golf: completed major "' + major.name + '" has no breakdown-row mapping, skipping its row');
       } catch (err) { ok = false; console.error('  Golf major leaderboard fetch failed for ' + major.name + ':', err.message); }
     }
   } catch (err) { console.error('  Golf major scoreboard fetch failed:', err.message); }
@@ -510,7 +520,10 @@ async function fetchTennisMajorBonus(win) {
       var def = findMajor(TENNIS_MAJORS, majorName);
       if (!def) continue;
       var grouping = (e.groupings || []).find(function (g) { return g?.grouping?.slug === TENNIS_SINGLES_GROUPING; });
-      if (!grouping) continue;
+      // A finished major always has a singles draw. Without one this is a
+      // bad read, and skipping it would make the major look unplayed (same
+      // reasoning as Golf's winner check).
+      if (!grouping) { ok = false; console.error('  Tennis: finished major ' + def.label + ' has no ' + TENNIS_SINGLES_GROUPING + ' draw'); continue; }
       var bucket = finalists[def.label] = finalists[def.label] || { def: def, finalSeen: false, players: [] };
 
       for (var c of grouping.competitions || []) {
@@ -538,6 +551,11 @@ async function fetchTennisMajorBonus(win) {
       }
     }
   } catch (err) { console.error('  Tennis major fetch failed:', err.message); }
+  // Every bucket is a major ESPN lists as finished, so one with no
+  // completed final is an incomplete read, not a major still to come.
+  Object.keys(finalists).forEach(function (k) {
+    if (!finalists[k].finalSeen) { ok = false; console.error('  Tennis: finished major ' + k + ' has no completed final'); }
+  });
   var events = Object.keys(finalists).map(function (k) { return finalists[k]; })
     .filter(function (b) { return b.finalSeen; })
     .map(tennisBreakdownEvent);
@@ -1094,6 +1112,9 @@ module.exports = async function handler(req, res) {
   console.log('\n Done!');
   return res.status(200).json({ message: 'Event rankings update complete', season: seasonYear, timestamp: new Date().toISOString(), results: results });
 };
+
+// For src/cron/majorReads.test.js.
+module.exports.__testing = { fetchGolfMajorBonus, fetchTennisMajorBonus };
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.

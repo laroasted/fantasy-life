@@ -84,7 +84,10 @@ ESPN and keeps only events dated inside it. If the active season has no
 If any part of the read fails (a calendar year, or one major's
 leaderboard), the run writes no Tennis/Golf bonus or breakdown row at all:
 partial totals would lower the bonus of someone whose major didn't load.
-Everything stays as it was until a complete read.
+Everything stays as it was until a complete read. An empty answer counts as
+a failure too: a calendar year that has started but returns no events, a
+finished Golf major whose leaderboard has no winner, or a finished Tennis
+major with no singles draw or no completed final.
 
 When the source was read successfully, two cleanups keep a season from
 carrying the previous window's results:
