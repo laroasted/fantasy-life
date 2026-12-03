@@ -43,6 +43,14 @@
  *   wasn't live-verified from this build's network-restricted sandbox —
  *   see docs/bonus-automation.md. Never guesses: if a category's winner
  *   can't be confidently parsed, it's skipped and logged, never faked.
+ *
+ * CHANGELOG (2026-12):
+ * - FIX: getActorFilms() Layer 0.5 — filter out documentaries/retrospectives
+ *   about the actor ("Becoming X", "X: A Look Back") and making-of/disc-extra
+ *   entries ("X: Special Features") using TMDB's own genre_ids/video/
+ *   character fields, not title guessing — see that layer's own comment.
+ *   These were cluttering the per-film breakdown without affecting score
+ *   (TMDB returns no box office/RT for them), reported by the commissioner.
  */
 
 const { createClient } = require('@supabase/supabase-js');
@@ -385,7 +393,38 @@ async function getActorFilms(personId, FY_START, FY_END) {
       if (dominated) console.log('    Filtered out non-theatrical: "' + f.title + '"');
       return !dominated;
     });
- 
+
+    // Layer 0.5: Filter out documentaries/retrospectives ABOUT the actor and
+    // making-of/disc-extra entries — TMDB often returns a subject's own
+    // biography doc, clip-show special, or bonus features as a normal
+    // movie_credits row (e.g. "Becoming Zendaya", "Euphoria: A Look Back",
+    // "The Odyssey: Special Features", "Generations: The Evolution of
+    // Spider-Man"). There's no fixed title vocabulary for these, so
+    // NON_FILM_PATTERNS above can't catch them without risking false
+    // positives on real films. Instead this uses TMDB's own structured
+    // signals on the credit itself:
+    //   - genre_ids includes 99 (Documentary)
+    //   - video === true (TMDB's flag for making-of/extras/direct-to-video)
+    //   - character is a self-reference ("Self"/"Herself"/"Himself"/
+    //     "Themselves") rather than a played role — the hallmark of
+    //     appearing AS themselves in a retrospective, not acting in a film.
+    // A real movie with no box office or RT score yet (upcoming release,
+    // low-budget/indie) is untouched: it has an actual character name and
+    // isn't tagged Documentary/video, so missing numbers alone never gets
+    // it filtered.
+    var SELF_CHARACTER_RE = /^(self|herself|himself|themselves)\b/i;
+    raw = raw.filter(function(f) {
+      var isDoc = Array.isArray(f.genre_ids) && f.genre_ids.indexOf(99) >= 0;
+      var isVideoExtra = f.video === true;
+      var isSelfAppearance = SELF_CHARACTER_RE.test((f.character || '').trim());
+      var dominated = isDoc || isVideoExtra || isSelfAppearance;
+      if (dominated) {
+        var why = isDoc ? 'documentary' : isVideoExtra ? 'video/extra' : 'self-appearance (character: "' + f.character + '")';
+        console.log('    Filtered out ' + why + ': "' + f.title + '"');
+      }
+      return !dominated;
+    });
+
     // Layer 1: Deduplicate by exact TMDB movie ID
     var seenIds = {};
     var deduped = [];
