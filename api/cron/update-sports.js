@@ -353,7 +353,6 @@ function buildPlayoffRoundRows(games, rounds, bonusResult) {
   const roundIndices = [...byRoundIndex.keys()].sort((a, b) => a - b);
   if (roundIndices.length === 0) return [];
   const lastRoundIndex = roundIndices[roundIndices.length - 1];
-  const wonItAll = bonusResult.label.startsWith('Won ');
   return roundIndices.map((idx) => {
     const roundGames = byRoundIndex.get(idx);
     const round = rounds[idx];
@@ -364,11 +363,29 @@ function buildPlayoffRoundRows(games, rounds, bonusResult) {
     const opponent = roundGames[0].opponent || '';
     const winsToAdvance = round.winsToAdvance || 1;
     // true = definitely cleared this round, false = definitely eliminated
-    // here, undefined (series still live) only possible on their last round.
+    // here, undefined = series still live (only possible on their last
+    // round — any earlier round must already be cleared, or there'd be
+    // no later-round game to have grouped here in the first place).
+    // Caught by Codex's review on this PR: an earlier version collapsed
+    // "still live" into a `wonItAll` (literally-won-the-championship) flag,
+    // which is false for every ordinary round in progress — so a team
+    // very much alive at, say, 3-1 in a best-of-7 got mislabeled "Lost"
+    // until it actually reached 4 wins or 4 losses.
     let cleared;
     if (wins >= winsToAdvance) cleared = true;
     else if (losses >= winsToAdvance) cleared = false;
-    else cleared = isLastRound ? wonItAll : true; // not their last round ⇒ they must have cleared it to get here
+    else if (!isLastRound) cleared = true; // not their last round ⇒ they must have cleared it to get here
+    // else: still undecided — leave `cleared` undefined.
+    if (cleared === undefined) {
+      return {
+        round_name: round.label,
+        opponent: opponent || null,
+        result: '—',
+        series: `${wins}-${losses}`,
+        pts: bonusResult.tier,
+        note: null,
+      };
+    }
     return {
       round_name: round.label,
       opponent: opponent ? `${cleared ? 'd.' : 'vs'} ${opponent}` : null,
