@@ -238,11 +238,17 @@ function classifyRound(text, rounds) {
 // fallback (verified against both the current false-positive response and
 // a real historical Finals game), so that's the actual signal to check —
 // not the plain presence of events.
+// Returns true/false once the live check actually resolves, or `null` when
+// it couldn't be determined at all (request failed or came back non-OK) —
+// callers that would otherwise treat "false" as license to clear stale
+// state (see FIX 14's clearStaleMissedPlayoffsSentinels) need to tell a
+// confirmed "no bracket" apart from "couldn't check this run"; a transient
+// ESPN outage must never read as the former.
 async function fetchPostseasonExists(sport, league) {
   try {
     const url = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/scoreboard?seasontype=3`;
     const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
-    if (!res.ok) return false;
+    if (!res.ok) return null;
     const data = await res.json();
     const events = data?.events || [];
     // FIX 10 (2026-12) — soccer's `season.type` is NOT the pre/regular/post
@@ -262,7 +268,7 @@ async function fetchPostseasonExists(sport, league) {
     return events.some((e) => e?.season?.type === 3);
   } catch (err) {
     console.error(`  Postseason existence check failed for ${league}:`, err.message);
-    return false;
+    return null;
   }
 }
 
@@ -526,9 +532,24 @@ async function syncSportRounds(supabase, league, picks, rowsByPickId, locks, mem
 // seasontype=3 query param) and has since reverted to false, nothing else
 // ever runs that per-pick cleanup again — the entire per-team loop that
 // would normally overwrite or clear it is skipped whenever hasPostseason
-// is false. Unconditional on purpose: if a league's bracket genuinely
-// isn't live, no pick in it should be carrying a "missed it" verdict,
-// regardless of how an earlier run arrived at one.
+// is false.
+//
+// NOT unconditional, caught by Codex on this fix's own PR: NBA/NHL's bonus
+// (see AUTO_LOCK_RULES — they lock only `bonus` onFinal, never `base`,
+// unlike every other league here) comes from last season's
+// ALREADY-FINISHED postseason, not the live bracket fetchPostseasonExists
+// checks — per AGENTS.md's fantasy-year rules, base runs the new season
+// while bonus stays settled from the one before it. For those two leagues
+// hasPostseason reads false for virtually this entire multi-month fantasy
+// season regardless of how correct an already-resolved "missed it"
+// sentinel is, so the caller only runs this for leagues whose bonus
+// shares the SAME current bracket this check is actually looking at
+// (`!config.extendBaseToOscarNight` — that flag already marks NBA/NHL's
+// different season-boundary handling), and only once hasPostseason has
+// actually resolved to a confirmed `false`, never on a failed check
+// (fetchPostseasonExists returns `null`, not `false`, when it couldn't
+// tell — a transient ESPN outage must never look like a confirmed "no
+// bracket" and sweep away a real verdict).
 async function clearStaleMissedPlayoffsSentinels(supabase, league, picks) {
   try {
     const pickIds = picks.map((p) => p.id);
@@ -978,9 +999,15 @@ module.exports = async function handler(req, res) {
             { round_name: MISSED_PLAYOFFS_ROUND_NAME, opponent: null, result: 'Missed', series: '', pts: 0, note: null },
           ];
         }
-      } else {
+      } else if (hasPostseason === false) {
         console.log(` ${league}: No postseason bracket live yet — bonus unchanged`);
-        await clearStaleMissedPlayoffsSentinels(supabase, league, picks);
+        if (!config.extendBaseToOscarNight) {
+          await clearStaleMissedPlayoffsSentinels(supabase, league, picks);
+        } else {
+          console.log(` ${league}: bonus comes from an earlier, already-settled postseason — leaving any "missed playoffs" sentinel as is`);
+        }
+      } else {
+        console.log(` ${league}: Postseason existence check failed this run — leaving bonus and any sentinel unchanged`);
       }
       // Runs regardless of whether bonusByPickId gained anything new this
       // run — a pick whose tier was already correct from a prior run can
