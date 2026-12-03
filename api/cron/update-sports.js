@@ -163,7 +163,12 @@ const PLAYOFF_ROUNDS = {
   ],
   MLS: [
     { label: 'Round One', keywords: ['round one', 'first round', 'wild card'], loseTier: 2 },
-    { label: 'Conference Semifinals', keywords: ['conference semifinal'], loseTier: 3 },
+    // FIX 10 (2026-12) — live-verified against ESPN's own `seasonType.name`
+    // for a real 2026 Round One game ("Eastern Conference Playoffs - Round
+    // One"): MLS's round name doesn't repeat "Conference" next to the round
+    // word the way 'conference semifinal' assumed, so the bare 'semifinal'
+    // keyword is what actually matches "...Playoffs - Semifinals" text.
+    { label: 'Conference Semifinals', keywords: ['conference semifinal', 'semifinal'], loseTier: 3 },
     { label: 'Conference Final', keywords: ['conference final'], loseTier: 5 },
     { label: 'MLS Cup', keywords: ['mls cup'], loseTier: 7, winTier: 10 },
   ],
@@ -210,6 +215,20 @@ async function fetchPostseasonExists(sport, league) {
     if (!res.ok) return false;
     const data = await res.json();
     const events = data?.events || [];
+    // FIX 10 (2026-12) — soccer's `season.type` is NOT the pre/regular/post
+    // 1/2/3 enum the other four leagues use: live-verified against MLS
+    // mid-playoffs, every event (including real Round One/Semifinal games)
+    // carries an arbitrary per-competition id (e.g. 13834), never literally
+    // `3`, so the check below silently never matched and MLS bonus never
+    // computed regardless of what actually happened on the field. Soccer's
+    // own reliable "what stage are we in" signal is the league-level
+    // `season.type.name` ESPN attaches to this same response (e.g. "Eastern
+    // Conference Playoffs - Round One") — still guarded by `events.length`
+    // so a response with no games can't false-positive.
+    if (sport === 'soccer') {
+      const stageName = data?.leagues?.[0]?.season?.type?.name || '';
+      return events.length > 0 && /playoff|championship|final|cup/i.test(stageName);
+    }
     return events.some((e) => e?.season?.type === 3);
   } catch (err) {
     console.error(`  Postseason existence check failed for ${league}:`, err.message);
@@ -225,19 +244,33 @@ async function fetchPostseasonExists(sport, league) {
 // parse problem just means "no bonus signal yet" for that team.
 async function fetchTeamPostseasonGames(sport, league, teamId) {
   try {
-    const url = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/teams/${teamId}/schedule?seasontype=3`;
+    // FIX 10 (2026-12) — `?seasontype=3` on THIS endpoint (team schedule,
+    // as opposed to the scoreboard one above) is live-verified broken for
+    // soccer: it returns an empty `events` array even for a team with
+    // completed playoff games sitting right there in its full schedule —
+    // confirmed against Columbus Crew's real 2026 MLS Round One games,
+    // which only appear when the param is omitted entirely. So for soccer
+    // this fetches the whole schedule and separates postseason games itself
+    // using each event's own `seasonType.id` (soccer's actual per-stage
+    // code — "1" is Regular Season, every playoff round is a higher id;
+    // verified live: Round One games carry `seasonType.id: "6"`), which is
+    // a different, unrelated field from the `season.type` the other four
+    // leagues' events use.
+    const isSoccer = sport === 'soccer';
+    const url = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/teams/${teamId}/schedule${isSoccer ? '' : '?seasontype=3'}`;
     const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
     if (!res.ok) return [];
     const data = await res.json();
     const events = data?.events || [];
     return events
+      .filter((e) => !isSoccer || String(e?.seasonType?.id) !== '1')
       .map((e) => {
         const comp = e?.competitions?.[0];
         const statusObj = comp?.status || e?.status;
         const completed = !!statusObj?.type?.completed;
         const competitor = (comp?.competitors || []).find((c) => String(c?.team?.id ?? c?.id) === String(teamId));
         const won = !!competitor?.winner;
-        const textParts = [e?.name, e?.shortName, e?.week?.text, ...((comp?.notes || []).map((n) => n?.headline))].filter(Boolean);
+        const textParts = [e?.name, e?.shortName, e?.week?.text, e?.seasonType?.name, ...((comp?.notes || []).map((n) => n?.headline))].filter(Boolean);
         const dateMs = e?.date ? new Date(e.date).getTime() : 0;
         return { completed, won, text: textParts.join(' | '), dateMs };
       })
@@ -305,16 +338,26 @@ async function isChampionshipDecided(sport, league, rounds) {
     const data = await res.json();
     const events = data?.events || [];
     const finalRound = rounds[rounds.length - 1];
+    const isSoccer = sport === 'soccer';
     // FIX 9 — same `season.type === 3` requirement as fetchPostseasonExists,
     // for the same reason: a regular-season fallback event could otherwise
     // coincidentally satisfy "completed" + keyword text.
+    // FIX 10 (2026-12) — soccer doesn't have that field (see
+    // fetchPostseasonExists above: its `season.type` is an arbitrary
+    // per-competition id, never `3`), so this skips that gate for soccer
+    // and instead widens the matched text to `season.slug` and
+    // `altGameNote` (soccer-only fields, live-verified to carry the real
+    // round name, e.g. "eastern-conference-playoffs---semifinals" /
+    // "MLS, Eastern Conference - Semifinals") — hyphens are turned into
+    // spaces so a slug still matches a space-separated keyword like
+    // "mls cup".
     return events.some((e) => {
-      if (e?.season?.type !== 3) return false;
+      if (!isSoccer && e?.season?.type !== 3) return false;
       const comp = e?.competitions?.[0];
       const completed = !!(comp?.status || e?.status)?.type?.completed;
       if (!completed) return false;
-      const text = [e?.name, e?.shortName, e?.week?.text, ...((comp?.notes || []).map((n) => n?.headline))]
-        .filter(Boolean).join(' | ').toLowerCase();
+      const text = [e?.name, e?.shortName, e?.week?.text, e?.season?.slug, comp?.altGameNote, ...((comp?.notes || []).map((n) => n?.headline))]
+        .filter(Boolean).join(' | ').toLowerCase().replace(/-/g, ' ');
       return finalRound.keywords.some((k) => text.includes(k));
     });
   } catch (err) {
