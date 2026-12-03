@@ -238,11 +238,17 @@ function classifyRound(text, rounds) {
 // fallback (verified against both the current false-positive response and
 // a real historical Finals game), so that's the actual signal to check —
 // not the plain presence of events.
+// Returns true/false once the live check actually resolves, or `null` when
+// it couldn't be determined at all (request failed or came back non-OK) —
+// callers that would otherwise treat "false" as license to clear stale
+// state (see FIX 14's clearStaleMissedPlayoffsSentinels) need to tell a
+// confirmed "no bracket" apart from "couldn't check this run"; a transient
+// ESPN outage must never read as the former.
 async function fetchPostseasonExists(sport, league) {
   try {
     const url = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/scoreboard?seasontype=3`;
     const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
-    if (!res.ok) return false;
+    if (!res.ok) return null;
     const data = await res.json();
     const events = data?.events || [];
     // FIX 10 (2026-12) — soccer's `season.type` is NOT the pre/regular/post
@@ -262,7 +268,7 @@ async function fetchPostseasonExists(sport, league) {
     return events.some((e) => e?.season?.type === 3);
   } catch (err) {
     console.error(`  Postseason existence check failed for ${league}:`, err.message);
-    return false;
+    return null;
   }
 }
 
@@ -514,6 +520,46 @@ function blankDashSport(v) { return v === null || v === undefined || v === '' ||
 async function syncSportRounds(supabase, league, picks, rowsByPickId, locks, memberNameById) {
   try { await syncSportRoundsInner(supabase, league, picks, rowsByPickId, locks, memberNameById); }
   catch (err) { console.error(`  ${league}: breakdown row sync failed:`, err.message); }
+}
+
+// FIX 14 (2026-12) — a "missed playoffs" sentinel (MISSED_PLAYOFFS_ROUND_NAME
+// above) only ever gets cleared by syncSportRoundsInner's own per-pick
+// cleanup, which runs inside the `if (hasPostseason)` branch alongside real
+// round data for that SAME pick. If hasPostseason briefly evaluated true on
+// an earlier run (ESPN's scoreboard occasionally includes a stray or
+// placeholder postseason-tagged event well before a bracket is genuinely
+// set, the exact failure mode FIX 9 already documented for the
+// seasontype=3 query param) and has since reverted to false, nothing else
+// ever runs that per-pick cleanup again — the entire per-team loop that
+// would normally overwrite or clear it is skipped whenever hasPostseason
+// is false.
+//
+// NOT unconditional, caught by Codex on this fix's own PR: NBA/NHL's bonus
+// (see AUTO_LOCK_RULES — they lock only `bonus` onFinal, never `base`,
+// unlike every other league here) comes from last season's
+// ALREADY-FINISHED postseason, not the live bracket fetchPostseasonExists
+// checks — per AGENTS.md's fantasy-year rules, base runs the new season
+// while bonus stays settled from the one before it. For those two leagues
+// hasPostseason reads false for virtually this entire multi-month fantasy
+// season regardless of how correct an already-resolved "missed it"
+// sentinel is, so the caller only runs this for leagues whose bonus
+// shares the SAME current bracket this check is actually looking at
+// (`!config.extendBaseToOscarNight` — that flag already marks NBA/NHL's
+// different season-boundary handling), and only once hasPostseason has
+// actually resolved to a confirmed `false`, never on a failed check
+// (fetchPostseasonExists returns `null`, not `false`, when it couldn't
+// tell — a transient ESPN outage must never look like a confirmed "no
+// bracket" and sweep away a real verdict).
+async function clearStaleMissedPlayoffsSentinels(supabase, league, picks) {
+  try {
+    const pickIds = picks.map((p) => p.id);
+    if (pickIds.length === 0) return;
+    const { error } = await supabase.from('sport_rounds').delete()
+      .in('pick_id', pickIds).eq('round_name', MISSED_PLAYOFFS_ROUND_NAME);
+    if (error) console.error(`  ${league}: failed to clear stale "missed playoffs" sentinels:`, error.message);
+  } catch (err) {
+    console.error(`  ${league}: clearStaleMissedPlayoffsSentinels failed:`, err.message);
+  }
 }
 
 async function syncSportRoundsInner(supabase, league, picks, rowsByPickId, locks, memberNameById) {
@@ -953,8 +999,15 @@ module.exports = async function handler(req, res) {
             { round_name: MISSED_PLAYOFFS_ROUND_NAME, opponent: null, result: 'Missed', series: '', pts: 0, note: null },
           ];
         }
-      } else {
+      } else if (hasPostseason === false) {
         console.log(` ${league}: No postseason bracket live yet — bonus unchanged`);
+        if (!config.extendBaseToOscarNight) {
+          await clearStaleMissedPlayoffsSentinels(supabase, league, picks);
+        } else {
+          console.log(` ${league}: bonus comes from an earlier, already-settled postseason — leaving any "missed playoffs" sentinel as is`);
+        }
+      } else {
+        console.log(` ${league}: Postseason existence check failed this run — leaving bonus and any sentinel unchanged`);
       }
       // Runs regardless of whether bonusByPickId gained anything new this
       // run — a pick whose tier was already correct from a prior run can

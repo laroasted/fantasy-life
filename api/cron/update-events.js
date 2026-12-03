@@ -273,8 +273,6 @@ async function syncEventRowsInner(supabase, league, picks, events, locks, member
         var { error: upErr } = await supabase.from('event_majors').update(patch).eq('id', row.id);
         if (upErr) console.error('  ' + league + ': event_majors update failed for ' + ownerName + ' / ' + ev.label + ':', upErr.message);
         else changed++;
-      } else if (ev.updateOnly) {
-        continue;
       } else {
         maxOrder += 1;
         var { error: insErr } = await supabase.from('event_majors').insert(Object.assign({ pick_id: pick.id, event_name: ev.label, event_order: maxOrder, note: null }, want));
@@ -389,11 +387,14 @@ async function fetchEspnYears(base, win) {
 }
 
 // A breakdown entry for a major that hasn't been played yet this season.
-// Only ever updates an existing row (never inserts), so a row carried over
-// from the previous window, e.g. last January's Australian Open, stops
-// showing last season's result and points.
+// Inserted or updated the same as any other event: inserting is what
+// makes sure the row exists at all (e.g. the very first Australian Open
+// row of a new season, before it's been played even once), and updating
+// is what stops a row carried over from the previous window, e.g. last
+// January's Australian Open, from going on showing last season's result
+// and points.
 function pendingMajorEvent(def) {
-  return { label: def.label, rowMatch: def.match, updateOnly: true, rowFor: function () { return { result: 'Not yet played', score: null, pts: 0 }; } };
+  return { label: def.label, rowMatch: def.match, rowFor: function () { return { result: 'Not yet played', score: null, pts: 0 }; } };
 }
 
 function findMajor(list, lowerName) { return list.find(function (m) { return m.match(lowerName); }) || null; }
@@ -480,6 +481,21 @@ function golfBreakdownEvent(def, field) {
 // finer detail: it can't tell an early loss from not entering. A
 // breakdown row is only written for a major once its final has been seen
 // (i.e. the major is over), so a mid-tournament run never labels anyone.
+// ESPN's tennis scoreboard returns one event per TOURNAMENT, not per
+// match: e.name/e.shortName is just the tournament's own name (e.g.
+// "Roland Garros", "US Open") and carries no round info, and there is no
+// e.competitions at all on that event — confirmed live; this file's
+// original guess at the shape was wrong. The real match-by-match data is
+// nested under e.groupings[], one entry per draw (mens-singles,
+// womens-singles, mens-doubles, ...); each grouping's own competitions[]
+// is the actual match list, and each match carries a numeric round.id
+// (Final = "7", Semifinal = "6", confirmed the same across majors) — a
+// reliable signal, unlike matching "final" as a substring of free text
+// (which also collides with "Quarterfinal"/"Semifinal", and never had
+// anything to match against here anyway since no such text exists on
+// these tournament-level events).
+const TENNIS_SINGLES_GROUPING = 'mens-singles';
+const TENNIS_ROUND_ID = { SEMIFINAL: '6', FINAL: '7' };
 async function fetchTennisMajorBonus(win) {
   var byPlayer = {}, finalists = {}, ok = false;
   try {
@@ -487,37 +503,37 @@ async function fetchTennisMajorBonus(win) {
     ok = true;
     for (var e of allEvents) {
       if (!e?.status?.type?.completed) continue;
-      var textParts = [e?.name, e?.shortName].concat((e?.competitions?.[0]?.notes || []).map(function (n) { return n?.headline; })).filter(Boolean);
-      var lower = textParts.join(' | ').toLowerCase();
-      var majorName = MAJOR_NAMES.Tennis.find(function (m) { return lower.includes(m); });
+      var lowerName = (e.name || '').toLowerCase();
+      var majorName = MAJOR_NAMES.Tennis.find(function (m) { return lowerName.includes(m); });
       if (!majorName) continue;
-      // 'final' is a substring of 'quarterfinal' (and would be of
-      // 'semifinal' too, hence that exclusion already being here) — a
-      // quarterfinal exit has no Tennis bonus tier, so it must fall
-      // through to the `continue` below, not get misread as a Final.
-      var isQuarterfinal = lower.includes('quarterfinal') || lower.includes('quarter-final');
-      var isSemi = lower.includes('semifinal') || lower.includes('semi-final');
-      var isFinal = lower.includes('final') && !isSemi && !isQuarterfinal;
-      if (!isFinal && !isSemi) continue;
-
       var def = findMajor(TENNIS_MAJORS, majorName);
-      var bucket = def ? (finalists[def.label] = finalists[def.label] || { def: def, finalSeen: false, players: [] }) : null;
-      if (bucket && isFinal) bucket.finalSeen = true;
+      if (!def) continue;
+      var grouping = (e.groupings || []).find(function (g) { return g?.grouping?.slug === TENNIS_SINGLES_GROUPING; });
+      if (!grouping) continue;
+      var bucket = finalists[def.label] = finalists[def.label] || { def: def, finalSeen: false, players: [] };
 
-      var competitors = e?.competitions?.[0]?.competitors || [];
-      for (var c of competitors) {
-        var name = c?.athlete?.displayName || c?.athlete?.name;
-        if (!name) continue;
-        var won = !!c?.winner;
-        var tier = 0, label = '', rowResult = '';
-        if (isFinal && won) { tier = TENNIS_MAJOR_BONUS.win; label = 'Won ' + majorName; rowResult = 'Winner'; }
-        else if (isFinal && !won) { tier = TENNIS_MAJOR_BONUS.final; label = 'Runner-up ' + majorName; rowResult = 'Runner-up'; }
-        else if (isSemi && !won) { tier = TENNIS_MAJOR_BONUS.semifinal; label = 'Lost ' + majorName + ' SF'; rowResult = 'Semifinal'; }
-        if (tier === 0) continue;
-        if (!byPlayer[name]) byPlayer[name] = { total: 0, notes: [] };
-        byPlayer[name].total += tier;
-        byPlayer[name].notes.push(label);
-        if (bucket) bucket.players.push({ name: name, result: rowResult, pts: tier });
+      for (var c of grouping.competitions || []) {
+        if (!c?.status?.type?.completed) continue;
+        var roundId = c?.round?.id;
+        var isFinal = roundId === TENNIS_ROUND_ID.FINAL;
+        var isSemi = roundId === TENNIS_ROUND_ID.SEMIFINAL;
+        if (!isFinal && !isSemi) continue;
+        if (isFinal) bucket.finalSeen = true;
+
+        for (var ct of c.competitors || []) {
+          var name = ct?.athlete?.displayName || ct?.athlete?.name;
+          if (!name) continue;
+          var won = !!ct?.winner;
+          var tier = 0, label = '', rowResult = '';
+          if (isFinal && won) { tier = TENNIS_MAJOR_BONUS.win; label = 'Won ' + def.label; rowResult = 'Winner'; }
+          else if (isFinal && !won) { tier = TENNIS_MAJOR_BONUS.final; label = 'Runner-up ' + def.label; rowResult = 'Runner-up'; }
+          else if (isSemi && !won) { tier = TENNIS_MAJOR_BONUS.semifinal; label = 'Lost ' + def.label + ' SF'; rowResult = 'Semifinal'; }
+          if (tier === 0) continue;
+          if (!byPlayer[name]) byPlayer[name] = { total: 0, notes: [] };
+          byPlayer[name].total += tier;
+          byPlayer[name].notes.push(label);
+          bucket.players.push({ name: name, result: rowResult, pts: tier });
+        }
       }
     }
   } catch (err) { console.error('  Tennis major fetch failed:', err.message); }
