@@ -297,11 +297,54 @@ async function fetchTeamPostseasonGames(sport, league, teamId) {
   }
 }
 
+// Groups a team's completed postseason games by round (reusing
+// classifyRound). Shared by computePlayoffTier and buildPlayoffRoundRows so
+// both settle on the same round boundaries from the same game list.
+function groupGamesByRound(games, rounds) {
+  const byRoundIndex = new Map();
+  for (const g of games) {
+    const classified = classifyRound(g.text, rounds);
+    if (!classified) continue;
+    if (!byRoundIndex.has(classified.index)) byRoundIndex.set(classified.index, []);
+    byRoundIndex.get(classified.index).push(g);
+  }
+  return byRoundIndex;
+}
+
+// true = the team's win/loss tally in this round has definitely cleared it,
+// false = definitely eliminated here, undefined = the round's tally hasn't
+// reached either threshold yet (series still live). Caught by Codex's
+// review on this PR: an earlier version collapsed "still live" into a
+// `wonItAll` (literally-won-the-championship) flag, which is false for
+// every ordinary round in progress — so a team very much alive at, say,
+// 3-1 in a best-of-7 got mislabeled "Lost" until it actually reached 4 wins
+// or 4 losses.
+function roundClearedStatus(roundGames, round) {
+  const wins = roundGames.filter((g) => g.won).length;
+  const losses = roundGames.length - wins;
+  const winsToAdvance = round.winsToAdvance || 1;
+  let cleared;
+  if (wins >= winsToAdvance) cleared = true;
+  else if (losses >= winsToAdvance) cleared = false;
+  return { cleared, wins, losses };
+}
+
 // Furthest-round-reached semantics: a team still alive gets credit for the
-// round it has already survived (its last completed game, won); a team
-// eliminated gets the tier for the round it lost; only winning the FINAL
-// round earns winTier. Returns null (no change) if the last game's round
-// can't be confidently classified — never guesses.
+// round it has already survived; a team eliminated gets the tier for the
+// round it lost; only winning the FINAL round earns winTier. Returns null
+// (no change) if the last game's round can't be confidently classified —
+// never guesses.
+//
+// FIX 11 (2026-12) — the label used to read `last.won ? 'Won' : 'Lost'`
+// gated only on the FINAL round, so a team that won its round outright
+// (e.g. a 2-0 sweep) but hadn't yet played the next round showed
+// `bonus_note: "Lost Round One"` — visibly contradictory next to a 2-0
+// result in the sport_rounds breakdown. The label now reuses the same
+// `roundClearedStatus` verdict buildPlayoffRoundRows renders from, so the
+// two never disagree: a cleared, not-yet-final round reads "Won … —
+// advancing", a round whose tally hasn't resolved yet reads "series live"
+// (never "Lost" while a team could still come back), and "Lost" is
+// reserved for an actual elimination.
 function computePlayoffTier(games, rounds) {
   if (!games || games.length === 0) return null;
   const last = games[games.length - 1];
@@ -313,7 +356,15 @@ function computePlayoffTier(games, rounds) {
   const { index, round } = classified;
   const isFinalRound = index === rounds.length - 1;
   const tier = last.won && isFinalRound ? round.winTier : round.loseTier;
-  const label = last.won && isFinalRound ? `Won ${round.label}` : `Lost ${round.label}`;
+
+  const roundGames = groupGamesByRound(games, rounds).get(index) || [last];
+  const { cleared } = roundClearedStatus(roundGames, round);
+  let label;
+  if (isFinalRound && cleared === true) label = `Won ${round.label}`;
+  else if (cleared === false) label = `Lost ${round.label}`;
+  else if (cleared === true) label = `Won ${round.label} — advancing`;
+  else label = `${round.label} — series live`;
+
   return { tier, label };
 }
 
@@ -343,13 +394,7 @@ function computePlayoffTier(games, rounds) {
 // rule means a cleared round never scores on its own.
 function buildPlayoffRoundRows(games, rounds, bonusResult) {
   if (!games || games.length === 0 || !bonusResult) return [];
-  const byRoundIndex = new Map();
-  for (const g of games) {
-    const classified = classifyRound(g.text, rounds);
-    if (!classified) continue;
-    if (!byRoundIndex.has(classified.index)) byRoundIndex.set(classified.index, []);
-    byRoundIndex.get(classified.index).push(g);
-  }
+  const byRoundIndex = groupGamesByRound(games, rounds);
   const roundIndices = [...byRoundIndex.keys()].sort((a, b) => a - b);
   if (roundIndices.length === 0) return [];
   const lastRoundIndex = roundIndices[roundIndices.length - 1];
@@ -358,24 +403,10 @@ function buildPlayoffRoundRows(games, rounds, bonusResult) {
     const round = rounds[idx];
     const isFinalBracketRound = idx === rounds.length - 1;
     const isLastRound = idx === lastRoundIndex;
-    const wins = roundGames.filter((g) => g.won).length;
-    const losses = roundGames.length - wins;
     const opponent = roundGames[0].opponent || '';
-    const winsToAdvance = round.winsToAdvance || 1;
-    // true = definitely cleared this round, false = definitely eliminated
-    // here, undefined = series still live (only possible on their last
-    // round — any earlier round must already be cleared, or there'd be
-    // no later-round game to have grouped here in the first place).
-    // Caught by Codex's review on this PR: an earlier version collapsed
-    // "still live" into a `wonItAll` (literally-won-the-championship) flag,
-    // which is false for every ordinary round in progress — so a team
-    // very much alive at, say, 3-1 in a best-of-7 got mislabeled "Lost"
-    // until it actually reached 4 wins or 4 losses.
-    let cleared;
-    if (wins >= winsToAdvance) cleared = true;
-    else if (losses >= winsToAdvance) cleared = false;
-    else if (!isLastRound) cleared = true; // not their last round ⇒ they must have cleared it to get here
-    // else: still undecided — leave `cleared` undefined.
+    let { cleared, wins, losses } = roundClearedStatus(roundGames, round);
+    if (cleared === undefined && !isLastRound) cleared = true; // not their last round ⇒ they must have cleared it to get here
+    // else, on their last round: still undecided — leave `cleared` undefined.
     if (cleared === undefined) {
       return {
         round_name: round.label,
