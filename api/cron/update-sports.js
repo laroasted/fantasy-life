@@ -249,12 +249,23 @@ async function fetchPostseasonExists(sport, league) {
   }
 }
 
-// One team's completed postseason games, oldest first, each reduced to
-// just what classifyRound() + win/loss needs. Pulls text from every
-// field that plausibly carries a round name (event name/shortName,
-// week.text, competition notes headlines) rather than betting on one —
-// unverified live, intentionally defensive. Never throws; a fetch or
-// parse problem just means "no bonus signal yet" for that team.
+// One team's postseason games (completed AND still-scheduled), oldest
+// first, each reduced to just what classifyRound() + win/loss needs.
+// Pulls text from every field that plausibly carries a round name (event
+// name/shortName, week.text, competition notes headlines) rather than
+// betting on one — unverified live, intentionally defensive. Never
+// throws; a fetch or parse problem just means "no bonus signal yet" for
+// that team.
+//
+// Scheduled-but-not-yet-played games are deliberately kept in (not
+// filtered out here) — callers that only care about the bonus tier filter
+// to `g.completed` themselves, but buildPlayoffRoundRows also needs the
+// unfiltered list: a team that qualified for the bracket but hasn't played
+// its first game yet has zero completed games (nothing for the tier
+// logic to work with) while still having a real scheduled game sitting
+// right here, which is exactly the signal that distinguishes "alive,
+// hasn't started" from "actually missed the playoffs" (see that
+// function's own comment).
 async function fetchTeamPostseasonGames(sport, league, teamId) {
   try {
     // FIX 10 (2026-12) — `?seasontype=3` on THIS endpoint (team schedule,
@@ -289,7 +300,6 @@ async function fetchTeamPostseasonGames(sport, league, teamId) {
         const dateMs = e?.date ? new Date(e.date).getTime() : 0;
         return { completed, won, opponent, text: textParts.join(' | '), dateMs };
       })
-      .filter((g) => g.completed)
       .sort((a, b) => a.dateMs - b.dateMs);
   } catch (err) {
     console.error(`  Team schedule fetch failed for team ${teamId}:`, err.message);
@@ -392,8 +402,38 @@ function computePlayoffTier(games, rounds) {
 // drift from what the Bonus column shows. An earlier round being shown
 // "Won" is informational only (0 pts): the furthest-round-reached bonus
 // rule means a cleared round never scores on its own.
-function buildPlayoffRoundRows(games, rounds, bonusResult) {
-  if (!games || games.length === 0 || !bonusResult) return [];
+//
+// FIX 12 (2026-12) — `allGames` (completed AND scheduled; see
+// fetchTeamPostseasonGames) lets this tell "qualified, hasn't played its
+// first game yet" apart from "actually missed the playoffs." With zero
+// completed games, `bonusResult` is always null (computePlayoffTier has
+// nothing to classify), and this used to just return `[]` either way —
+// Scoreboard's `d.rounds.length > 0 ? ... : "Missed Playoffs"` fallback
+// then showed "Missed Playoffs" for BOTH cases, which is wrong for a team
+// that's alive and simply waiting on its bracket to start. If ESPN's
+// schedule already lists a scheduled (not yet played) postseason game for
+// this team, that alone is proof they qualified, so this returns one
+// neutral placeholder row (0 pts — nothing earned yet) naming that round
+// instead of falling through to the generic fallback.
+function buildPlayoffRoundRows(games, rounds, bonusResult, allGames) {
+  if (!bonusResult) {
+    const upcoming = (allGames || [])
+      .filter((g) => !g.completed)
+      .slice()
+      .sort((a, b) => a.dateMs - b.dateMs)
+      .map((g) => ({ g, classified: classifyRound(g.text, rounds) }))
+      .find((x) => x.classified);
+    if (!upcoming) return [];
+    return [{
+      round_name: upcoming.classified.round.label,
+      opponent: upcoming.g.opponent || null,
+      result: '—',
+      series: '0-0',
+      pts: 0,
+      note: null,
+    }];
+  }
+  if (!games || games.length === 0) return [];
   const byRoundIndex = groupGamesByRound(games, rounds);
   const roundIndices = [...byRoundIndex.keys()].sort((a, b) => a - b);
   if (roundIndices.length === 0) return [];
@@ -871,12 +911,11 @@ module.exports = async function handler(req, res) {
       if (hasPostseason) {
         for (const m of ranked) {
           if (!m.espnTeamId) continue;
-          const games = await fetchTeamPostseasonGames(config.sport, config.league, m.espnTeamId);
-          const result = computePlayoffTier(games, PLAYOFF_ROUNDS[league]);
-          if (result) {
-            bonusByPickId[m.id] = result;
-            roundRowsByPickId[m.id] = buildPlayoffRoundRows(games, PLAYOFF_ROUNDS[league], result);
-          }
+          const allGames = await fetchTeamPostseasonGames(config.sport, config.league, m.espnTeamId);
+          const completedGames = allGames.filter((g) => g.completed);
+          const result = computePlayoffTier(completedGames, PLAYOFF_ROUNDS[league]);
+          if (result) bonusByPickId[m.id] = result;
+          roundRowsByPickId[m.id] = buildPlayoffRoundRows(completedGames, PLAYOFF_ROUNDS[league], result, allGames);
         }
       } else {
         console.log(` ${league}: No postseason bracket live yet — bonus unchanged`);
