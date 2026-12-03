@@ -315,17 +315,15 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
    );
   }
   var d = detailArr ? detailArr.find(function (x) { return x.owner === m.owner; }) : null;
-  // "No rounds" is ambiguous on its own — a team can have zero rounds either
-  // because it missed the playoffs or because the league's bracket just
-  // hasn't started yet this season, and update-sports.js's cron only ever
-  // writes rounds once it has (see that file's FIX 12). Rather than add a
-  // new backend signal for that, this reuses what's already loaded: if ANY
-  // member in this category has rounds, the bracket is live, so an empty
-  // one here really did miss it; if NO ONE does yet, nobody's missed
-  // anything — the season just hasn't gotten there.
-  var categoryPostseasonStarted = isSport && detailArr
-   ? detailArr.some(function (x) { return x.rounds && x.rounds.length > 0; })
-   : false;
+  // "No rounds" is ambiguous on its own — a team can have zero rounds
+  // either because it missed the playoffs or because the league's
+  // bracket just hasn't started yet this season. update-sports.js's cron
+  // resolves that itself (it's the one place with a real league-level
+  // "has the bracket started" signal — see that file's FIX 13) and writes
+  // an explicit single-row sentinel, round "__MISSED_PLAYOFFS__", for a
+  // pick that's genuinely missed it; a pick with zero rows at all just
+  // hasn't gotten there yet.
+  var missedPlayoffs = !!(d && d.rounds && d.rounds.length === 1 && d.rounds[0].round === "__MISSED_PLAYOFFS__");
   var wp = expandedWrapperStyle(rank);
   var hd = expandedHeaderStyle;
   var ft = expandedFooterStyle;
@@ -370,7 +368,7 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
       <span style={{ color: "#f8fafc", fontSize: 13, fontWeight: 700 }}>{d.record || "\u2014"}</span>
       {" \u2192 " + m.base + " base pts"}
      </div>
-     {d.rounds && d.rounds.length > 0 ? (
+     {d.rounds && d.rounds.length > 0 && !missedPlayoffs ? (
       <div style={{ padding: `${space.xs}px ${space.md}px` }}>
        {d.rounds.map(function (r, ri) {
         return (
@@ -403,7 +401,7 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
       </div>
      ) : (
       <div style={{ padding: `${space.sm}px ${space.md}px`, fontSize: 11, color: "#475569" }}>
-       {categoryPostseasonStarted ? "Missed Playoffs" : "Regular season in progress"}
+       {missedPlayoffs ? "Missed Playoffs" : "Regular season in progress"}
       </div>
      )}
      {totalLine}

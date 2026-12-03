@@ -187,6 +187,23 @@ const PLAYOFF_ROUNDS = {
   ],
 };
 
+// FIX 13 (2026-12) — a reserved round_name written when a league's
+// postseason has definitely started (hasPostseason === true, a real
+// league-level signal — see fetchPostseasonExists) but THIS pick's team
+// has neither a completed nor a scheduled postseason game: it genuinely
+// missed the bracket. Caught by Codex's review on the PR that added
+// FIX 12's "qualified, not started yet" placeholder: that fix told
+// "missed" apart from "not started" by checking whether any OTHER member
+// in the category already had rows, which breaks whenever every one of
+// the 12 drafted teams in a category misses the playoffs (entirely
+// possible — a fantasy category covers only a subset of a real league) —
+// then NO pick would have rows, "missed" would look identical to
+// "hasn't started" again, for everyone at once. This sentinel instead
+// writes the real per-pick verdict straight from the one place that
+// actually knows it (this file's own `hasPostseason` check), so
+// Scoreboard never has to infer a league-wide state from sibling picks.
+const MISSED_PLAYOFFS_ROUND_NAME = '__MISSED_PLAYOFFS__';
+
 // Finds the most-advanced round whose keywords appear in `text`. Checked
 // from the championship round backwards so a label containing more than
 // one keyword-ish word resolves to the more specific/later round.
@@ -545,6 +562,17 @@ async function syncSportRoundsInner(supabase, league, picks, rowsByPickId, locks
       }
     }
     if (insertedNames.length > 0) await dedupeInsertedSportRows(supabase, league, pick.id, insertedNames);
+    // If a previously-written "missed playoffs" sentinel (see
+    // MISSED_PLAYOFFS_ROUND_NAME above) is no longer in this run's wanted
+    // rows, ESPN has since published a real game for this team — clear the
+    // stale sentinel so it doesn't sit alongside the real round data.
+    if (!rowsByPickId[pick.id].some((w) => w.round_name === MISSED_PLAYOFFS_ROUND_NAME)) {
+      const stale = rows.find((r) => r.round_name === MISSED_PLAYOFFS_ROUND_NAME);
+      if (stale) {
+        const { error: delErr } = await supabase.from('sport_rounds').delete().eq('id', stale.id);
+        if (delErr) console.error(`  ${league}: failed to clear stale "missed playoffs" sentinel for ${ownerName}:`, delErr.message);
+      }
+    }
   }
   if (inserted > 0 || changed > 0) console.log(`  ${league}: breakdown rows — ${inserted} added, ${changed} updated`);
 }
@@ -915,7 +943,15 @@ module.exports = async function handler(req, res) {
           const completedGames = allGames.filter((g) => g.completed);
           const result = computePlayoffTier(completedGames, PLAYOFF_ROUNDS[league]);
           if (result) bonusByPickId[m.id] = result;
-          roundRowsByPickId[m.id] = buildPlayoffRoundRows(completedGames, PLAYOFF_ROUNDS[league], result, allGames);
+          const rows = buildPlayoffRoundRows(completedGames, PLAYOFF_ROUNDS[league], result, allGames);
+          // hasPostseason (this branch) + zero rows here (no completed AND
+          // no scheduled game for this team) together mean this pick
+          // genuinely missed the bracket — write that verdict explicitly
+          // (see MISSED_PLAYOFFS_ROUND_NAME above) rather than leaving it
+          // for the frontend to infer.
+          roundRowsByPickId[m.id] = rows.length > 0 ? rows : [
+            { round_name: MISSED_PLAYOFFS_ROUND_NAME, opponent: null, result: 'Missed', series: '', pts: 0, note: null },
+          ];
         }
       } else {
         console.log(` ${league}: No postseason bracket live yet — bonus unchanged`);
