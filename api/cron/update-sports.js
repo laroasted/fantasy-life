@@ -136,41 +136,54 @@ const ESPN_LEAGUES = {
 // MLS's postseason is queryable the same seasontype=3 way as the other
 // four — both unverified against a live response as of this writing.
 // ═══════════════════════════════════════════════════════════════════════
+// `winsToAdvance` (added FIX 11, 2026-12): only read by buildPlayoffRoundRows
+// below, never by classifyRound/computePlayoffTier — it's how many of a
+// round's own games the picked team needs to win to have definitely
+// cleared it, so a breakdown row can say "Won" the moment a round is
+// actually decided (e.g. a 2-0 sweep) instead of waiting on next round's
+// first game to exist. Single-elimination rounds need 1; a best-of-N
+// series needs ceil(N/2) (3→2, 5→3, 7→4). MLS Round One is the one
+// 2-leg/aggregate-score exception (not strictly "first to win 2
+// individual legs" — a team can also advance 1-1 on aggregate goals) —
+// 2 is used as a reasonable approximation and errs safe either way: if a
+// real aggregate-goals edge case doesn't hit either threshold below, the
+// round is simply left "undecided" and falls back to the same tier
+// bonusResult already settled on, same as before this field existed.
 const PLAYOFF_ROUNDS = {
   NFL: [
-    { label: 'Wild Card', keywords: ['wild card'], loseTier: 2 },
-    { label: 'Divisional', keywords: ['divisional'], loseTier: 3 },
-    { label: 'Conference Championship', keywords: ['conference championship'], loseTier: 5 },
-    { label: 'Super Bowl', keywords: ['super bowl'], loseTier: 7, winTier: 10 },
+    { label: 'Wild Card', keywords: ['wild card'], loseTier: 2, winsToAdvance: 1 },
+    { label: 'Divisional', keywords: ['divisional'], loseTier: 3, winsToAdvance: 1 },
+    { label: 'Conference Championship', keywords: ['conference championship'], loseTier: 5, winsToAdvance: 1 },
+    { label: 'Super Bowl', keywords: ['super bowl'], loseTier: 7, winTier: 10, winsToAdvance: 1 },
   ],
   MLB: [
-    { label: 'Wild Card', keywords: ['wild card'], loseTier: 2 },
-    { label: 'Division Series', keywords: ['division series', ' lds'], loseTier: 3 },
-    { label: 'League Championship Series', keywords: ['league championship series', ' lcs'], loseTier: 5 },
-    { label: 'World Series', keywords: ['world series'], loseTier: 7, winTier: 10 },
+    { label: 'Wild Card', keywords: ['wild card'], loseTier: 2, winsToAdvance: 2 },
+    { label: 'Division Series', keywords: ['division series', ' lds'], loseTier: 3, winsToAdvance: 3 },
+    { label: 'League Championship Series', keywords: ['league championship series', ' lcs'], loseTier: 5, winsToAdvance: 4 },
+    { label: 'World Series', keywords: ['world series'], loseTier: 7, winTier: 10, winsToAdvance: 4 },
   ],
   NBA: [
-    { label: 'First Round', keywords: ['first round'], loseTier: 2 },
-    { label: 'Conference Semifinals', keywords: ['conference semifinal', 'semifinals', 'second round'], loseTier: 3 },
-    { label: 'Conference Finals', keywords: ['conference final'], loseTier: 5 },
-    { label: 'NBA Finals', keywords: ['nba finals'], loseTier: 7, winTier: 10 },
+    { label: 'First Round', keywords: ['first round'], loseTier: 2, winsToAdvance: 4 },
+    { label: 'Conference Semifinals', keywords: ['conference semifinal', 'semifinals', 'second round'], loseTier: 3, winsToAdvance: 4 },
+    { label: 'Conference Finals', keywords: ['conference final'], loseTier: 5, winsToAdvance: 4 },
+    { label: 'NBA Finals', keywords: ['nba finals'], loseTier: 7, winTier: 10, winsToAdvance: 4 },
   ],
   NHL: [
-    { label: 'First Round', keywords: ['first round'], loseTier: 2 },
-    { label: 'Second Round', keywords: ['second round'], loseTier: 3 },
-    { label: 'Conference Final', keywords: ['conference final', 'semifinal'], loseTier: 5 },
-    { label: 'Stanley Cup Final', keywords: ['stanley cup final'], loseTier: 7, winTier: 10 },
+    { label: 'First Round', keywords: ['first round'], loseTier: 2, winsToAdvance: 4 },
+    { label: 'Second Round', keywords: ['second round'], loseTier: 3, winsToAdvance: 4 },
+    { label: 'Conference Final', keywords: ['conference final', 'semifinal'], loseTier: 5, winsToAdvance: 4 },
+    { label: 'Stanley Cup Final', keywords: ['stanley cup final'], loseTier: 7, winTier: 10, winsToAdvance: 4 },
   ],
   MLS: [
-    { label: 'Round One', keywords: ['round one', 'first round', 'wild card'], loseTier: 2 },
+    { label: 'Round One', keywords: ['round one', 'first round', 'wild card'], loseTier: 2, winsToAdvance: 2 },
     // FIX 10 (2026-12) — live-verified against ESPN's own `seasonType.name`
     // for a real 2026 Round One game ("Eastern Conference Playoffs - Round
     // One"): MLS's round name doesn't repeat "Conference" next to the round
     // word the way 'conference semifinal' assumed, so the bare 'semifinal'
     // keyword is what actually matches "...Playoffs - Semifinals" text.
-    { label: 'Conference Semifinals', keywords: ['conference semifinal', 'semifinal'], loseTier: 3 },
-    { label: 'Conference Final', keywords: ['conference final'], loseTier: 5 },
-    { label: 'MLS Cup', keywords: ['mls cup'], loseTier: 7, winTier: 10 },
+    { label: 'Conference Semifinals', keywords: ['conference semifinal', 'semifinal'], loseTier: 3, winsToAdvance: 1 },
+    { label: 'Conference Final', keywords: ['conference final'], loseTier: 5, winsToAdvance: 1 },
+    { label: 'MLS Cup', keywords: ['mls cup'], loseTier: 7, winTier: 10, winsToAdvance: 1 },
   ],
 };
 
@@ -270,9 +283,11 @@ async function fetchTeamPostseasonGames(sport, league, teamId) {
         const completed = !!statusObj?.type?.completed;
         const competitor = (comp?.competitors || []).find((c) => String(c?.team?.id ?? c?.id) === String(teamId));
         const won = !!competitor?.winner;
+        const opponentCompetitor = (comp?.competitors || []).find((c) => String(c?.team?.id ?? c?.id) !== String(teamId));
+        const opponent = opponentCompetitor?.team?.displayName || opponentCompetitor?.team?.name || null;
         const textParts = [e?.name, e?.shortName, e?.week?.text, e?.seasonType?.name, ...((comp?.notes || []).map((n) => n?.headline))].filter(Boolean);
         const dateMs = e?.date ? new Date(e.date).getTime() : 0;
-        return { completed, won, text: textParts.join(' | '), dateMs };
+        return { completed, won, opponent, text: textParts.join(' | '), dateMs };
       })
       .filter((g) => g.completed)
       .sort((a, b) => a.dateMs - b.dateMs);
@@ -300,6 +315,150 @@ function computePlayoffTier(games, rounds) {
   const tier = last.won && isFinalRound ? round.winTier : round.loseTier;
   const label = last.won && isFinalRound ? `Won ${round.label}` : `Lost ${round.label}`;
   return { tier, label };
+}
+
+// Builds the per-round breakdown rows (sport_rounds) shown under an
+// expanded Scoreboard row — mirrors what syncEventRows (update-events.js)
+// does for Tennis/Golf/F1's event_majors, but for the furthest-round-
+// reached sports here. Groups every completed game into its round (reusing
+// the same classifyRound() the bonus tier itself is built from) rather
+// than assuming one game = one round: NBA/NHL/MLB/MLS rounds are a best-of-N
+// series, so a round can have 2+ games before it's decided.
+// Each round's OWN win/loss tally (vs. `round.winsToAdvance`) decides
+// whether the team has actually cleared it — not just "is there a later
+// round's game yet," which lags ESPN publishing the next round's fixture
+// by anywhere from hours to a few days after a series/leg ends. Without
+// this, a team that just won its round outright (e.g. a 2-0 sweep) would
+// show "Lost" with a 2-0 record sitting right next to it until ESPN's
+// schedule feed caught up — a visibly self-contradictory row. A round
+// whose win/loss tally hasn't reached either threshold yet (series still
+// live) falls back to the SAME tier bonusResult already settled on for
+// picks.bonus.
+// `pts` always lives on the LAST round the team has any game in — never
+// an earlier, already-cleared one — because that's the single round
+// bonusResult.tier was computed from; summing it across rows (or
+// crediting it to the wrong row) would let this table's total silently
+// drift from what the Bonus column shows. An earlier round being shown
+// "Won" is informational only (0 pts): the furthest-round-reached bonus
+// rule means a cleared round never scores on its own.
+function buildPlayoffRoundRows(games, rounds, bonusResult) {
+  if (!games || games.length === 0 || !bonusResult) return [];
+  const byRoundIndex = new Map();
+  for (const g of games) {
+    const classified = classifyRound(g.text, rounds);
+    if (!classified) continue;
+    if (!byRoundIndex.has(classified.index)) byRoundIndex.set(classified.index, []);
+    byRoundIndex.get(classified.index).push(g);
+  }
+  const roundIndices = [...byRoundIndex.keys()].sort((a, b) => a - b);
+  if (roundIndices.length === 0) return [];
+  const lastRoundIndex = roundIndices[roundIndices.length - 1];
+  const wonItAll = bonusResult.label.startsWith('Won ');
+  return roundIndices.map((idx) => {
+    const roundGames = byRoundIndex.get(idx);
+    const round = rounds[idx];
+    const isFinalBracketRound = idx === rounds.length - 1;
+    const isLastRound = idx === lastRoundIndex;
+    const wins = roundGames.filter((g) => g.won).length;
+    const losses = roundGames.length - wins;
+    const opponent = roundGames[0].opponent || '';
+    const winsToAdvance = round.winsToAdvance || 1;
+    // true = definitely cleared this round, false = definitely eliminated
+    // here, undefined (series still live) only possible on their last round.
+    let cleared;
+    if (wins >= winsToAdvance) cleared = true;
+    else if (losses >= winsToAdvance) cleared = false;
+    else cleared = isLastRound ? wonItAll : true; // not their last round ⇒ they must have cleared it to get here
+    return {
+      round_name: round.label,
+      opponent: opponent ? `${cleared ? 'd.' : 'vs'} ${opponent}` : null,
+      result: cleared ? 'Won' : 'Lost',
+      series: `${wins}-${losses}`,
+      pts: isLastRound ? bonusResult.tier : 0,
+      note: cleared && isFinalBracketRound ? `Won ${round.label}!` : null,
+    };
+  });
+}
+
+// `sport_rounds` has no unique key, so two overlapping runs (the scheduled
+// cron and a visitor's manual Refresh) can both see a missing row and both
+// insert it — same race event_majors has (see dedupeInsertedRows in
+// update-events.js). After inserting, keep only the lowest-id copy per
+// round name; both racing runs make the same choice, so they converge.
+async function dedupeInsertedSportRows(supabase, league, pickId, roundNames) {
+  const { data: rows, error } = await supabase.from('sport_rounds').select('id, round_name').eq('pick_id', pickId).in('round_name', roundNames);
+  if (error || !rows) return;
+  const keep = {}, extra = [];
+  rows.slice().sort((a, b) => (a.id < b.id ? -1 : 1)).forEach((r) => {
+    if (keep[r.round_name]) extra.push(r.id); else keep[r.round_name] = r.id;
+  });
+  if (extra.length === 0) return;
+  const { error: delErr } = await supabase.from('sport_rounds').delete().in('id', extra);
+  if (delErr) console.error(`  ${league}: duplicate round row cleanup failed for pick ${pickId}:`, delErr.message);
+  else console.log(`  ${league}: removed ${extra.length} duplicate round row(s) from a concurrent run`);
+}
+
+// Settings' "—" placeholder and a blank/null value are the same thing for
+// comparison purposes (same reasoning as blankDash in update-events.js) —
+// otherwise a Settings save and the next cron run would keep flipping a
+// field between them.
+function blankDashSport(v) { return v === null || v === undefined || v === '' || v === '—' ? null : v; }
+
+// Display-only, same guardrail as syncEventRows: a failure here is logged
+// and must never stop the base/bonus scoring that runs before it.
+async function syncSportRounds(supabase, league, picks, rowsByPickId, locks, memberNameById) {
+  try { await syncSportRoundsInner(supabase, league, picks, rowsByPickId, locks, memberNameById); }
+  catch (err) { console.error(`  ${league}: breakdown row sync failed:`, err.message); }
+}
+
+async function syncSportRoundsInner(supabase, league, picks, rowsByPickId, locks, memberNameById) {
+  const picksWithRows = picks.filter((p) => rowsByPickId[p.id] && rowsByPickId[p.id].length > 0);
+  if (picksWithRows.length === 0) return;
+  const pickIds = picksWithRows.map((p) => p.id);
+  const { data: existing, error: exErr } = await supabase.from('sport_rounds')
+    .select('id, pick_id, round_name, round_order, opponent, result, series, pts, note').in('pick_id', pickIds);
+  if (exErr) { console.error(`  ${league}: sport_rounds read failed, skipping breakdown sync:`, exErr.message); return; }
+  const byPick = {};
+  (existing || []).forEach((row) => { (byPick[row.pick_id] = byPick[row.pick_id] || []).push(row); });
+
+  let inserted = 0, changed = 0;
+  for (const pick of picksWithRows) {
+    const ownerName = memberNameById[pick.member_id] || pick.member_id;
+    // Same guardrail as event_majors: the commissioner owns this pick's
+    // bonus, breakdown included, once they've locked it.
+    if (isFieldLocked(locks, league, ownerName, 'bonus')) continue;
+    const rows = (byPick[pick.id] || []).slice().sort((a, b) => (Number(a.round_order) || 0) - (Number(b.round_order) || 0));
+    let nextOrder = rows.reduce((m, r) => Math.max(m, Number(r.round_order) || 0), 0);
+    const claimed = {};
+    const insertedNames = [];
+    for (const want of rowsByPickId[pick.id]) {
+      const idx = rows.findIndex((r, i) => !claimed[i] && r.round_name === want.round_name);
+      if (idx >= 0) {
+        claimed[idx] = true;
+        const row = rows[idx];
+        if (locks[`${league}|${ownerName}|row${idx}`]) continue;
+        // Field-level locks (`<League>|<owner>|d<idx>|<field>`), same
+        // convention Settings/Scoreboard already use for event_majors.
+        const patch = {};
+        ['opponent', 'result', 'series', 'note'].forEach((f) => {
+          if (locks[`${league}|${ownerName}|d${idx}|${f}`]) return;
+          if (blankDashSport(row[f]) !== blankDashSport(want[f])) patch[f] = want[f];
+        });
+        if (!locks[`${league}|${ownerName}|d${idx}|pts`] && Number(row.pts) !== Number(want.pts)) patch.pts = want.pts;
+        if (Object.keys(patch).length === 0) continue;
+        const { error: upErr } = await supabase.from('sport_rounds').update(patch).eq('id', row.id);
+        if (upErr) console.error(`  ${league}: sport_rounds update failed for ${ownerName} / ${want.round_name}:`, upErr.message);
+        else changed++;
+      } else {
+        nextOrder += 1;
+        const { error: insErr } = await supabase.from('sport_rounds').insert({ pick_id: pick.id, round_order: nextOrder, ...want });
+        if (insErr) console.error(`  ${league}: sport_rounds insert failed for ${ownerName} / ${want.round_name}:`, insErr.message);
+        else { inserted++; insertedNames.push(want.round_name); }
+      }
+    }
+    if (insertedNames.length > 0) await dedupeInsertedSportRows(supabase, league, pick.id, insertedNames);
+  }
+  if (inserted > 0 || changed > 0) console.log(`  ${league}: breakdown rows — ${inserted} added, ${changed} updated`);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -652,6 +811,12 @@ module.exports = async function handler(req, res) {
 
     // ── Playoff bonus resolution (see PLAYOFF_ROUNDS + FIX 8 above) ──
     const bonusByPickId = {};
+    // Breakdown rows (see buildPlayoffRoundRows/syncSportRounds above) — a
+    // separate map because a pick can have a classifiable round history
+    // (rows to show) even on a run where its tier doesn't change, and vice
+    // versa; keyed the same as bonusByPickId so both read off the exact
+    // same `games` fetch, never a second independent ESPN call.
+    const roundRowsByPickId = {};
     let hasPostseason = false;
     if (PLAYOFF_ROUNDS[league]) {
       hasPostseason = await fetchPostseasonExists(config.sport, config.league);
@@ -660,11 +825,19 @@ module.exports = async function handler(req, res) {
           if (!m.espnTeamId) continue;
           const games = await fetchTeamPostseasonGames(config.sport, config.league, m.espnTeamId);
           const result = computePlayoffTier(games, PLAYOFF_ROUNDS[league]);
-          if (result) bonusByPickId[m.id] = result;
+          if (result) {
+            bonusByPickId[m.id] = result;
+            roundRowsByPickId[m.id] = buildPlayoffRoundRows(games, PLAYOFF_ROUNDS[league], result);
+          }
         }
       } else {
         console.log(` ${league}: No postseason bracket live yet — bonus unchanged`);
       }
+      // Runs regardless of whether bonusByPickId gained anything new this
+      // run — a pick whose tier was already correct from a prior run can
+      // still be missing its rows (e.g. the first run after this feature
+      // shipped), and this diffs against what's already stored either way.
+      await syncSportRounds(supabase, league, picks, roundRowsByPickId, locks, memberNameById);
     }
 
     let updated = 0;
