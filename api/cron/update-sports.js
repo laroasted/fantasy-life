@@ -516,6 +516,31 @@ async function syncSportRounds(supabase, league, picks, rowsByPickId, locks, mem
   catch (err) { console.error(`  ${league}: breakdown row sync failed:`, err.message); }
 }
 
+// FIX 14 (2026-12) — a "missed playoffs" sentinel (MISSED_PLAYOFFS_ROUND_NAME
+// above) only ever gets cleared by syncSportRoundsInner's own per-pick
+// cleanup, which runs inside the `if (hasPostseason)` branch alongside real
+// round data for that SAME pick. If hasPostseason briefly evaluated true on
+// an earlier run (ESPN's scoreboard occasionally includes a stray or
+// placeholder postseason-tagged event well before a bracket is genuinely
+// set, the exact failure mode FIX 9 already documented for the
+// seasontype=3 query param) and has since reverted to false, nothing else
+// ever runs that per-pick cleanup again — the entire per-team loop that
+// would normally overwrite or clear it is skipped whenever hasPostseason
+// is false. Unconditional on purpose: if a league's bracket genuinely
+// isn't live, no pick in it should be carrying a "missed it" verdict,
+// regardless of how an earlier run arrived at one.
+async function clearStaleMissedPlayoffsSentinels(supabase, league, picks) {
+  try {
+    const pickIds = picks.map((p) => p.id);
+    if (pickIds.length === 0) return;
+    const { error } = await supabase.from('sport_rounds').delete()
+      .in('pick_id', pickIds).eq('round_name', MISSED_PLAYOFFS_ROUND_NAME);
+    if (error) console.error(`  ${league}: failed to clear stale "missed playoffs" sentinels:`, error.message);
+  } catch (err) {
+    console.error(`  ${league}: clearStaleMissedPlayoffsSentinels failed:`, err.message);
+  }
+}
+
 async function syncSportRoundsInner(supabase, league, picks, rowsByPickId, locks, memberNameById) {
   const picksWithRows = picks.filter((p) => rowsByPickId[p.id] && rowsByPickId[p.id].length > 0);
   if (picksWithRows.length === 0) return;
@@ -955,6 +980,7 @@ module.exports = async function handler(req, res) {
         }
       } else {
         console.log(` ${league}: No postseason bracket live yet — bonus unchanged`);
+        await clearStaleMissedPlayoffsSentinels(supabase, league, picks);
       }
       // Runs regardless of whether bonusByPickId gained anything new this
       // run — a pick whose tier was already correct from a prior run can
