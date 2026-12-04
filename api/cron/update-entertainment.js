@@ -779,20 +779,28 @@ module.exports = async function handler(req, res) {
         });
         if (locked.unchanged) console.log('    ' + ownerName + ': fewer films than before, so a locked film could not keep its position; left this pick\'s films as stored. Re-check its locks in Settings.');
         else if (locked.kept > 0) console.log('    ' + ownerName + ': kept ' + locked.kept + ' locked film row(s)');
-        // Score is always derived from box_office × rotten_tom%, for every
-        // row — fresh, locked, or carried forward (preservedFilms) — never
-        // just carried over as-is. A preserved row (TMDB stopped returning
-        // this credit, e.g. an ensemble/re-release title another pick's
-        // cross-pick borrow had already filled in box_office/rotten_tom
-        // for) used to keep whatever "score" it arrived with even after its
-        // box_office/rotten_tom changed underneath it, which could leave
-        // the two permanently inconsistent (real BO/RT shown, score stuck
-        // at 0) with no run ever recomputing it — only a commissioner
-        // Settings save did (SeasonSettings.jsx's own always-on recompute).
-        // Recomputing unconditionally here matches that and is a no-op for
-        // any row that was already consistent.
+        // Score is always derived from box_office × rotten_tom% — for a
+        // fresh TMDB row, a field-locked row (recomputed from its kept
+        // values, as before), and now also a preserved row (TMDB stopped
+        // returning this credit, e.g. an ensemble/re-release title another
+        // pick's cross-pick borrow had already filled in box_office/
+        // rotten_tom for) — EXCEPT a fully row-locked film, which rowLocks.js
+        // guarantees is "kept ... exactly as it is"; recomputing its score
+        // too would silently change a commissioner-protected value even
+        // though its box_office/rotten_tom didn't move. Before this, a
+        // preserved-and-unlocked row's score was never recomputed either,
+        // so real box_office/rotten_tom (borrowed from a sibling pick) and
+        // a stale score of 0 could sit inconsistently forever, with no run
+        // ever fixing it short of a commissioner Settings save (which
+        // already force-recomputes every film's score unconditionally).
+        var rowLockedTitles = {};
+        (currentFilms || []).forEach(function(f, i) {
+          if (locks[category + '|' + ownerName + '|row' + i]) rowLockedTitles[String(f.title).toLowerCase()] = true;
+        });
         var filmRows = locked.rows.map(function(f) {
-          var score = Math.round(((Number(f.box_office) || 0) * (Number(f.rotten_tom) || 0) / 100) * 100) / 100;
+          var score = rowLockedTitles[String(f.title).toLowerCase()]
+            ? Number(f.score) || 0
+            : Math.round(((Number(f.box_office) || 0) * (Number(f.rotten_tom) || 0) / 100) * 100) / 100;
           return { pick_id: pick.id, title: f.title, release_date: f.release_date || '', box_office: f.box_office, rotten_tom: f.rotten_tom, score: score, note: f.note || null };
         });
         var allFilms = filmRows.map(function(f) { return { title: f.title, releaseDate: f.release_date, bo: f.box_office, rt: f.rotten_tom, score: f.score, note: f.note }; });
