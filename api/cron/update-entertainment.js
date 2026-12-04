@@ -779,18 +779,20 @@ module.exports = async function handler(req, res) {
         });
         if (locked.unchanged) console.log('    ' + ownerName + ': fewer films than before, so a locked film could not keep its position; left this pick\'s films as stored. Re-check its locks in Settings.');
         else if (locked.kept > 0) console.log('    ' + ownerName + ': kept ' + locked.kept + ' locked film row(s)');
-        // Only a field-locked film's score is recomputed; every other row
-        // keeps the score it came with (fresh from TMDB, or as stored).
-        var fieldLockedTitles = {};
-        (currentFilms || []).forEach(function(f, i) {
-          if (locks[category + '|' + ownerName + '|row' + i]) return;
-          var any = ['title', 'date', 'bo', 'rt', 'note'].some(function(k) { return locks[category + '|' + ownerName + '|d' + i + '|' + k]; });
-          if (any) fieldLockedTitles[String(f.title).toLowerCase()] = true;
-        });
+        // Score is always derived from box_office × rotten_tom%, for every
+        // row — fresh, locked, or carried forward (preservedFilms) — never
+        // just carried over as-is. A preserved row (TMDB stopped returning
+        // this credit, e.g. an ensemble/re-release title another pick's
+        // cross-pick borrow had already filled in box_office/rotten_tom
+        // for) used to keep whatever "score" it arrived with even after its
+        // box_office/rotten_tom changed underneath it, which could leave
+        // the two permanently inconsistent (real BO/RT shown, score stuck
+        // at 0) with no run ever recomputing it — only a commissioner
+        // Settings save did (SeasonSettings.jsx's own always-on recompute).
+        // Recomputing unconditionally here matches that and is a no-op for
+        // any row that was already consistent.
         var filmRows = locked.rows.map(function(f) {
-          var score = fieldLockedTitles[String(f.title).toLowerCase()]
-            ? Math.round(((Number(f.box_office) || 0) * (Number(f.rotten_tom) || 0) / 100) * 100) / 100
-            : Number(f.score) || 0;
+          var score = Math.round(((Number(f.box_office) || 0) * (Number(f.rotten_tom) || 0) / 100) * 100) / 100;
           return { pick_id: pick.id, title: f.title, release_date: f.release_date || '', box_office: f.box_office, rotten_tom: f.rotten_tom, score: score, note: f.note || null };
         });
         var allFilms = filmRows.map(function(f) { return { title: f.title, releaseDate: f.release_date, bo: f.box_office, rt: f.rotten_tom, score: f.score, note: f.note }; });
