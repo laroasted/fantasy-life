@@ -71,6 +71,23 @@
  *   wasn't in tmdbTitles, which the preservedFilms/zero-films paths both
  *   read as "a hand-added film TMDB stopped returning," so a stale noise
  *   row was carried forward on every run instead of ever being cleared.
+ *
+ * CHANGELOG (2026-12, round 2 — reported still showing noise post-merge):
+ * - FIX: "Becoming Zendaya"/"Euphoria: A Look Back"/"The Odyssey: Special
+ *   Features" kept surviving the Layer 0.5 structured filter above. Root
+ *   cause (inferred — TMDB wasn't reachable to confirm live from this
+ *   sandbox): the exact reason these are noise (barely catalogued) is
+ *   also why they likely lack the genre_ids/video tags that filter
+ *   depends on, unlike the better-catalogued "Generations: The Evolution
+ *   of Spider-Man," which the filter did correctly drop. Added two narrow,
+ *   title-only NON_FILM_PATTERNS entries for the colon-subtitle disc-
+ *   extra/recap convention ("X: Special Features", "X: A Look Back" — not
+ *   a real way a scripted film is ever titled, so no vote-count gating
+ *   needed), plus a THIS-PICK'S-OWN-NAME-specific "Becoming {ActorName}"
+ *   check in Layer 0.5 (still vote-count-gated, since a real biopic
+ *   titled that way should still count, and scoped to the exact picked
+ *   name so it can't misfire on an unrelated real biopic about someone
+ *   else).
  */
 
 const { createClient } = require('@supabase/supabase-js');
@@ -109,6 +126,18 @@ const NON_FILM_PATTERNS = [
   /press conference/i,
   /\bgala\b/i,
   /photocall/i,
+  // Disc-extra/clip-show subtitle conventions. These are specifically
+  // COLON SUBTITLES ("X: Special Features", "X: A Look Back") — that
+  // construction is the standard naming pattern for bonus/retrospective
+  // content and essentially never how a real scripted film is titled, so
+  // this is safe without any genre/vote gating (same as every other
+  // pattern in this list). Added because entries like these turned out to
+  // be too thinly catalogued on TMDB to reliably carry the genre_ids/video
+  // tags the Layer 0.5 structured filter below depends on — the very
+  // reason they're noise (barely catalogued) is why that filter can miss
+  // them.
+  /:\s*special features\b/i,
+  /:\s*a look back\b/i,
 ];
  
 /**
@@ -397,7 +426,9 @@ async function findPersonId(name) {
   }
 }
  
-async function getActorFilms(personId, FY_START, FY_END) {
+function escapeRegExp(str) { return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+
+async function getActorFilms(personId, FY_START, FY_END, actorName) {
   try {
     var url = TMDB_BASE + '/person/' + personId + '/movie_credits?api_key=' + TMDB_API_KEY;
     var res = await fetch(url);
@@ -453,14 +484,25 @@ async function getActorFilms(personId, FY_START, FY_END) {
     // RT score yet (upcoming release, low-budget/indie) is also untouched:
     // it isn't tagged Documentary/TV Movie/video, so missing numbers alone
     // never gets it filtered.
+    // "Becoming {ActorName}" bio-doc titles specifically — these turned out
+    // too thinly catalogued on TMDB to reliably carry genre_ids/video tags
+    // (see this layer's note above and the CHANGELOG entry below), so the
+    // structured checks below can miss them entirely. Tied to THIS pick's
+    // own name (not a blind global pattern) so it can't misfire on an
+    // unrelated real biopic about someone else — still gated on zero
+    // TMDB votes for the same reason as the structured checks: a real,
+    // actually-distributed documentary literally titled that way would
+    // have some audience engagement and should still count.
+    var becomingNameRe = actorName ? new RegExp('^becoming\\s+' + escapeRegExp(actorName) + '\\b', 'i') : null;
     raw = raw.filter(function(f) {
       var isDoc = Array.isArray(f.genre_ids) && f.genre_ids.indexOf(99) >= 0;
       var isTVMovie = Array.isArray(f.genre_ids) && f.genre_ids.indexOf(10770) >= 0;
       var isVideoExtra = f.video === true;
+      var isBecomingBioDoc = !!(becomingNameRe && becomingNameRe.test(f.title));
       var hasNoAudience = (Number(f.vote_count) || 0) === 0;
-      var dominated = (isDoc || isTVMovie || isVideoExtra) && hasNoAudience;
+      var dominated = (isDoc || isTVMovie || isVideoExtra || isBecomingBioDoc) && hasNoAudience;
       if (dominated) {
-        var why = isDoc ? 'documentary' : isTVMovie ? 'TV movie/special' : 'video/extra';
+        var why = isDoc ? 'documentary' : isTVMovie ? 'TV movie/special' : isVideoExtra ? 'video/extra' : 'bio-doc';
         console.log('    Filtered out ' + why + ' with no TMDB ratings: "' + f.title + '"' + (f.character ? ' (character: "' + f.character + '")' : ''));
         filteredTitles.push(f.title.toLowerCase());
       }
@@ -615,7 +657,7 @@ module.exports = async function handler(req, res) {
         continue;
       }
  
-      var filmFetch = await getActorFilms(personId, FY_START, FY_END); await delay(250);
+      var filmFetch = await getActorFilms(personId, FY_START, FY_END, actorName); await delay(250);
       var films = filmFetch.films;
       var filteredNoiseTitles = filmFetch.filteredTitles;
  
