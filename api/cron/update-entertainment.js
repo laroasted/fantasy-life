@@ -43,6 +43,34 @@
  *   wasn't live-verified from this build's network-restricted sandbox —
  *   see docs/bonus-automation.md. Never guesses: if a category's winner
  *   can't be confidently parsed, it's skipped and logged, never faked.
+ *
+ * CHANGELOG (2026-12):
+ * - FIX: getActorFilms() Layer 0.5 — filter out documentaries/retrospectives
+ *   about the actor ("Becoming X", "X: A Look Back") and making-of/disc-extra
+ *   entries ("X: Special Features") using TMDB's own genre_ids/video fields,
+ *   not title guessing — see that layer's own comment. These were cluttering
+ *   the per-film breakdown without affecting score (TMDB returns no box
+ *   office/RT for them), reported by the commissioner.
+ * - FIX: that filter no longer treats a self-referential `character`
+ *   ("Self"/"Herself"/"Himself") as noise by itself — a real cameo-as-
+ *   themselves in an actual theatrical release still counts. Added a
+ *   genre_ids 10770 (TV Movie) check instead, to keep catching clip-show/
+ *   recap specials ("Euphoria: A Look Back") without the self-character
+ *   false positive on legitimate movie cameos.
+ * - FIX: Documentary/TV Movie/video genre flags are no longer sufficient
+ *   on their own either — a real theatrical documentary the pick stars in
+ *   or narrates (e.g. "You Can See Everything") shouldn't be dropped just
+ *   for sharing a genre tag with "Becoming Zendaya". Now also requires
+ *   TMDB vote_count === 0 (no audience/critic engagement at all), which a
+ *   vanity bio-doc/making-of reel has and a real release, however small,
+ *   doesn't.
+ * - FIX (Codex review on PR #108): getActorFilms() now also returns
+ *   filteredTitles — the titles it just dropped as noise — so the caller
+ *   can force-remove a matching row already sitting in film_entries from a
+ *   run before this filter existed. Previously a filtered title simply
+ *   wasn't in tmdbTitles, which the preservedFilms/zero-films paths both
+ *   read as "a hand-added film TMDB stopped returning," so a stale noise
+ *   row was carried forward on every run instead of ever being cleared.
  */
 
 const { createClient } = require('@supabase/supabase-js');
@@ -373,19 +401,72 @@ async function getActorFilms(personId, FY_START, FY_END) {
   try {
     var url = TMDB_BASE + '/person/' + personId + '/movie_credits?api_key=' + TMDB_API_KEY;
     var res = await fetch(url);
-    if (!res.ok) return [];
+    if (!res.ok) return { films: [], filteredTitles: [] };
     var data = await res.json();
     var raw = (data.cast || []).filter(function(f) {
       return f.release_date && f.release_date >= FY_START && f.release_date <= FY_END;
     });
- 
+
+    // Titles dropped by the noise filters below (Layer 0 and Layer 0.5),
+    // lowercased — returned alongside the kept films so the caller can tell
+    // a title TMDB still lists but we now consider noise (force-remove it
+    // even from an already-stored film_entries row) apart from a title
+    // TMDB simply stopped returning at all (a hand-added/custom film, which
+    // the caller should go on preserving). Dedup drops (Layer 1/2 below)
+    // are NOT included here — those are the same real film as a kept
+    // entry, not noise, so a stored row matching a dedup-dropped title
+    // variant is left for the caller's existing preservation logic.
+    var filteredTitles = [];
+
     // Layer 0: Filter out non-theatrical entries (premieres, TV eps, talk shows)
     raw = raw.filter(function(f) {
       var dominated = NON_FILM_PATTERNS.some(function(pattern) { return pattern.test(f.title); });
-      if (dominated) console.log('    Filtered out non-theatrical: "' + f.title + '"');
+      if (dominated) { console.log('    Filtered out non-theatrical: "' + f.title + '"'); filteredTitles.push(f.title.toLowerCase()); }
       return !dominated;
     });
- 
+
+    // Layer 0.5: Filter out documentaries/retrospectives ABOUT the actor and
+    // making-of/disc-extra/TV-special entries — TMDB often returns a
+    // subject's own biography doc, clip-show recap, or bonus features as a
+    // normal movie_credits row (e.g. "Becoming Zendaya", "Euphoria: A Look
+    // Back", "The Odyssey: Special Features", "Generations: The Evolution of
+    // Spider-Man"). There's no fixed title vocabulary for these, so
+    // NON_FILM_PATTERNS above can't catch them without risking false
+    // positives on real films. Instead this uses TMDB's own structured
+    // signals on the credit itself:
+    //   - genre_ids includes 99 (Documentary)
+    //   - genre_ids includes 10770 (TV Movie) — catches clip-show/recap
+    //     specials like "Euphoria: A Look Back" that TMDB sometimes files
+    //     as a standalone "movie" instead of a TV episode.
+    //   - video === true (TMDB's flag for making-of/extras/direct-to-video)
+    // None of these alone is enough to call something noise, though — a
+    // Documentary-genre credit can be a REAL theatrical documentary film
+    // (e.g. "You Can See Everything") that the pick genuinely stars in or
+    // narrates, same as a TV-Movie-genre credit or a self-cameo can be a
+    // real release. So each is only dropped when it ALSO has zero TMDB
+    // vote_count — a vanity bio-doc/making-of reel/clip-show recap gets no
+    // audience ratings at all, while an actual distributed film (even a
+    // small indie one) picks up at least a few. Deliberately NOT filtered
+    // on character being a self-reference ("Self"/"Herself"/"Himself") by
+    // itself either, for the same reason — a real cameo-as-themselves in
+    // an actual release still counts. A real movie with no box office or
+    // RT score yet (upcoming release, low-budget/indie) is also untouched:
+    // it isn't tagged Documentary/TV Movie/video, so missing numbers alone
+    // never gets it filtered.
+    raw = raw.filter(function(f) {
+      var isDoc = Array.isArray(f.genre_ids) && f.genre_ids.indexOf(99) >= 0;
+      var isTVMovie = Array.isArray(f.genre_ids) && f.genre_ids.indexOf(10770) >= 0;
+      var isVideoExtra = f.video === true;
+      var hasNoAudience = (Number(f.vote_count) || 0) === 0;
+      var dominated = (isDoc || isTVMovie || isVideoExtra) && hasNoAudience;
+      if (dominated) {
+        var why = isDoc ? 'documentary' : isTVMovie ? 'TV movie/special' : 'video/extra';
+        console.log('    Filtered out ' + why + ' with no TMDB ratings: "' + f.title + '"' + (f.character ? ' (character: "' + f.character + '")' : ''));
+        filteredTitles.push(f.title.toLowerCase());
+      }
+      return !dominated;
+    });
+
     // Layer 1: Deduplicate by exact TMDB movie ID
     var seenIds = {};
     var deduped = [];
@@ -441,8 +522,8 @@ async function getActorFilms(personId, FY_START, FY_END) {
       }
       if (!dominated) final.push(film);
     }
-    return final;
-  } catch (err) { return []; }
+    return { films: final, filteredTitles: filteredTitles };
+  } catch (err) { return { films: [], filteredTitles: [] }; }
 }
  
 async function getBoxOffice(tmdbId) {
@@ -534,7 +615,9 @@ module.exports = async function handler(req, res) {
         continue;
       }
  
-      var films = await getActorFilms(personId, FY_START, FY_END); await delay(250);
+      var filmFetch = await getActorFilms(personId, FY_START, FY_END); await delay(250);
+      var films = filmFetch.films;
+      var filteredNoiseTitles = filmFetch.filteredTitles;
  
       // Load existing RT scores for this pick (for RT fallback on same pick)
       var { data: existingFilmRows } = await supabase.from('film_entries').select('title, rotten_tom').eq('pick_id', pick.id);
@@ -622,7 +705,21 @@ module.exports = async function handler(req, res) {
           return !!locks[category + '|' + ownerName + '|row' + i] ||
             ['title', 'date', 'bo', 'rt', 'note'].some(function(k) { return !!locks[category + '|' + ownerName + '|d' + i + '|' + k]; });
         };
-        var preservedFilms = (currentFilms || []).filter(function(f, i) { return !filmLockedAt(i) && !tmdbTitles.includes(f.title.toLowerCase()); }).map(function(f) { return { title: f.title, releaseDate: f.release_date, bo: Number(f.box_office) || 0, rt: Number(f.rotten_tom) || 0, score: Number(f.score) || 0, note: f.note }; });
+        // A row NOT returned by TMDB this run is normally assumed hand-added
+        // (preserved below) — but if its title is one we just filtered as
+        // noise (filteredNoiseTitles), it's actually a stale row from before
+        // this filter existed, not a real hand-added film, so it's dropped
+        // here instead of carried forward forever.
+        var preservedFilms = (currentFilms || []).filter(function(f, i) {
+          if (filmLockedAt(i)) return false;
+          var titleLower = f.title.toLowerCase();
+          if (tmdbTitles.includes(titleLower)) return false;
+          if (filteredNoiseTitles.includes(titleLower)) {
+            console.log('    ' + ownerName + ': removing stale noise film row now filtered: "' + f.title + '"');
+            return false;
+          }
+          return true;
+        }).map(function(f) { return { title: f.title, releaseDate: f.release_date, bo: Number(f.box_office) || 0, rt: Number(f.rotten_tom) || 0, score: Number(f.score) || 0, note: f.note }; });
         var freshRows = filmResults.concat(preservedFilms).map(function(f) { return { title: f.title, release_date: f.releaseDate || '', box_office: f.bo, rotten_tom: f.rt, score: f.score, note: f.note || null }; });
 
         // Commissioner locks from Settings (row and per-field) survive the
@@ -668,6 +765,32 @@ module.exports = async function handler(req, res) {
  
         rankings.push({ member: pick.member_id, pick: actorName, totalScore: Math.round(totalScore * 100) / 100, filmCount: allFilms.length, films: allFilms.map(function(f) { return f.title + ' (' + f.bo + 'M × ' + f.rt + '% = ' + f.score + ')'; }) });
       } else {
+        // No real films survived this run's filters — but a stale noise row
+        // from before this filter existed may still be sitting in
+        // film_entries (the pick's ONLY credit was noise, so there's no
+        // fresh TMDB row to trigger the normal rewrite path above). Clear
+        // any such row here too, same filteredNoiseTitles check, skipping
+        // locked rows.
+        var { data: currentFilmsEmpty, error: currentFilmsEmptyErr } = await supabase.from('film_entries').select('*').eq('pick_id', pick.id).order('id');
+        if (currentFilmsEmptyErr) {
+          console.error('    ' + ownerName + ': could not read current films, leaving them untouched this run:', currentFilmsEmptyErr.message);
+        } else {
+          var filmLockedAtEmpty = function(i) {
+            return !!locks[category + '|' + ownerName + '|row' + i] ||
+              ['title', 'date', 'bo', 'rt', 'note'].some(function(k) { return !!locks[category + '|' + ownerName + '|d' + i + '|' + k]; });
+          };
+          var staleNoiseRows = (currentFilmsEmpty || []).filter(function(f, i) { return !filmLockedAtEmpty(i) && filteredNoiseTitles.includes(f.title.toLowerCase()); });
+          if (staleNoiseRows.length > 0) {
+            console.log('    ' + ownerName + ': removing ' + staleNoiseRows.length + ' stale noise film row(s) now filtered (' + staleNoiseRows.map(function(f) { return f.title; }).join(', ') + ')');
+            var keptRows = (currentFilmsEmpty || []).filter(function(f) { return staleNoiseRows.indexOf(f) === -1; })
+              .map(function(f) { return { pick_id: pick.id, title: f.title, release_date: f.release_date, box_office: f.box_office, rotten_tom: f.rotten_tom, score: f.score, note: f.note }; });
+            await supabase.from('film_entries').delete().eq('pick_id', pick.id);
+            if (keptRows.length > 0) {
+              var { error: reinsertErr } = await supabase.from('film_entries').insert(keptRows);
+              if (reinsertErr) console.error('    Failed to rewrite films for ' + actorName + ' after removing stale noise rows:', reinsertErr.message);
+            }
+          }
+        }
         var { data: existingAll } = await supabase.from('film_entries').select('score').eq('pick_id', pick.id);
         var existingTot = (existingAll || []).reduce(function(sum, f) { return sum + Number(f.score || 0); }, 0);
         rankings.push({ member: pick.member_id, pick: actorName, totalScore: existingTot, filmCount: 0, films: [], status: 'no TMDB films in FY window' });
