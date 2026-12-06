@@ -427,7 +427,7 @@ async function buildWinPctModel(picks, league, seasonYear, locks, ownerNameById,
       currentMetric: currentWinPct,
       actualBase: Number(pick.base) || 0, actualBonus: Number(pick.bonus) || 0,
       deltaSampler,
-      bonusSampler: () => 0, // filled in by attachBonusSampler()
+      bonusSampler: () => 0, // replaced in runCategory (banked-bonus default, then the bracket ladder)
       sourceNote,
     };
   });
@@ -711,40 +711,14 @@ function buildMusicianModel(picks, fyStart, fyEnd, ownerNameById) {
   });
 }
 
-/**
- * KNOWN SIMPLIFICATION, not an oversight: this models the REMAINING
- * bonus upside as a single binary event (go on to win the title, or
- * don't) against ONE market's probability, added on top of whatever
- * bonus is already banked (see the bonusSampler default set in
- * runCategory — never zero, always at least m.actualBonus). It does NOT
- * model the EV of advancing through yet-unresolved partial tiers between
- * now and the end (see CATEGORY_BONUS_RULES in
- * src/constants/categories.js — a conference-championship loss, a
- * divisional loss, etc. each pay out their own smaller tier). A fuller
- * model would need either a separate odds-market lookup per round (more
- * unverified-shape surface area per the caveats at the top of this file)
- * or a structured points-per-round table to interpolate from title odds
- * alone — both are future work, not done here. Flagging this in
- * projection_runs.detail / source_detail rather than letting it look
- * more complete than it is.
- */
-function attachBonusSampler(models, bonusProbByOwner, bonusPointsIfWin) {
-  return models.map((m) => {
-    const prob = bonusProbByOwner[m.ownerName];
-    if (prob === null || prob === undefined) return m; // leave the actualBonus-flat default in place
-    const alreadyBanked = m.actualBonus;
-    const upside = Math.max(0, bonusPointsIfWin - alreadyBanked);
-    return Object.assign({}, m, { bonusSampler: (rng) => alreadyBanked + (rng() < prob ? upside : 0) });
-  });
-}
-
 // ═══════════════════════════════════════════════════════════════════════
-// BRACKET-RANKED BONUS — replaces the single-market EV model above for
+// BRACKET-RANKED BONUS — replaced the old single-market EV model
+// (attachBonusSampler, removed 2026-12 once NCAAF/NCAAB moved over) for
 // any category whose real bonus rule (CATEGORY_BONUS_RULES in
 // src/constants/categories.js) is a single-elimination bracket: ONE
 // eventual champion, ONE runner-up, then smaller tiers going out earlier
 // (e.g. NFL's "10:Win SB | 7:Lose SB | 5:Lose Conf Champ | 3:Lose Div |
-// 2:Lose WC"). attachBonusSampler's fractional-EV approach (every pick's
+// 2:Lose WC"). The old fractional-EV approach (every pick's
 // own win% × bonusPointsIfWin) under-projects the real favorite (their
 // true win probability is well under 100%) and over-projects the rest of
 // the field (everyone gets a sliver of credit for a prize only one of
@@ -886,26 +860,42 @@ function matchMarketProbabilities(allEvents, picksWithNameVariants, eventFilter,
   let marketsScanned = 0;
   let eligibleMarkets = 0;
   const probs = {};
+  // fieldRanks (strict mode only): where the pick's team sits among EVERY
+  // title-winner outcome in the same event (1 = the market favorite), not
+  // just among the league's own picks. rankIntoTierBonus uses it to keep a
+  // pick out of the projected bracket entirely when its team wouldn't
+  // even be one of the N most likely teams in the real field (N = the
+  // number of bracket slots), e.g. a 2-9 team at 0.1% odds.
+  const fieldRanks = {};
   for (const entry of picksWithNameVariants) {
     const needles = entry.nameVariants.map((v) => (v || '').toLowerCase().trim()).filter(Boolean);
     let matchedPrice = null;
+    let matchedFieldRank = null;
     for (const ev of events) {
       if (matchedPrice !== null) break;
       const candidates = [];
+      const fieldPrices = [];
       for (const m of (ev.markets || [])) {
         marketsScanned++;
         if (!isEligibleMarket(m, ev)) continue;
         eligibleMarkets++;
+        const fieldPrice = marketYesPrice(m);
+        if (fieldPrice !== null) fieldPrices.push(fieldPrice);
         if (textMatches(m, needles)) candidates.push(m);
       }
       if (candidates.length === 0) continue;
       const exact = strict ? candidates.find((m) => needles.includes((m.groupItemTitle || '').toLowerCase().trim())) : null;
       for (const m of (exact ? [exact] : candidates)) {
         const price = marketYesPrice(m);
-        if (price !== null) { matchedPrice = price; break; }
+        if (price !== null) {
+          matchedPrice = price;
+          if (strict) matchedFieldRank = 1 + fieldPrices.filter((fp) => fp > price).length;
+          break;
+        }
       }
     }
     probs[entry.id] = matchedPrice;
+    if (matchedFieldRank !== null) fieldRanks[entry.id] = matchedFieldRank;
   }
   const anyMatched = Object.keys(probs).some((id) => probs[id] !== null);
   if (!anyMatched) {
@@ -936,7 +926,7 @@ function matchMarketProbabilities(allEvents, picksWithNameVariants, eventFilter,
     }
   }
 
-  return { probs, reason: null };
+  return { probs, fieldRanks, reason: null };
 }
 
 /**
@@ -963,7 +953,10 @@ async function findMarketProbabilitiesForPicks(titleKeyword, picksWithNameVarian
  * Assigns bonus by RANK among a single-elimination bracket. The most
  * likely pick (by live win probability) is slotted into tierValues[0]
  * (champion), the next most likely into tierValues[1] (runner-up), and
- * so on; anything ranked past the end of tierValues gets 0. Never
+ * so on; anything ranked past the end of tierValues gets 0. tierValues
+ * has one entry per real bracket SLOT, not per tier (bracketLadder()),
+ * so e.g. ranks 3 and 4 both get the semifinal-loser value, the way two
+ * teams really do lose in the semis. Never
  * projects BELOW what a pick has already banked — max() keeps a pick's
  * real earned points even if it now ranks outside the modeled tiers
  * (e.g. already mathematically eliminated).
@@ -977,9 +970,16 @@ async function findMarketProbabilitiesForPicks(titleKeyword, picksWithNameVarian
  * keeps whatever note (if any) it already had, since the tier ladder
  * isn't what's driving their number.
  */
-function rankIntoTierBonus(models, probs, tierValues, tierLabels) {
+function rankIntoTierBonus(models, probs, tierValues, tierLabels, fieldRanks) {
+  // A pick whose team ranks outside the top tierValues.length of the
+  // WHOLE market (see matchMarketProbabilities' fieldRanks) isn't a
+  // projected bracket team at all, so it doesn't take a slot. Without
+  // this, a full-size ladder (12-16 slots vs ~12 picks) would hand every
+  // matched pick at least the first-round tier no matter how bad its team
+  // is. No fieldRanks (non-strict lookups, e.g. Tennis) → no cap.
+  const inProjectedField = (m) => !fieldRanks || typeof fieldRanks[m.id] !== 'number' || fieldRanks[m.id] <= tierValues.length;
   const contenders = models
-    .filter((m) => typeof probs[m.id] === 'number')
+    .filter((m) => typeof probs[m.id] === 'number' && inProjectedField(m))
     .slice()
     .sort((a, b) => probs[b.id] - probs[a.id]);
   const tierByPickId = {};
@@ -1390,7 +1390,7 @@ module.exports = async function handler(req, res) {
           }
           models = bonusConfig.mode === 'add'
             ? addTierBonus(models, lookup.probs, bonusConfig.tierValues, bonusConfig.tierLabels)
-            : rankIntoTierBonus(models, lookup.probs, bonusConfig.tierValues, bonusConfig.tierLabels);
+            : rankIntoTierBonus(models, lookup.probs, bonusConfig.tierValues, bonusConfig.tierLabels, lookup.fieldRanks);
           models = models.map((m) => Object.assign({}, m, {
             sourceNote: m.sourceNote + '|bonus_tier_ladder(' + bonusConfig.tierValues.join('/') + ')|odds_lookup:' + (lookup.reason || 'matched'),
           }));
@@ -1399,37 +1399,6 @@ module.exports = async function handler(req, res) {
           models = applied.models.map((m) => Object.assign({}, m, {
             sourceNote: m.sourceNote + '|' + (applied.sourceNoteSuffix || 'custom_bonus'),
           }));
-        } else {
-          // Single-market EV path — NCAAB only now (NCAAF moved to the tier ladder), whose real bonus rule
-          // (bowl games / tournament rounds) doesn't map onto
-          // rankIntoTierBonus as directly as the pro brackets: every open
-          // pick's own title-win probability × the remaining upside to
-          // bonusPointsIfWin, added on top of the banked floor. One search
-          // per category (same market snapshot for every pick), strict
-          // title-winner matching for this season's own championship year.
-          let lookup = skippedLookup();
-          if (openModels.length > 0 && !pastDeadline()) {
-            try { lookup = await findMarketProbabilitiesForPicks(bonusConfig.titleKeyword, picksWithVariants, bonusConfig.eventFilter, lookupOpts); }
-            catch (e) { lookup = { probs: {}, reason: 'exception:' + e.message }; }
-          }
-          const bonusProbByOwner = {};
-          models.forEach((m) => {
-            const p = lookup.probs[m.id];
-            bonusProbByOwner[m.ownerName] = (!m.lockedBonus && typeof p === 'number') ? p : null;
-          });
-          models = attachBonusSampler(models, bonusProbByOwner, bonusConfig.bonusPointsIfWin);
-          models = models.map((m) => {
-            const prob = bonusProbByOwner[m.ownerName];
-            let note = m.bonusNote;
-            if (typeof prob === 'number' && prob >= 0.005) {
-              const pct = prob < 0.01 ? '<1' : String(Math.round(prob * 100));
-              note = pct + '% chance to win ' + bonusConfig.titleLabel;
-            }
-            return Object.assign({}, m, {
-              sourceNote: m.sourceNote + '|bonus_ev_models_title_win_only|odds_lookup:' + (lookup.reason || 'matched'),
-              bonusNote: note,
-            });
-          });
         }
       }
 
@@ -1532,31 +1501,43 @@ module.exports = async function handler(req, res) {
     }, bonusConfig);
   }
   // ── College (AP poll, not the same accumulation shape as pro sports) ──
-  // NCAAF bonus is bracket-ranked exactly like the pro sports
-  // (rankIntoTierBonus): the most likely national champion is projected
+  // Both bonuses are bracket-ranked like the pro sports (rankIntoTierBonus,
+  // NCAAF_BRACKET / NCAAB_BRACKET): the most likely champion is projected
   // to win it (10), the next most likely to lose the title game (7), then
-  // 5/3/2, per CATEGORY_BONUS_RULES.NCAAF. It used to be on the
-  // single-market EV path (each pick's own title-win % x 10, sampled per
-  // simulation), which spread fractional credit across the whole field
-  // (e.g. 2.37 bonus for a 24% favorite) instead of modeling a single
-  // champion and runner-up — per direct user instruction. The "1:Win
-  // Other Bowl" tier isn't projected: championship odds say nothing about
-  // non-CFP bowl games, so a pick outside the top 5 just keeps whatever
-  // bonus it has already banked.
+  // one slot per real team that exits in each earlier round. They used to
+  // be on a single-market EV path (each pick's own title-win % x 10,
+  // sampled per simulation), which spread fractional credit across the
+  // whole field (e.g. 2.37 bonus for a 24% favorite) instead of modeling
+  // a single champion and runner-up — per direct user instruction.
+  // NCAAF's "1:Win Other Bowl" tier isn't projected: championship odds
+  // say nothing about non-CFP bowl games, so a pick outside the projected
+  // CFP field just keeps whatever bonus it has already banked.
   //
-  // NCAAB is still on the single-market EV path (kind unset). For season
-  // Y its bonus is the March Y tournament, which is already over during
-  // the fall, so its lookup normally finds no live market anyway.
+  // Search terms verified live 2026-11 to surface the actual title-winner
+  // events ("NCAA Football: 2027 National Champion", "2027 Men's College
+  // Basketball National Champion") — the old "College Football Playoff" /
+  // "NCAA Tournament" queries only ever returned make-the-playoff,
+  // make-the-title-game, #1-seed and Final Four markets. The men's and
+  // women's basketball champion events come back from the same search, so
+  // the women's event is filtered out explicitly.
   //
+  // targetYear follows the league rule in update-college.js's
+  // fetchTeamPostseasonGames comment: season Y's NCAAF bonus is the
+  // 2026-27-style CFP decided in January Y+1; its NCAAB bonus is the March
+  // Y tournament (the March Y+1 tournament belongs to season Y+1). That
+  // means during the fall, the live NCAAB markets (for Y+1) are correctly
+  // ignored for season Y — its tournament is already over. The March Y
+  // event itself is closed by then and matchMarketProbabilities drops
+  // closed events, so the lookup finds nothing and every NCAAB pick keeps
+  // its real recorded bonus; the ladder only matters for a season whose
+  // tournament is still ahead.
   const notWomens = (ev) => !/\bwomen'?s?\b|\bwnba\b/i.test(ev.title || '');
   await runCategory('NCAAF', 'desc', (picks) => buildCollegeRankingModel(picks, 'NCAAF', ownerNameById),
-    { kind: 'tierLadder', titleKeyword: 'College Football National Champion', tierValues: [10, 7, 5, 3, 2],
-      tierLabels: ['Projected to win the CFP National Championship', 'Projected to lose the CFP National Championship',
-        'Projected to lose in the CFP Semifinal', 'Projected to lose in the CFP Quarterfinal', 'Projected to lose in the CFP First Round'],
-      mode: 'replace', strictWinner: true, targetYear: seasonYear + 1, eventFilter: notWomens });
+    { kind: 'tierLadder', titleKeyword: 'College Football National Champion', tierValues: NCAAF_BRACKET.tierValues,
+      tierLabels: NCAAF_BRACKET.tierLabels, mode: 'replace', strictWinner: true, targetYear: seasonYear + 1, eventFilter: notWomens });
   await runCategory('NCAAB', 'desc', (picks) => buildCollegeRankingModel(picks, 'NCAAB', ownerNameById),
-    { titleKeyword: 'NCAA Basketball Champion', titleLabel: 'the NCAA Tournament',
-      strictWinner: true, targetYear: seasonYear, eventFilter: notWomens, bonusPointsIfWin: 10 });
+    { kind: 'tierLadder', titleKeyword: 'NCAA Basketball Champion', tierValues: NCAAB_BRACKET.tierValues,
+      tierLabels: NCAAB_BRACKET.tierLabels, mode: 'replace', strictWinner: true, targetYear: seasonYear, eventFilter: notWomens });
   // ── Individual-ranking sports ──
   // Tennis's bonus event is specifically the Australian Open — not "any
   // remaining Grand Slam this calendar year" (CATEGORY_METRICS.Tennis is
@@ -1569,9 +1550,8 @@ module.exports = async function handler(req, res) {
   // Bracket-ranked the same as the pro sports' championships, using this
   // category's own real bonus ladder (CATEGORY_BONUS_RULES.Tennis).
   await runCategory('Tennis', 'desc', (picks) => buildRankingPointsModel(picks, 'Tennis', ownerNameById),
-    { kind: 'tierLadder', titleKeyword: 'Australian Open', tierValues: [5, 3, 2],
-      tierLabels: ['Projected to win the Australian Open', 'Projected to lose the Australian Open Final', 'Projected to lose in the Australian Open Semifinal'],
-      mode: 'replace' });
+    { kind: 'tierLadder', titleKeyword: 'Australian Open', tierValues: TENNIS_AO_BRACKET.tierValues,
+      tierLabels: TENNIS_AO_BRACKET.tierLabels, mode: 'replace' });
   await runCategory('Golf', 'asc', (picks) => buildRankingPointsModel(picks, 'Golf', ownerNameById), null);
   // F1's real bonus rule (CATEGORY_BONUS_RULES.F1) is per-podium across 4
   // SPECIFIC featured races (AUS/MIA/ATX/LV) — modeled properly now via
@@ -1607,18 +1587,74 @@ module.exports = async function handler(req, res) {
   });
 };
 
-// Human-readable version of each league's real bracket ladder
-// (CATEGORY_BONUS_RULES in src/constants/categories.js), parallel to
-// TIER_VALUES = [10, 7, 5, 3, 2] by rank index — surfaced on the
-// Scoreboard as projections.note, not just the internal source_detail
-// diagnostic string.
-const SPORT_TIER_LABELS = {
-  NFL: ['Projected to win the Super Bowl', 'Projected to lose the Super Bowl', 'Projected to lose the Conference Championship', 'Projected to lose in the Divisional Round', 'Projected to lose in the Wild Card Round'],
-  MLB: ['Projected to win the World Series', 'Projected to lose the World Series', 'Projected to lose the LCS', 'Projected to lose the LDS', 'Projected to lose the Wild Card round'],
-  NBA: ['Projected to win the NBA Finals', 'Projected to lose the NBA Finals', 'Projected to lose the Conference Finals', 'Projected to lose in Round 2', 'Projected to lose in Round 1'],
-  NHL: ['Projected to win the Stanley Cup', 'Projected to lose the Stanley Cup Final', 'Projected to lose the Conference Finals', 'Projected to lose in Round 2', 'Projected to lose in Round 1'],
-  MLS: ['Projected to win the MLS Cup', 'Projected to lose the MLS Cup Final', 'Projected to lose the Conference Final', 'Projected to lose in the Semifinal', 'Projected to lose in Round 1'],
+/**
+ * Expands a bracket description into one tierValues/tierLabels entry per
+ * real bracket SLOT: [[10, 1, 'Win'], [7, 1, 'Lose final'], [5, 2, 'Lose
+ * semi']] → tierValues [10, 7, 5, 5]. Ranking picks into this mirrors how
+ * many teams actually exit at each round (two semifinal losers, four
+ * quarterfinal losers, ...) instead of one pick per tier.
+ */
+function bracketLadder(rounds) {
+  const tierValues = [];
+  const tierLabels = [];
+  for (const [value, count, label] of rounds) {
+    for (let i = 0; i < count; i++) { tierValues.push(value); tierLabels.push(label); }
+  }
+  return { tierValues, tierLabels };
+}
+
+// Each league's real bracket (CATEGORY_BONUS_RULES in
+// src/constants/categories.js, slot counts from the current playoff
+// formats and the round → tier mapping update-sports.js's PLAYOFF_ROUNDS
+// actually scores). Labels are surfaced on the Scoreboard as
+// projections.note.
+//   NFL 14 teams: 6 Wild Card losers (2).
+//   MLB 12 teams: 4 Wild Card Series losers (2).
+//   NBA/NHL 16 teams: 8 first-round losers (2); NBA play-in losers score 0.
+//   MLS 18 teams: 2 Wild Card + 8 Round One losers, both scored 2.
+const SPORT_BRACKETS = {
+  NFL: bracketLadder([
+    [10, 1, 'Projected to win the Super Bowl'], [7, 1, 'Projected to lose the Super Bowl'],
+    [5, 2, 'Projected to lose the Conference Championship'], [3, 4, 'Projected to lose in the Divisional Round'],
+    [2, 6, 'Projected to lose in the Wild Card Round']]),
+  MLB: bracketLadder([
+    [10, 1, 'Projected to win the World Series'], [7, 1, 'Projected to lose the World Series'],
+    [5, 2, 'Projected to lose the LCS'], [3, 4, 'Projected to lose the LDS'],
+    [2, 4, 'Projected to lose the Wild Card round']]),
+  NBA: bracketLadder([
+    [10, 1, 'Projected to win the NBA Finals'], [7, 1, 'Projected to lose the NBA Finals'],
+    [5, 2, 'Projected to lose the Conference Finals'], [3, 4, 'Projected to lose in Round 2'],
+    [2, 8, 'Projected to lose in Round 1']]),
+  NHL: bracketLadder([
+    [10, 1, 'Projected to win the Stanley Cup'], [7, 1, 'Projected to lose the Stanley Cup Final'],
+    [5, 2, 'Projected to lose the Conference Finals'], [3, 4, 'Projected to lose in Round 2'],
+    [2, 8, 'Projected to lose in Round 1']]),
+  MLS: bracketLadder([
+    [10, 1, 'Projected to win the MLS Cup'], [7, 1, 'Projected to lose the MLS Cup Final'],
+    [5, 2, 'Projected to lose the Conference Final'], [3, 4, 'Projected to lose in the Semifinal'],
+    [2, 10, 'Projected to lose in Round 1 or the Wild Card']]),
 };
+
+// 12-team CFP: 4 first-round losers (2), 4 quarterfinal losers (3), 2
+// semifinal losers (5). "1:Win Other Bowl" isn't projected (title odds say
+// nothing about non-CFP bowls).
+const NCAAF_BRACKET = bracketLadder([
+  [10, 1, 'Projected to win the CFP National Championship'], [7, 1, 'Projected to lose the CFP National Championship'],
+  [5, 2, 'Projected to lose in the CFP Semifinal'], [3, 4, 'Projected to lose in the CFP Quarterfinal'],
+  [2, 4, 'Projected to lose in the CFP First Round']]);
+
+// 68-team NCAA Tournament (CATEGORY_BONUS_RULES.NCAAB): Round of 32
+// losers score 1; First Four and Round of 64 losers score 0.
+const NCAAB_BRACKET = bracketLadder([
+  [10, 1, 'Projected to win the NCAA Tournament'], [7, 1, 'Projected to lose the National Championship'],
+  [5, 2, 'Projected to lose in the Final Four'], [3, 4, 'Projected to lose in the Elite Eight'],
+  [2, 8, 'Projected to lose in the Sweet 16'], [1, 16, 'Projected to lose in the Round of 32']]);
+
+// Australian Open (CATEGORY_BONUS_RULES.Tennis): champion 5, finalist 3,
+// both semifinal losers 2.
+const TENNIS_AO_BRACKET = bracketLadder([
+  [5, 1, 'Projected to win the Australian Open'], [3, 1, 'Projected to lose the Australian Open Final'],
+  [2, 2, 'Projected to lose in the Australian Open Semifinal']]);
 
 // Same ladder, past tense — for NBA/NHL's bonus-locked case, where the
 // real outcome (from the PRECEDING season) is already known rather than
@@ -1632,10 +1668,10 @@ const SPORT_TIER_LABELS_LOCKED = {
 function bonusConfigFor(league, seasonYear) {
   // Each of these is a single-elimination bracket (CATEGORY_BONUS_RULES in
   // src/constants/categories.js): ONE champion (10), ONE runner-up (7),
-  // then 5/3/2 going out earlier. Ranked into those tiers by live
-  // championship odds (rankIntoTierBonus) rather than each pick's own
-  // fractional win probability — see that function's own comment for why.
-  const TIER_VALUES = [10, 7, 5, 3, 2];
+  // two 5s, four 3s, then the first-round 2s (SPORT_BRACKETS). Ranked into
+  // those slots by live championship odds (rankIntoTierBonus) rather than
+  // each pick's own fractional win probability — see that function's own
+  // comment for why.
   const CHAMPIONSHIP_TITLE = { NFL: 'Super Bowl', NBA: 'NBA Finals', MLB: 'World Series', NHL: 'Stanley Cup', MLS: 'MLS Cup' };
   // NBA/NHL: the bonus THIS pick can still earn isn't from a bracket
   // that's still being played out. Per update-sports.js's own FIX 4
@@ -1665,11 +1701,11 @@ function bonusConfigFor(league, seasonYear) {
   // 2027 World Series"; "Stanley Cup" returns conference/division/advance
   // markets) — see matchMarketProbabilities.
   return {
-    kind: 'tierLadder', titleKeyword: title, tierValues: TIER_VALUES, tierLabels: SPORT_TIER_LABELS[league], mode: 'replace',
+    kind: 'tierLadder', titleKeyword: title, tierValues: SPORT_BRACKETS[league].tierValues, tierLabels: SPORT_BRACKETS[league].tierLabels, mode: 'replace',
     strictWinner: true, targetYear, eventFilter: (ev) => !/\bwomen'?s?\b|\bwnba\b/i.test(ev.title || ''),
   };
 }
 
 // Exported for local unit testing of the pure math core (see
 // scripts/test-projections-math.js) — not used by the Vercel handler.
-module.exports.__testing = { rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
+module.exports.__testing = { rankIntoTierBonus, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
