@@ -399,6 +399,17 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   re-calls `subscribeToPush()` right after a successful claim if push was
   already on, so a device that enabled push *before* claiming an
   identity doesn't stay stuck with `member_id: null` forever.
+- **Load-time re-sync:** the bell used to reflect only the browser's own
+  `PushManager` state, so it could show "on" after the server had deleted
+  the row (a 404/410 from the push service) or while `member_id` was stale
+  (the auto-claim path and sign-ins that resolved after push was enabled
+  never re-subscribed). `App.jsx` now calls `syncPushSubscription(memberId)`
+  on every load once identity is settled, which hits `?action=sync`
+  (`api/push.js`, update-only, never inserts). A missing row or a revoked
+  permission drops the local subscription and turns the bell off, so a tap
+  gets a fresh endpoint. That fires `push_notifications_toggled` with
+  `is_enabled: false` and `reason: "server_subscription_missing"` or
+  `"permission_revoked"`.
 - **Sending:** `api/_lib/push.js` exports three entry points over one
   shared `sendPush()` core, via the `web-push` package and three env vars
   (`REACT_APP_VAPID_PUBLIC_KEY`, server-only `VAPID_PRIVATE_KEY`,

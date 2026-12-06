@@ -86,6 +86,7 @@ import {
   isPushSupported,
   getExistingPushSubscription,
   subscribeToPush,
+  syncPushSubscription,
   unsubscribeFromPush,
 } from "./utils/push";
 
@@ -391,6 +392,29 @@ export default function App() {
     setPushSupported(true);
     getExistingPushSubscription().then((sub) => setPushEnabled(!!sub));
   }, []);
+
+  // Re-sync this device's push subscription with the server every load,
+  // once identity is settled: keeps push_subscriptions.member_id in step
+  // with who's actually signed in (auto-claim and slow sign-ins used to
+  // leave it stale), and flips the bell off if the server dropped the row
+  // or notification permission was revoked, so "bell on" means pushes can
+  // actually arrive. Runs right away when an optimistic memberId is
+  // already cached (it came from a confirmed sign-in); otherwise waits for
+  // authConfirmed, so an unresolved null doesn't briefly clear a real
+  // member_id. Idempotent on the server, so re-running on change is fine.
+  useEffect(() => {
+    if (!pushSupported) return;
+    if (!authConfirmed && !memberId) return;
+    let cancelled = false;
+    syncPushSubscription(memberId).then((result) => {
+      if (cancelled || !result) return;
+      setPushEnabled(result.enabled);
+      if (!result.enabled && result.reason) {
+        track(EVENTS.PUSH_NOTIFICATIONS_TOGGLED, { is_enabled: false, reason: result.reason });
+      }
+    });
+    return () => { cancelled = true; };
+  }, [pushSupported, authConfirmed, memberId]);
 
   const handlePushToggle = useCallback(async () => {
     // No optimistic flip here, unlike Settings' save actions — this one

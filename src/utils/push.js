@@ -72,6 +72,44 @@ export async function subscribeToPush(memberId = null) {
   }
 }
 
+// Called on every load (App.jsx) once identity is known. Returns
+// { enabled } — what the bell should actually show — or null when the
+// answer is unknown (unsupported, network error), in which case the
+// caller leaves the bell alone. See api/push.js's handleSync() for why:
+// the browser's own subscription used to be the only source of truth for
+// the bell, even after the server had deleted the row behind it.
+export async function syncPushSubscription(memberId = null) {
+  if (!isPushSupported()) return null;
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    const subscription = await registration.pushManager.getSubscription();
+    if (!subscription) return { enabled: false };
+    // Notifications turned off in iOS/OS settings after subscribing: the
+    // subscription object can outlive the permission, but nothing shows.
+    if (Notification.permission !== "granted") return { enabled: false, reason: "permission_revoked" };
+
+    const { endpoint, keys } = subscription.toJSON();
+    const res = await fetch("/api/push?action=sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint, keys, memberId }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (!data) return null;
+    if (data.found) return { enabled: true };
+
+    // Server no longer has this endpoint (the push service reported it
+    // dead). Drop it locally so the next tap on the bell gets a brand-new
+    // endpoint instead of re-registering the dead one.
+    try { await subscription.unsubscribe(); } catch (e) {}
+    return { enabled: false, reason: "server_subscription_missing" };
+  } catch (e) {
+    console.warn("Push: sync failed.", e);
+    return null;
+  }
+}
+
 // Fire-and-forget: tells the server to push whoever is currently on the
 // clock in the live draft (see api/push.js's own comment on
 // ?action=notify-turn for why this call carries no memberId itself — the

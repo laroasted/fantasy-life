@@ -76,6 +76,46 @@ async function handleUnsubscribe(req, res, supabase) {
   return res.status(200).json({ ok: true });
 }
 
+// Silent re-sync, called by the browser on every load once identity is
+// known (syncPushSubscription() in src/utils/push.js). Two jobs:
+//   1. Keep member_id current. The bell's own subscribe call is the only
+//      other place member_id gets written, so a device that turned push on
+//      before its identity resolved (slow sign-in, or the auto-claim path,
+//      which never re-subscribed) stayed stuck on whatever was sent then.
+//   2. Tell the device whether the server still has its row at all. The
+//      bell reflects only the browser's own PushManager state, but
+//      sendPush() deletes a row the moment Apple/FCM answers 404/410, and
+//      nothing ever told the device. The bell kept showing "on" while the
+//      server had nothing to send to. Every row is inserted by an explicit
+//      subscribe, so a missing row means that endpoint was reported dead.
+// Deliberately UPDATE-only, never an insert: re-inserting an endpoint the
+// push service already rejected would just recreate a dead row. found:
+// false tells the browser to drop its stale subscription so the bell shows
+// off and a tap creates a fresh endpoint.
+async function handleSync(req, res, supabase) {
+  const { endpoint, keys, memberId } = req.body || {};
+  if (!endpoint || !keys || !keys.p256dh || !keys.auth) {
+    return res.status(400).json({ error: 'Invalid subscription payload' });
+  }
+  if (!isAllowedPushEndpoint(endpoint)) {
+    return res.status(400).json({ error: 'Unrecognized push endpoint' });
+  }
+  const { data, error } = await supabase
+    .from('push_subscriptions')
+    .update({
+      p256dh: keys.p256dh,
+      auth: keys.auth,
+      member_id: typeof memberId === 'string' && memberId ? memberId : null,
+    })
+    .eq('endpoint', endpoint)
+    .select('id');
+  if (error) {
+    console.error('push/sync: update failed:', error.message);
+    return res.status(500).json({ error: 'Failed to sync subscription' });
+  }
+  return res.status(200).json({ ok: true, found: !!(data && data.length > 0) });
+}
+
 // Pushes whoever is currently on the clock in the live draft — called by
 // DraftTool.jsx right after a pick lands (self-service or commissioner-
 // override), reusing the exact sendPushToMember() primitive the sports
@@ -231,6 +271,7 @@ module.exports = async function handler(req, res) {
   switch (action) {
     case 'subscribe': return handleSubscribe(req, res, supabase);
     case 'unsubscribe': return handleUnsubscribe(req, res, supabase);
+    case 'sync': return handleSync(req, res, supabase);
     case 'notify-turn': return handleNotifyTurn(req, res, supabase);
     case 'test-member': return handleTestMember(req, res, supabase);
     case 'test': return handleTest(req, res, supabase);
