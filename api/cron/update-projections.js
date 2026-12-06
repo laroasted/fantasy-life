@@ -874,6 +874,7 @@ function matchMarketProbabilities(allEvents, picksWithNameVariants, eventFilter,
     return m.active !== false && WINNER_QUESTION_RE.test(q) && !NON_WINNER_QUESTION_RE.test(q);
   };
   const fieldRanks = {};
+  let flatField = null; // set to the shared price if a matched event's whole field is untraded
   for (const entry of picksWithNameVariants) {
     const needles = entry.nameVariants.map((v) => (v || '').toLowerCase().trim()).filter(Boolean);
     let matchedPrice = null;
@@ -898,6 +899,7 @@ function matchMarketProbabilities(allEvents, picksWithNameVariants, eventFilter,
         const price = marketYesPrice(m);
         if (price !== null) {
           matchedPrice = price;
+          if (field.length > 1 && new Set(field.map((f) => Math.round(f.price * 1000))).size === 1) flatField = field[0].price;
           const pos = field.findIndex((f) => f.m === m);
           if (pos >= 0) {
             matchedFieldRank = 1 + field.filter((f, i) => f.price > price || (f.price === price && i < pos)).length;
@@ -929,6 +931,14 @@ function matchMarketProbabilities(allEvents, picksWithNameVariants, eventFilter,
   const distinctValues = new Set(matchedValues.map((p) => Math.round(p * 1000)));
   if (matchedValues.length > 1 && distinctValues.size === 1) {
     return { probs: {}, reason: 'flat_untraded_market(all_matched_at_' + matchedValues[0] + ')' };
+  }
+  // Same check over the WHOLE field, not just the drafted matches: with
+  // only one drafted team matched, the check above can't fire, yet its
+  // field rank would come purely from the API's market order (the
+  // equal-price tie-break) and could project it champion with no odds
+  // signal at all.
+  if (flatField !== null) {
+    return { probs: {}, reason: 'flat_untraded_market(full_field_at_' + flatField + ')' };
   }
 
   if (strict) {
