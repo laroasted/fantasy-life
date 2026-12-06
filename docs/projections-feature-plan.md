@@ -509,8 +509,10 @@ problem — not an odds-matching bug, a methodology gap:
   pick already eliminated with real banked points never gets projected
   below them just because they now rank outside the modeled tiers.
   Replaces `attachBonusSampler`'s fractional-EV approach for NFL/MLB (when
-  in season)/NBA (off-season)/NHL (off-season)/MLS/Tennis.
-  NCAAF/NCAAB/Actor/Actress/Musician are explicitly NOT moved to this
+  in season)/NBA (off-season)/NHL (off-season)/MLS/Tennis, and NCAAF
+  since 2026-12 (ladder 10/7/5/3/2; the "1:Win Other Bowl" tier isn't
+  projected since title odds say nothing about non-CFP bowls).
+  NCAAB/Actor/Actress/Musician are explicitly NOT moved to this
   model yet — their real bonus rules fork into separate named
   tiers/awards rather than one clean elimination bracket, so they stay on
   the old EV path (`bonusConfig.kind` left unset on their configs) as
@@ -733,8 +735,11 @@ can never drift out of sync with the number next to it:
 - **Grammys** (`addSingleWinnerTier`, also accumulates): "Projected to
   win Album of the Year", joined across however many of the 5 markets
   this pick tops.
-- **NCAAF/NCAAB** (still on the single-market EV path): a probability-stated
-  note — "35% chance to win the CFP National Championship" — since this
+- **NCAAF** (bracket-ranked like the pro sports since 2026-12, ladder
+  10/7/5/3/2): "Projected to win the CFP National Championship" down to
+  "Projected to lose in the CFP First Round".
+- **NCAAB** (still on the single-market EV path): a probability-stated
+  note, "35% chance to win the NCAA Tournament", since this
   path doesn't compute a discrete tier the way the others do. Omitted for
   a pick whose bonus is locked, and when no title-winner market exists
   for the season's own championship year (see "Championship odds

@@ -1400,7 +1400,7 @@ module.exports = async function handler(req, res) {
             sourceNote: m.sourceNote + '|' + (applied.sourceNoteSuffix || 'custom_bonus'),
           }));
         } else {
-          // Single-market EV path — NCAAF/NCAAB, whose real bonus rule
+          // Single-market EV path — NCAAB only now (NCAAF moved to the tier ladder), whose real bonus rule
           // (bowl games / tournament rounds) doesn't map onto
           // rankIntoTierBonus as directly as the pro brackets: every open
           // pick's own title-win probability × the remaining upside to
@@ -1532,30 +1532,28 @@ module.exports = async function handler(req, res) {
     }, bonusConfig);
   }
   // ── College (AP poll, not the same accumulation shape as pro sports) ──
-  // Still on the single-market EV bonus model (kind unset) — the real
-  // NCAAF/NCAAB bonus rule forks into separate named bowl games / rounds
-  // rather than one clean single-elimination bracket (see
-  // CATEGORY_BONUS_RULES.NCAAF/NCAAB), so it doesn't map onto
-  // rankIntoTierBonus the same direct way the pro sports' brackets do.
+  // NCAAF bonus is bracket-ranked exactly like the pro sports
+  // (rankIntoTierBonus): the most likely national champion is projected
+  // to win it (10), the next most likely to lose the title game (7), then
+  // 5/3/2, per CATEGORY_BONUS_RULES.NCAAF. It used to be on the
+  // single-market EV path (each pick's own title-win % x 10, sampled per
+  // simulation), which spread fractional credit across the whole field
+  // (e.g. 2.37 bonus for a 24% favorite) instead of modeling a single
+  // champion and runner-up — per direct user instruction. The "1:Win
+  // Other Bowl" tier isn't projected: championship odds say nothing about
+  // non-CFP bowl games, so a pick outside the top 5 just keeps whatever
+  // bonus it has already banked.
   //
-  // Search terms verified live 2026-11 to surface the actual title-winner
-  // events ("NCAA Football: 2027 National Champion", "2027 Men's College
-  // Basketball National Champion") — the old "College Football Playoff" /
-  // "NCAA Tournament" queries only ever returned make-the-playoff,
-  // make-the-title-game, #1-seed and Final Four markets. The men's and
-  // women's basketball champion events come back from the same search, so
-  // the women's event is filtered out explicitly.
+  // NCAAB is still on the single-market EV path (kind unset). For season
+  // Y its bonus is the March Y tournament, which is already over during
+  // the fall, so its lookup normally finds no live market anyway.
   //
-  // targetYear follows the league rule in update-college.js's
-  // fetchTeamPostseasonGames comment: season Y's NCAAF bonus is the
-  // 2026-27-style CFP decided in January Y+1; its NCAAB bonus is the March
-  // Y tournament (the March Y+1 tournament belongs to season Y+1). That
-  // means during the fall, the live NCAAB markets (for Y+1) are correctly
-  // ignored for season Y — its tournament is already over.
   const notWomens = (ev) => !/\bwomen'?s?\b|\bwnba\b/i.test(ev.title || '');
   await runCategory('NCAAF', 'desc', (picks) => buildCollegeRankingModel(picks, 'NCAAF', ownerNameById),
-    { titleKeyword: 'College Football National Champion', titleLabel: 'the CFP National Championship',
-      strictWinner: true, targetYear: seasonYear + 1, eventFilter: notWomens, bonusPointsIfWin: 10 });
+    { kind: 'tierLadder', titleKeyword: 'College Football National Champion', tierValues: [10, 7, 5, 3, 2],
+      tierLabels: ['Projected to win the CFP National Championship', 'Projected to lose the CFP National Championship',
+        'Projected to lose in the CFP Semifinal', 'Projected to lose in the CFP Quarterfinal', 'Projected to lose in the CFP First Round'],
+      mode: 'replace', strictWinner: true, targetYear: seasonYear + 1, eventFilter: notWomens });
   await runCategory('NCAAB', 'desc', (picks) => buildCollegeRankingModel(picks, 'NCAAB', ownerNameById),
     { titleKeyword: 'NCAA Basketball Champion', titleLabel: 'the NCAA Tournament',
       strictWinner: true, targetYear: seasonYear, eventFilter: notWomens, bonusPointsIfWin: 10 });
