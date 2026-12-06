@@ -860,12 +860,19 @@ function matchMarketProbabilities(allEvents, picksWithNameVariants, eventFilter,
   let marketsScanned = 0;
   let eligibleMarkets = 0;
   const probs = {};
-  // fieldRanks (strict mode only): where the pick's team sits among EVERY
-  // title-winner outcome in the same event (1 = the market favorite), not
-  // just among the league's own picks. rankIntoTierBonus uses it to keep a
-  // pick out of the projected bracket entirely when its team wouldn't
-  // even be one of the N most likely teams in the real field (N = the
-  // number of bracket slots), e.g. a 2-9 team at 0.1% odds.
+  // fieldRanks: where the pick's team sits among EVERY title-winner
+  // outcome in the same event (1 = the market favorite), drafted or not.
+  // rankIntoTierBonus projects the bracket off this whole-field order, so
+  // if nobody drafted the favorite, nobody is projected champion. Only
+  // winner-shaped questions count (same regexes as strict mode), so in a
+  // non-strict lookup (Tennis) a "reach the semifinal" market can't skew
+  // the order; a pick whose own matched market isn't winner-shaped gets no
+  // rank. Equal prices are broken by the market's order in the event so
+  // two teams can never share the champion slot.
+  const isWinnerShaped = (m) => {
+    const q = m.question || m.groupItemTitle || m.title || '';
+    return m.active !== false && WINNER_QUESTION_RE.test(q) && !NON_WINNER_QUESTION_RE.test(q);
+  };
   const fieldRanks = {};
   for (const entry of picksWithNameVariants) {
     const needles = entry.nameVariants.map((v) => (v || '').toLowerCase().trim()).filter(Boolean);
@@ -874,13 +881,15 @@ function matchMarketProbabilities(allEvents, picksWithNameVariants, eventFilter,
     for (const ev of events) {
       if (matchedPrice !== null) break;
       const candidates = [];
-      const fieldPrices = [];
+      const field = []; // [{ m, price }] — every winner-shaped outcome in this event
       for (const m of (ev.markets || [])) {
         marketsScanned++;
         if (!isEligibleMarket(m, ev)) continue;
         eligibleMarkets++;
-        const fieldPrice = marketYesPrice(m);
-        if (fieldPrice !== null) fieldPrices.push(fieldPrice);
+        if (isWinnerShaped(m)) {
+          const fieldPrice = marketYesPrice(m);
+          if (fieldPrice !== null) field.push({ m, price: fieldPrice });
+        }
         if (textMatches(m, needles)) candidates.push(m);
       }
       if (candidates.length === 0) continue;
@@ -889,7 +898,10 @@ function matchMarketProbabilities(allEvents, picksWithNameVariants, eventFilter,
         const price = marketYesPrice(m);
         if (price !== null) {
           matchedPrice = price;
-          if (strict) matchedFieldRank = 1 + fieldPrices.filter((fp) => fp > price).length;
+          const pos = field.findIndex((f) => f.m === m);
+          if (pos >= 0) {
+            matchedFieldRank = 1 + field.filter((f, i) => f.price > price || (f.price === price && i < pos)).length;
+          }
           break;
         }
       }
@@ -950,10 +962,12 @@ async function findMarketProbabilitiesForPicks(titleKeyword, picksWithNameVarian
 }
 
 /**
- * Assigns bonus by RANK among a single-elimination bracket. The most
- * likely pick (by live win probability) is slotted into tierValues[0]
- * (champion), the next most likely into tierValues[1] (runner-up), and
- * so on; anything ranked past the end of tierValues gets 0. tierValues
+ * Assigns bonus by RANK in a single-elimination bracket projected over the
+ * WHOLE market: the market favorite (drafted or not) is tierValues[0]
+ * (champion), the second favorite tierValues[1] (runner-up), and so on,
+ * and each pick takes the slot of its own team's field rank (see
+ * matchMarketProbabilities' fieldRanks); anything ranked past the end of
+ * tierValues gets 0. tierValues
  * has one entry per real bracket SLOT, not per tier (bracketLadder()),
  * so e.g. ranks 3 and 4 both get the semifinal-loser value, the way two
  * teams really do lose in the semis. Never
@@ -971,23 +985,37 @@ async function findMarketProbabilitiesForPicks(titleKeyword, picksWithNameVarian
  * isn't what's driving their number.
  */
 function rankIntoTierBonus(models, probs, tierValues, tierLabels, fieldRanks) {
-  // A pick whose team ranks outside the top tierValues.length of the
-  // WHOLE market (see matchMarketProbabilities' fieldRanks) isn't a
-  // projected bracket team at all, so it doesn't take a slot. Without
-  // this, a full-size ladder (12-16 slots vs ~12 picks) would hand every
-  // matched pick at least the first-round tier no matter how bad its team
-  // is. No fieldRanks (non-strict lookups, e.g. Tennis) → no cap.
-  const inProjectedField = (m) => !fieldRanks || typeof fieldRanks[m.id] !== 'number' || fieldRanks[m.id] <= tierValues.length;
-  const contenders = models
-    .filter((m) => typeof probs[m.id] === 'number' && inProjectedField(m))
-    .slice()
-    .sort((a, b) => probs[b.id] - probs[a.id]);
+  // Whole-field mode (normal): the bracket is projected off EVERY team in
+  // the market, drafted or not, and each pick just takes the slot its own
+  // team landed in. Slots that belong to undrafted teams go unused, so if
+  // nobody drafted the favorite, nobody is projected the 10. Per direct
+  // user instruction: "don't just pick the drafted team with the best odds
+  // to be the champion."
+  const hasFieldRanks = fieldRanks && Object.keys(fieldRanks).some((id) => typeof fieldRanks[id] === 'number');
   const tierByPickId = {};
   const labelByPickId = {};
-  contenders.forEach((m, idx) => {
-    tierByPickId[m.id] = tierValues[idx] !== undefined ? tierValues[idx] : 0;
-    if (tierLabels && tierLabels[idx]) labelByPickId[m.id] = tierLabels[idx];
-  });
+  if (hasFieldRanks) {
+    models.forEach((m) => {
+      const rank = fieldRanks[m.id];
+      if (typeof rank !== 'number' || typeof probs[m.id] !== 'number') return; // no reliable field position → no slot
+      const idx = rank - 1;
+      tierByPickId[m.id] = tierValues[idx] !== undefined ? tierValues[idx] : 0;
+      if (tierLabels && tierLabels[idx]) labelByPickId[m.id] = tierLabels[idx];
+    });
+  } else {
+    // Fallback only when the market gave no usable field order at all
+    // (no winner-shaped questions in it): rank the picks against each
+    // other. Not reachable for the strict pro/college lookups, whose
+    // matched markets are winner-shaped by construction.
+    models
+      .filter((m) => typeof probs[m.id] === 'number')
+      .slice()
+      .sort((a, b) => probs[b.id] - probs[a.id])
+      .forEach((m, idx) => {
+        tierByPickId[m.id] = tierValues[idx] !== undefined ? tierValues[idx] : 0;
+        if (tierLabels && tierLabels[idx]) labelByPickId[m.id] = tierLabels[idx];
+      });
+  }
   return models.map((m) => {
     const tier = tierByPickId[m.id] !== undefined ? tierByPickId[m.id] : 0;
     const projected = Math.max(m.actualBonus, tier);

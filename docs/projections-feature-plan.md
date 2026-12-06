@@ -936,16 +936,26 @@ way two real teams lose in the semis:
 | NCAAB | 68 | 10, 7, 5×2, 3×4, 2×8, 1×16 |
 | Tennis (AO) | — | 5, 3, 2×2 |
 
-Picks are still ranked against each other (the best pick by odds is
-projected champion even if it isn't the market favorite). New guard:
-because a ladder is now about as long as the number of picks, every
-matched pick would otherwise get at least the first-round tier however
-bad its team is. `matchMarketProbabilities` now also returns
-`fieldRanks` (the team's rank among every title-winner outcome in the
-same event, strict mode only), and `rankIntoTierBonus` gives no slot to
-a pick whose field rank is past the ladder length (e.g. 13th-best odds
-in a 12-team CFP). Such a pick keeps whatever bonus it has already banked.
-Tennis's lookup isn't strict, so it has no field-rank cap.
+The bracket is projected over the WHOLE market, not just the drafted
+teams (follow-up user instruction: "If none of us drafted the highest odds
+team then none of us should get 10 projected points... don't just pick the
+drafted team with the best odds to be the champion").
+`matchMarketProbabilities` returns `fieldRanks`, each pick's team's rank
+among every winner-shaped outcome in the same event (ties broken by
+market order so two teams can't share the champion slot), and
+`rankIntoTierBonus` gives each pick `tierValues[fieldRank - 1]`. Slots
+belonging to undrafted teams simply go unused: if the favorite is
+undrafted, no pick is projected the 10, and the second favorite, if drafted,
+is projected the 7. A team past the ladder length (e.g. 13th-best odds in
+a 12-team CFP) gets 0 and keeps whatever bonus it has already banked.
+
+Only winner-shaped questions (`WINNER_QUESTION_RE` / `NON_WINNER_QUESTION_RE`)
+count toward the field, so Tennis's non-strict lookup gets a field rank
+too, without "reach the semifinal"-type markets skewing it. If a market
+yields no field order at all, `rankIntoTierBonus` falls back to ranking
+the picks against each other; the strict pro/college lookups can't hit
+that fallback. Not verified against a live Australian Open market
+(Polymarket isn't reachable from the dev container this was written in).
 
 NCAAB for season Y scores the March Y tournament, which is over (and its
 market closed) by the time the season's fall projections run, so this
