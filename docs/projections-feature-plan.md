@@ -509,12 +509,12 @@ problem — not an odds-matching bug, a methodology gap:
   pick already eliminated with real banked points never gets projected
   below them just because they now rank outside the modeled tiers.
   Replaces `attachBonusSampler`'s fractional-EV approach for NFL/MLB (when
-  in season)/NBA (off-season)/NHL (off-season)/MLS/Tennis.
-  NCAAF/NCAAB/Actor/Actress/Musician are explicitly NOT moved to this
-  model yet — their real bonus rules fork into separate named
-  tiers/awards rather than one clean elimination bracket, so they stay on
-  the old EV path (`bonusConfig.kind` left unset on their configs) as
-  documented future work, not an oversight.
+  in season)/NBA (off-season)/NHL (off-season)/MLS/Tennis, and NCAAF/
+  NCAAB since 2026-12 (see "Bracket-slot ladders" at the end of this
+  doc, which also replaced the one-pick-per-tier 10/7/5/3/2 ladder
+  described here). Actor/Actress/Musician use their own award-shaped
+  `custom` bonus paths. The EV path itself (`attachBonusSampler`) was
+  removed once nothing used it.
 - **`findMarketProbabilitiesForPicks(titleKeyword, picksWithNameVariants)`**
   — does ONE search call per category instead of one per pick (the old
   `findChampionshipProbability` loop), returning a probability per pick
@@ -546,12 +546,9 @@ problem — not an odds-matching bug, a methodology gap:
   understates ranking-point growth September–December (ATP ranking
   points accumulate from non-major tournaments too, not just majors) —
   flagged but out of scope for this round, which was about bonus.
-- NCAAF/NCAAB/Actor/Actress/Musician bonus still use the single-market
-  fractional-EV model. NCAAF/NCAAB's real bonus rule forks into distinct
-  named bowl games rather than one elimination bracket; Actor/Actress/
-  Musician are award-nomination shaped, not a ranked field at all in the
-  same sense. Both need their own dedicated design, not a drop-in reuse
-  of `rankIntoTierBonus`.
+- ~~NCAAF/NCAAB bonus still on the single-market fractional-EV model~~ —
+  done 2026-12, see "Bracket-slot ladders" at the end of this doc.
+  (Actor/Actress/Musician later got their own award-shaped paths.)
 - `findMarketProbabilitiesForPicks` (and `applyF1FeaturedRaceBonus`'s
   per-race searches) still don't normalize diacritics the way
   update-events.js's `normalizeStr` does for ESPN name matching — a
@@ -713,8 +710,8 @@ plain-English sentence describing WHY a pick's bonus is what it is,
 set at the exact point in the code that already decided the tier, so it
 can never drift out of sync with the number next to it:
 
-- **Sports brackets** (`rankIntoTierBonus`): `SPORT_TIER_LABELS`, parallel
-  to each league's `TIER_VALUES` by rank index, pulled straight from
+- **Sports brackets** (`rankIntoTierBonus`): `SPORT_BRACKETS[league].tierLabels`
+  (originally `SPORT_TIER_LABELS`), parallel to its `tierValues` by rank index, pulled straight from
   `CATEGORY_BONUS_RULES` — "Projected to win the Super Bowl", "Projected
   to lose the Conference Championship", etc. Only attached when the
   computed tier is actually what's driving the number (not when a pick's
@@ -733,10 +730,12 @@ can never drift out of sync with the number next to it:
 - **Grammys** (`addSingleWinnerTier`, also accumulates): "Projected to
   win Album of the Year", joined across however many of the 5 markets
   this pick tops.
-- **NCAAF/NCAAB** (still on the single-market EV path): a probability-stated
-  note — "35% chance to win the CFP National Championship" — since this
-  path doesn't compute a discrete tier the way the others do. Omitted for
-  a pick whose bonus is locked, and when no title-winner market exists
+- **NCAAF/NCAAB** (bracket-ranked like the pro sports since 2026-12):
+  "Projected to win the CFP National Championship" down to "Projected to
+  lose in the CFP First Round" / "Projected to lose in the Round of 32".
+  These used to be a probability-stated note ("35% chance to win the CFP
+  National Championship") from the removed EV path. No note for a pick
+  whose bonus is locked, or when no title-winner market exists
   for the season's own championship year (see "Championship odds
   matched the wrong markets" below).
 - **MLB/frozen NHL/MLS** (`runStatic`): "Season complete — locked".
@@ -913,3 +912,51 @@ only the title win (`prob × (10 − banked)`), not the intermediate tiers
 (5 for a semifinal loss, etc.), so mid-bracket college projections
 undercount a little.
 
+## Bracket-slot ladders (2026-12)
+
+User feedback: NCAAF projected bonuses were fractional (e.g. 2.37) instead
+of modeling a champion getting 10 and a runner-up getting 7 like NFL. Cause:
+NCAAF/NCAAB were still on the single-market EV path, which in each
+simulation gave a pick the full 10 if a random draw came in under its
+title-win odds, so the mean came out to roughly odds x 10. Both now use
+`rankIntoTierBonus`.
+
+In the same pass, every bracket ladder went from one pick per tier
+(10/7/5/3/2) to one entry per real bracket SLOT, built with
+`bracketLadder()`, so two picks can be projected as semifinal losers the
+way two real teams lose in the semis:
+
+| Category | Field | Ladder |
+| --- | --- | --- |
+| NFL | 14 | 10, 7, 5×2, 3×4, 2×6 |
+| MLB | 12 | 10, 7, 5×2, 3×4, 2×4 |
+| NBA / NHL | 16 | 10, 7, 5×2, 3×4, 2×8 (NBA play-in losers score 0) |
+| MLS | 18 | 10, 7, 5×2, 3×4, 2×10 (Wild Card and Round One losers both score 2 in `update-sports.js`) |
+| NCAAF | 12 | 10, 7, 5×2, 3×4, 2×4 ("1:Win Other Bowl" not projected) |
+| NCAAB | 68 | 10, 7, 5×2, 3×4, 2×8, 1×16 |
+| Tennis (AO) | — | 5, 3, 2×2 |
+
+The bracket is projected over the WHOLE market, not just the drafted
+teams (follow-up user instruction: "If none of us drafted the highest odds
+team then none of us should get 10 projected points... don't just pick the
+drafted team with the best odds to be the champion").
+`matchMarketProbabilities` returns `fieldRanks`, each pick's team's rank
+among every winner-shaped outcome in the same event (ties broken by
+market order so two teams can't share the champion slot), and
+`rankIntoTierBonus` gives each pick `tierValues[fieldRank - 1]`. Slots
+belonging to undrafted teams simply go unused: if the favorite is
+undrafted, no pick is projected the 10, and the second favorite, if drafted,
+is projected the 7. A team past the ladder length (e.g. 13th-best odds in
+a 12-team CFP) gets 0 and keeps whatever bonus it has already banked.
+
+Only winner-shaped questions (`WINNER_QUESTION_RE` / `NON_WINNER_QUESTION_RE`)
+count toward the field, so Tennis's non-strict lookup gets a field rank
+too, without "reach the semifinal"-type markets skewing it. If a market
+yields no field order at all, `rankIntoTierBonus` falls back to ranking
+the picks against each other; the strict pro/college lookups can't hit
+that fallback. Not verified against a live Australian Open market
+(Polymarket isn't reachable from the dev container this was written in).
+
+NCAAB for season Y scores the March Y tournament, which is over (and its
+market closed) by the time the season's fall projections run, so this
+only starts affecting NCAAB for a season whose tournament is still ahead.
