@@ -126,6 +126,51 @@ async function fetchWithRetry(url) {
   }
   throw lastErr;
 }
+
+// How many picks' TMDB/OMDb lookups run at once, and how many films within
+// one pick. There used to be fixed 250ms/200ms sleeps between every call
+// (~66s per run of pure waiting) with no documented reason: TMDB allows
+// roughly 40-50 requests/second and OMDb's free tier is a per-day quota,
+// not per-second. Worst case in flight: 4 picks x 3 films x 2 (BO + RT)
+// = 24 requests. fetchWithRetry's own retry backoff still applies.
+var PICK_CONCURRENCY = 4;
+var FILM_CONCURRENCY = 3;
+
+// Runs fn over items with at most `limit` in flight; results keep the input
+// order.
+async function mapWithConcurrency(items, limit, fn) {
+  var out = new Array(items.length);
+  var next = 0;
+  async function worker() {
+    while (next < items.length) {
+      var i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  }
+  var workers = [];
+  for (var w = 0; w < Math.min(Math.max(1, limit), items.length); w++) workers.push(worker());
+  await Promise.all(workers);
+  return out;
+}
+
+// The network half of one pick's work: person lookup, film list, and each
+// film's box office + RT. No database access, so picks can run in
+// parallel. Everything that reads or writes Supabase (stored-value
+// fallbacks, sibling borrows, the film_entries rewrite) stays in the
+// handler's sequential per-pick loop, in the same order as before, so a
+// sibling borrow sees exactly the rows it used to.
+async function prefetchPickLookups(pick, FY_START, FY_END) {
+  var personId = await findPersonId(pick.pick);
+  if (!personId) return { personId: null };
+  var filmFetch = await getActorFilms(personId, FY_START, FY_END, pick.pick);
+  if (filmFetch.failed) return { personId: personId, filmFetch: filmFetch };
+  var filmLookups = await mapWithConcurrency(filmFetch.films, FILM_CONCURRENCY, async function(film) {
+    var releaseYear = film.releaseDate.split('-')[0];
+    var both = await Promise.all([getBoxOffice(film.tmdbId), getRTScore(film.title, releaseYear)]);
+    return { boFetched: both[0], rtFetched: both[1] };
+  });
+  return { personId: personId, filmFetch: filmFetch, filmLookups: filmLookups };
+}
  
 // ─── Non-theatrical patterns ────────────────────────────────────────────────
 // TMDB sometimes returns premiere events, TV episodes, talk shows, etc.
@@ -699,12 +744,18 @@ async function handler(req, res) {
     // Lookups that failed this run and fell back to stored values; reported
     // in the results so a bad run is visible without reading the logs.
     var fetchFailures = 0;
+
+    // All TMDB/OMDb lookups for this category, a few picks at a time (see
+    // prefetchPickLookups). Results are in pick order.
+    var lookups = await mapWithConcurrency(picks, PICK_CONCURRENCY, function(p) { return prefetchPickLookups(p, FY_START, FY_END); });
  
-    for (var pick of picks) {
+    for (var pickIdx = 0; pickIdx < picks.length; pickIdx++) {
+      var pick = picks[pickIdx];
+      var pickLookup = lookups[pickIdx];
       var actorName = pick.pick, ownerName = memberNameById[pick.member_id] || pick.member_id;
       console.log('  ' + pick.member_id + ': ' + actorName);
  
-      var personId = await findPersonId(actorName); await delay(250);
+      var personId = pickLookup.personId;
       if (!personId) {
         console.log('    Could not find "' + actorName + '" on TMDB');
         var { data: existingFilms, error: existingFilmsErr } = await supabase.from('film_entries').select('score').eq('pick_id', pick.id);
@@ -714,7 +765,7 @@ async function handler(req, res) {
         continue;
       }
  
-      var filmFetch = await getActorFilms(personId, FY_START, FY_END, actorName); await delay(250);
+      var filmFetch = pickLookup.filmFetch;
       if (filmFetch.failed) {
         // Couldn't get this person's film list at all. Rank on the stored
         // films and leave the rows untouched, same as the not-found path
@@ -739,10 +790,10 @@ async function handler(req, res) {
       });
  
       var filmResults = [];
-      for (var film of films) {
-        var boFetched = await getBoxOffice(film.tmdbId); await delay(250);
-        var releaseYear = film.releaseDate.split('-')[0];
-        var rtFetched = await getRTScore(film.title, releaseYear); await delay(200);
+      for (var filmIdx = 0; filmIdx < films.length; filmIdx++) {
+        var film = films[filmIdx];
+        var boFetched = pickLookup.filmLookups[filmIdx].boFetched;
+        var rtFetched = pickLookup.filmLookups[filmIdx].rtFetched;
         if (boFetched === null || rtFetched === null) fetchFailures++;
         var boMillions = resolveFilmValue(boFetched, existingBO[film.title.toLowerCase()]);
         var rtScore = resolveFilmValue(rtFetched, existingRT[film.title.toLowerCase()]);
@@ -1044,3 +1095,6 @@ module.exports = handler;
 module.exports.getBoxOffice = getBoxOffice;
 module.exports.getRTScore = getRTScore;
 module.exports.resolveFilmValue = resolveFilmValue;
+module.exports.mapWithConcurrency = mapWithConcurrency;
+// Test hook: run with different concurrency (1/1 = the old one-at-a-time order).
+module.exports.setConcurrency = function(picks, films) { PICK_CONCURRENCY = picks; FILM_CONCURRENCY = films; };
