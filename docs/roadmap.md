@@ -7,15 +7,21 @@ its status. Confidence levels are given where a claim is an estimate.
 
 | # | Item | Area | Status |
 |---|------|------|--------|
-| 1 | Reload the scoreboard after resume / realtime reconnect | Reliability | ✅ Done |
-| 2 | Entertainment cron: fail safe, add timeouts, then speed up; cap OMDb use from manual Refresh | Reliability + perf | Next |
-| 3 | Cron run log + commissioner Health panel + failure alerts | Automation | Planned |
-| 4 | Load archived seasons on demand | Perf | Planned |
-| 5 | CI that runs tests, plus scoring-engine tests | Reliability | Planned |
-| 6 | Store external IDs on picks (stop re-matching by name) | Correctness | Planned |
-| 7 | One-round-trip season query | Perf | Planned |
-| 8 | Monday morning digest push | Product | Planned |
+| 1 | Reload the scoreboard after resume / realtime reconnect | Reliability | ✅ Done (#112) |
+| 2 | Entertainment cron: fail safe, add timeouts, then speed up; cap OMDb use from manual Refresh | Reliability + perf | 2a/2b ✅ Done (#113) · 2c in progress · 2d waits on 3 |
+| 3 | Cron run log + commissioner Health panel + failure alerts | Automation | In progress |
+| 4 | Load archived seasons on demand | Perf | In progress |
+| 5 | CI that runs tests, plus scoring-engine tests | Reliability | In progress |
+| 6 | Store external IDs on picks (stop re-matching by name) | Correctness | 6a in progress · 6b waits on 6a, 3, 2c, 5 |
+| 7 | One-round-trip season query | Perf | In progress |
+| 8 | Monday morning digest push | Product | In progress |
 | — | Backlog: smaller perf items, cleanup, product ideas | Mixed | Backlog |
+
+Each in-progress item is built in its own Claude Code session and PR.
+Reserved migration numbers: phase26 (6a), phase27 (7), phase28 (3),
+phase29 (8, if needed). Items that change the same code wait for the
+earlier one to merge: 2c and 3 waited on #113; 2d reads last-run times
+from item 3's table; 6b touches every scoring cron.
 
 ---
 
@@ -42,6 +48,9 @@ by toggling airplane mode for a minute.
 ---
 
 ## 2. Entertainment cron: fail safe first, then fast; cap OMDb use
+
+2a and 2b shipped in #113 (failed lookups keep stored values, fetch
+timeouts and one retry, fail closed on unreadable stored films).
 
 Do these in order. Correctness comes before speed.
 
