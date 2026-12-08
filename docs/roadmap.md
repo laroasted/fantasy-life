@@ -1,0 +1,245 @@
+# Fantasy Life — Improvement Roadmap
+
+Started 2026-12-08 from a full review of the codebase. Items are ordered by
+priority: correctness and "it just works" first, speed second, new features
+last. Each item lists the problem, the evidence in the code, the fix, and
+its status. Confidence levels are given where a claim is an estimate.
+
+| # | Item | Area | Status |
+|---|------|------|--------|
+| 1 | Reload the scoreboard after resume / realtime reconnect | Reliability | ✅ Done |
+| 2 | Entertainment cron: fail safe, add timeouts, then speed up; cap OMDb use from manual Refresh | Reliability + perf | Next |
+| 3 | Cron run log + commissioner Health panel + failure alerts | Automation | Planned |
+| 4 | Load archived seasons on demand | Perf | Planned |
+| 5 | CI that runs tests, plus scoring-engine tests | Reliability | Planned |
+| 6 | Store external IDs on picks (stop re-matching by name) | Correctness | Planned |
+| 7 | One-round-trip season query | Perf | Planned |
+| 8 | Monday morning digest push | Product | Planned |
+| — | Backlog: smaller perf items, cleanup, product ideas | Mixed | Backlog |
+
+---
+
+## 1. Reload the scoreboard after resume / reconnect ✅
+
+**Problem.** Supabase Realtime does not replay changes missed while the
+socket was down. The app's `visibilitychange` handler only re-checked
+auth, not season data, and the scoreboard channel had no reconnect
+handling. A phone (or Home Screen PWA) that slept through a cron run kept
+showing old scores until a manual Refresh.
+
+**Fix (shipped).** The scoreboard realtime effect in `src/App.jsx` now
+runs one catch-up reload when the channel resubscribes after a drop, when
+the page becomes visible after 2+ minutes hidden, or on a bfcache restore.
+It goes through the existing debounced `scheduleReload`, so the
+"updating" chip behaves as before. `season_loaded` gained `trigger:
+"resume"` and `"reconnect"`.
+
+**Verified.** Build + tests pass; headless browser check: 30s hidden → no
+reload, 10 min hidden → exactly one. The reconnect path was not exercised
+directly (same pattern as `subscribeDraftSession`); check on a real phone
+by toggling airplane mode for a minute.
+
+---
+
+## 2. Entertainment cron: fail safe first, then fast; cap OMDb use
+
+Do these in order. Correctness comes before speed.
+
+### 2a. A failed fetch must never be saved as a zero (highest priority)
+
+**Problem.** In `api/cron/update-entertainment.js`, `getBoxOffice()`
+returns `0` on any failure (TMDB error, 429, network blip). Box office has
+no fallback to the pick's own stored value (only Rotten Tomatoes does, via
+`existingRT`), only to a sibling pick with the same title, which usually
+doesn't exist. The film scores 0, `film_entries` is rewritten, the pick's
+total drops, the category is re-ranked, a `score_events` row is written,
+and the member gets a push saying their score fell. The next good run
+reverses it, with another event and push. `getActorFilms()` likewise
+returns no films on failure. Only `findPersonId()` fails safe today.
+
+**Fix.**
+- `getBoxOffice()` / `getRTScore()` return `null` on failure, `0` only when
+  the source really reports none.
+- On `null`: use this pick's stored value, then a sibling's, and only
+  then 0.
+- If `getActorFilms()` fails, leave the pick untouched this run (same as
+  `findPersonId()` does).
+- Test: a simulated failed TMDB response leaves the stored score unchanged.
+- Then audit the other crons for the same failure-becomes-zero pattern
+  (not yet verified in them).
+
+### 2b. Timeouts and one retry
+
+Every `fetch` in the TMDB/OMDb helpers has no timeout, so one hung request
+can eat the whole function budget (and `film_entries` is delete-then-insert,
+so a kill between the two leaves the pick with no films until the next run).
+Add `AbortSignal.timeout(8000)` everywhere and one retry with a short
+backoff on 429/5xx.
+
+### 2c. Remove the fixed pauses and parallelize lightly
+
+The cron sleeps 250ms after the person lookup and the film list, plus
+250ms + 200ms per film. At ~24 picks × ~5 films that is about **66 seconds
+of sleeping**. No documented reason exists for these: TMDB allows roughly
+40–50 requests/second and OMDb's free tier limits calls per day, not per
+second. Remove them and process ~4 picks at a time. Expected run time:
+~60–90s → ~10–15s (moderate confidence). Only do this after 2a, since
+removing pauses slightly raises 429 risk and 429s are currently saved as
+zeros.
+
+### 2d. Per-job cooldowns in manual Refresh (OMDb quota)
+
+**Problem.** `/api/refresh-all` is open to anyone with a 2-minute cooldown
+and runs all seven data jobs every time. Entertainment makes one OMDb call
+per film per pick (~70–150 per run, estimated); OMDb free tier is 1,000
+calls/day, so roughly 7–14 manual refreshes in a day could exhaust it
+(moderate confidence). Billboard data changes weekly and Country monthly,
+yet both are re-scraped on every Refresh.
+
+**Fix.** Per-job minimum intervals inside `refresh-all`: sports, college,
+stocks, events ~10 min; entertainment and billboard ~24h; country ~7 days.
+Optionally cache OMDb results for films released more than ~60 days ago.
+
+---
+
+## 3. Cron run log, Health panel, failure alerts
+
+**Problem.** Cron failures and unmatched picks only appear in Vercel logs
+(87 `console.error`/`console.warn` calls under `api/`), which nobody reads.
+Each cron already builds a per-category status (`'not found on TMDB'`,
+`skipped`, `bonus_only`) and discards it.
+
+**Fix.**
+- `cron_runs` table: job, started_at, finished_at, ok, summary JSON,
+  unmatched picks. Keep 90 days (one-line daily delete).
+- Settings → "Health" tab: last successful run per job, stale categories,
+  unmatched picks.
+- Push the commissioner when a job fails twice in a row or a pick stays
+  unmatched for 3+ days (reuse `sendPushToMember()`).
+
+**Supabase capacity.** No plan limits table count. Free plan limits the
+database to 500 MB; this table would be ~20–50 MB/year unpruned, under
+~10 MB with 90-day retention (estimate). Check current size before adding:
+
+```sql
+select pg_size_pretty(pg_database_size(current_database()));
+select relname, pg_size_pretty(pg_total_relation_size(relid)) as size
+from pg_catalog.pg_statio_user_tables
+order by pg_total_relation_size(relid) desc limit 10;
+```
+
+Egress (Free: 5 GB/month) is the more likely limit to watch, and items 4
+and 7 reduce it.
+
+**Constraint.** `api/` is at the Vercel Hobby 12-function cap. Any new
+endpoint must go into an existing dispatcher file (`api/push.js`-style
+`?action=`) or this needs a plan upgrade.
+
+---
+
+## 4. Load archived seasons on demand
+
+**Problem.** `App.jsx`'s mount effect fetches every archived season in
+full (season, members, picks, seven detail tables; about 10 queries in 3
+round trips each) for every visitor, even though archived seasons are only
+used from the season picker. Confirmed in a browser: page load makes one
+`picks` fetch per season.
+
+**Fix.** Load only the list of archived years on mount; fetch a full season
+when it's selected, then cache it.
+
+---
+
+## 5. CI tests and scoring-engine tests
+
+**Problem.** `.github/workflows/` only has the Claude workflows; nothing
+runs `npm test`. There are 3 test files, all frontend. The scoring
+engines have the worst bug history (`FIX 1`–`FIX 8` in
+`update-sports.js`, PRs #107–#111) and no tests.
+
+**Fix.** A GitHub Action running `CI=true npm test` and `CI=true npm run
+build` on every PR. Fixture-based tests (saved ESPN/TMDB responses) for
+`matchTeam`, tie-averaged ranking, and playoff-round classification.
+
+---
+
+## 6. Store external IDs on picks
+
+**Problem.** Every cron re-resolves free-text pick names on every run:
+prefix stripping and alias tables in `update-sports.js` (whose header
+records a bug where all 48 major-league picks failed to match), and
+`findPersonId()` TMDB fuzzy search in `update-entertainment.js`, which can
+attach the wrong person's stats. `api/draft-lookup.js` already finds the
+exact entity at draft time and then discards its ID.
+
+**Fix.** Add `picks.external_id` + `picks.external_source`. The draft
+autocomplete stores the ID (ESPN team id, TMDB person id, MusicBrainz id,
+ticker). Crons use the ID when present and fall back to name matching.
+Backfill the current season once. Needs a migration; largest item here.
+
+---
+
+## 7. One-round-trip season query
+
+**Problem.** Every realtime event makes every open device run
+`fetchSeasonFromSupabase()`: 3 sequential round trips plus every detail
+row. A manual Refresh writes in several bursts over up to 120s, each one
+triggering another full reload per device.
+
+**Fix (preferred).** A Postgres function `get_season_payload(year)` that
+returns the assembled JSON in one round trip. Alternative: on realtime
+events re-fetch only `picks` totals and load detail rows on row expand.
+
+---
+
+## 8. Monday morning digest push
+
+Weekly push per claimed member: their rank and week-over-week change (from
+`score_history`), the league's biggest mover (`biggest_score_movers`), and
+upcoming scoring events from the Calendar. Directly drives the Value
+Moment in `AGENTS.md` (weekly scoreboard view). Needs a scheduled job and
+must fit under the 12-function cap (see item 3).
+
+---
+
+## Backlog
+
+**Performance**
+- Remove the Pinterest tag from `public/index.html` unless Pinterest ads
+  are actually run; it loads third-party JS and fires a pageview on every
+  visit. The `p:domain_verify` meta tag doesn't need it.
+- Decide on AdSense: on a ~12-person league it costs load time, layout
+  shift, and privacy for little revenue. Keep only if a wider audience is
+  the goal.
+- Investigate the ~126 KB gzipped lazy chunk (`build/static/js/936.*`),
+  nearly as large as the main bundle.
+- The build-time preload snapshot can be days old; consider a rebuild
+  after the daily snapshot cron or serving it from `/api` with a short
+  cache.
+- `snapshot-scores` reruns on every manual Refresh, so a day's trend point
+  reflects the last refresh of that day rather than a fixed time. Consider
+  only snapshotting from the scheduled run.
+
+**Maintainability**
+- Deduplicate cron helpers into `api/_lib/`: `fetchWikipediaWikitext`
+  (copies in `update-billboard.js` and `update-entertainment.js`; one
+  already exists in `api/_lib/fantasyYear.js`), `matchTeam` and
+  `fetchTeamPostseasonGames` (in both `update-sports.js` and
+  `update-college.js`), and the shared cron preamble (auth, client, active
+  season).
+- Trim change-history prose from code comments (`App.jsx` is 1,674 lines);
+  keep the "why", move PR history to commit messages.
+- Plan for the Vercel 12-function cap: consolidate further or upgrade.
+
+**Product ideas**
+- Event-day pushes ("your pick plays tonight") from Calendar data.
+- All-time league history: standings, titles per member, record book from
+  archived seasons.
+- "What do I need?" view built on projections: per-member paths to first.
+- Pro Bowl / All-Star bonus stays manual (1 point, once a year).
+
+## Open questions
+
+- Are ads meant to earn real revenue? Decides the AdSense/Pinterest items.
+- Has a scoring error actually reached the scoreboard this season? If yes,
+  items 3 and 6 move up.
