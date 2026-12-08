@@ -1044,3 +1044,4 @@ module.exports = handler;
 module.exports.getBoxOffice = getBoxOffice;
 module.exports.getRTScore = getRTScore;
 module.exports.resolveFilmValue = resolveFilmValue;
+module.exports.assignBasePointsWithTiebreaker = assignBasePointsWithTiebreaker;
