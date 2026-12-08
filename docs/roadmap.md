@@ -186,6 +186,12 @@ autocomplete stores the ID (ESPN team id, TMDB person id, MusicBrainz id,
 ticker). Crons use the ID when present and fall back to name matching.
 Backfill the current season once. Needs a migration; largest item here.
 
+Known name-matching misses for 6b to cover (found by item 5's tests,
+`test.todo` in #116): MLS "Sporting KC", MLS "Montreal" (ESPN "CF
+Montréal"), MLB "ARI D-backs". All are draft dropdown options; none is a
+2026 pick (checked live: every 2026 MLB/MLS pick has a record and score),
+so this is a future-draft risk only.
+
 ---
 
 ## 7. One-round-trip season query
