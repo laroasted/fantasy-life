@@ -229,12 +229,32 @@ describe('runWeeklyDigest', () => {
     expect(send.calls).toHaveLength(0);
   });
 
-  test("skips: nobody's score moved all week", async () => {
+  test("skips: nobody's score moved all week (live picks equal the baseline)", async () => {
     const send = sendSpy();
-    const still = MOVERS.map((m) => ({ member_id: m.member_id, delta: 0 }));
-    const r = await runWeeklyDigest(fakeSupabase(baseTables(), { biggest_score_movers: still }), { now: MONDAY, send });
+    const flat = { adam: [5, 2], beth: [9, 4], carl: [15, 1] };
+    const tables = baseTables({
+      picks: picks(flat),
+      score_history: [...history('2026-11-30', flat), ...history('2026-12-07', flat)],
+    });
+    const r = await runWeeklyDigest(fakeSupabase(tables), { now: MONDAY, send });
     expect(r.skipped).toBe('no_movement');
     expect(send.calls).toHaveLength(0);
+  });
+
+  test('a flat snapshot week still sends when live picks moved after the snapshot', async () => {
+    // Codex review on #115: the latest snapshot (08:00 UTC) predates Monday's
+    // update-events run, so snapshot-vs-snapshot can be flat while live picks
+    // moved. Every weekly number comes from live picks minus the baseline.
+    const send = sendSpy();
+    const flat = { adam: [5, 2], beth: [9, 4], carl: [15, 1] };
+    const tables = baseTables({
+      picks: picks({ adam: [5, 2], beth: [9, 4], carl: [18, 1] }),
+      score_history: [...history('2026-11-30', flat), ...history('2026-12-07', flat)],
+    });
+    const r = await runWeeklyDigest(fakeSupabase(tables, { biggest_score_movers: [] }), { now: MONDAY, send });
+    expect(r.skipped).toBeUndefined();
+    const beth = send.calls.find((c) => c.memberId === 'beth').payload;
+    expect(beth.body).toBe('±0 pts this week · Biggest mover: Carl +3 · This week: Army-Navy (Sat), Heisman (Sat)');
   });
 
   test('skips: no claimed subscriptions', async () => {

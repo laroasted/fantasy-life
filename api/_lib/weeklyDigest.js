@@ -2,8 +2,7 @@
 //
 // One push per CLAIMED member (push_subscriptions rows with a member_id)
 // with: their overall rank and its week-over-week change, the league's
-// biggest mover (biggest_score_movers RPC, phase21 — the same numbers the
-// app's "This Week" strip shows), and the next scoring event(s) this week
+// biggest mover over the same window, and the next scoring event(s) this week
 // from calendar_events (the table Calendar.jsx reads). Unclaimed
 // subscribers get nothing: there's no member to personalize for.
 //
@@ -66,9 +65,10 @@ function computeOverallStandings(members, rows) {
   return withRanks(sorted, (m) => m.totalPts);
 }
 
-// Largest absolute weekly delta from biggest_score_movers' rows. The app's
-// strip shows a riser and a faller separately; a push has room for one,
-// so this takes whichever moved more. Zero deltas never count.
+// Largest absolute weekly delta from [{ member_id, delta }] rows (the same
+// shape the biggest_score_movers RPC returns). The app's strip shows a
+// riser and a faller separately; a push has room for one, so this takes
+// whichever moved more. Zero deltas never count.
 function pickBiggestMover(movers) {
   let best = null;
   (movers || []).forEach((m) => {
@@ -166,9 +166,14 @@ function buildWeeklyDigest({ memberId, standings, lastWeekStandings, mover, memb
   return { title, body: parts.join(' · ') || 'Tap to see the standings.', url: '/?tab=scoreboard' };
 }
 
-// Latest snapshot date, and the baseline the biggest_score_movers RPC uses
-// (latest date on or before latest - 7, else the season's earliest), so
-// "your change this week" and "biggest mover" compare the same two days.
+// Latest snapshot date, and the baseline the biggest_score_movers RPC
+// (phase21) uses: latest date on or before latest - 7, else the season's
+// earliest. The RPC itself isn't called: it can only diff two snapshots,
+// and the latest snapshot (snapshot-scores, 08:00 UTC) predates Monday's
+// update-events run (10:00 UTC), so its numbers could disagree with the
+// live `picks` totals this digest ranks on. Instead every weekly number
+// here (your points, the mover, the no-movement skip) is live picks minus
+// this same baseline snapshot.
 async function findSnapshotDates(supabase, seasonYear) {
   const { data: latestRows, error: lErr } = await supabase
     .from('score_history').select('snapshot_date')
@@ -215,12 +220,6 @@ async function runWeeklyDigest(supabase, { memberId = null, dryRun = false, now 
   const dates = await findSnapshotDates(supabase, season.year);
   if (!dates) return result({ skipped: 'no_history' });
 
-  const { data: movers, error: mvErr } = await supabase.rpc('biggest_score_movers', { p_season_year: season.year });
-  if (mvErr) throw new Error(`biggest_score_movers failed: ${mvErr.message}`);
-  if (!movers || movers.length === 0) return result({ skipped: 'no_history' });
-  const mover = pickBiggestMover(movers);
-  if (!mover) return result({ skipped: 'no_movement' });
-
   let subQuery = supabase.from('push_subscriptions').select('member_id').not('member_id', 'is', null);
   if (memberId) subQuery = subQuery.eq('member_id', memberId);
   const { data: subs, error: subErr } = await subQuery;
@@ -252,6 +251,15 @@ async function runWeeklyDigest(supabase, { memberId = null, dryRun = false, now 
   const standings = computeOverallStandings(seasonMembers, picks);
   const lastWeekStandings = computeOverallStandings(seasonMembers, baselineRows);
   const upcomingEvents = evErr ? [] : (events || []);
+
+  const lastWeekTotal = {};
+  lastWeekStandings.forEach((s) => { lastWeekTotal[s.id] = s.totalPts; });
+  const movers = standings.map((s) => ({
+    member_id: s.id,
+    delta: Math.round((s.totalPts - lastWeekTotal[s.id]) * 100) / 100,
+  }));
+  const mover = pickBiggestMover(movers);
+  if (!mover) return result({ skipped: 'no_movement' });
 
   const out = result({});
   for (const id of recipientIds) {
