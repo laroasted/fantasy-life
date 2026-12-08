@@ -102,6 +102,30 @@ const OMDB_API_KEY = process.env.OMDB_API_KEY;
 const TMDB_BASE = 'https://api.themoviedb.org/3';
  
 const delay = (ms) => new Promise(r => setTimeout(r, ms));
+
+// TMDB/OMDb fetch with a timeout and one retry. Without the timeout a single
+// hung request could eat the whole function budget (and inside
+// api/refresh-all.js, a kill mid-run can land between a pick's
+// film_entries delete and re-insert). Retries once on a network error,
+// timeout, 429 or 5xx; anything else is returned as-is for the caller to
+// judge. Throws if the retry also fails, so callers can tell "the source
+// said zero" apart from "we never got an answer".
+const FETCH_TIMEOUT_MS = 8000;
+const FETCH_RETRY_DELAY_MS = 1000;
+async function fetchWithRetry(url) {
+  var lastErr;
+  for (var attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await delay(FETCH_RETRY_DELAY_MS);
+    try {
+      var res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      if (res.status === 429 || res.status >= 500) { lastErr = new Error('HTTP ' + res.status); continue; }
+      return res;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
  
 // ─── Non-theatrical patterns ────────────────────────────────────────────────
 // TMDB sometimes returns premiere events, TV episodes, talk shows, etc.
@@ -414,7 +438,7 @@ function resolveOscarBonusForPick(pickName, categoryResults) {
 async function findPersonId(name) {
   try {
     var url = TMDB_BASE + '/search/person?api_key=' + TMDB_API_KEY + '&query=' + encodeURIComponent(name);
-    var res = await fetch(url);
+    var res = await fetchWithRetry(url);
     if (!res.ok) return null;
     var data = await res.json();
     if (!data.results || data.results.length === 0) return null;
@@ -431,8 +455,8 @@ function escapeRegExp(str) { return String(str).replace(/[.*+?^${}()|[\]\\]/g, '
 async function getActorFilms(personId, FY_START, FY_END, actorName) {
   try {
     var url = TMDB_BASE + '/person/' + personId + '/movie_credits?api_key=' + TMDB_API_KEY;
-    var res = await fetch(url);
-    if (!res.ok) return { films: [], filteredTitles: [] };
+    var res = await fetchWithRetry(url);
+    if (!res.ok) return { films: [], filteredTitles: [], failed: true };
     var data = await res.json();
     var raw = (data.cast || []).filter(function(f) {
       return f.release_date && f.release_date >= FY_START && f.release_date <= FY_END;
@@ -565,30 +589,59 @@ async function getActorFilms(personId, FY_START, FY_END, actorName) {
       if (!dominated) final.push(film);
     }
     return { films: final, filteredTitles: filteredTitles };
-  } catch (err) { return { films: [], filteredTitles: [] }; }
+  } catch (err) {
+    console.error('    TMDB film list error for person ' + personId + ':', err.message);
+    return { films: [], filteredTitles: [], failed: true };
+  }
 }
  
+// Returns box office in $M, 0 when TMDB genuinely reports no revenue, or
+// null when the lookup failed (error, timeout, rate limit). null must never
+// be scored as 0: the caller falls back to the stored value instead.
 async function getBoxOffice(tmdbId) {
   try {
     var url = TMDB_BASE + '/movie/' + tmdbId + '?api_key=' + TMDB_API_KEY;
-    var res = await fetch(url);
-    if (!res.ok) return 0;
+    var res = await fetchWithRetry(url);
+    if (!res.ok) return null;
     var data = await res.json();
     return (data.revenue || 0) / 1000000;
-  } catch (err) { return 0; }
+  } catch (err) {
+    console.error('    TMDB box office error for movie ' + tmdbId + ':', err.message);
+    return null;
+  }
 }
  
+// Returns the Rotten Tomatoes %, 0 when OMDb has no RT rating for the film,
+// or null when the lookup failed (error, timeout, daily limit reached).
 async function getRTScore(title, year) {
   try {
     var url = 'https://www.omdbapi.com/?apikey=' + OMDB_API_KEY + '&t=' + encodeURIComponent(title) + '&y=' + year + '&type=movie';
-    var res = await fetch(url);
-    if (!res.ok) return 0;
+    var res = await fetchWithRetry(url);
+    if (!res.ok) return null;
     var data = await res.json();
-    if (data.Response === 'False') return 0;
+    if (data.Response === 'False') {
+      // "Movie not found!" is a real "no rating"; anything else (e.g.
+      // "Request limit reached!", "Invalid API key!") is a failed lookup.
+      return /not found/i.test(data.Error || '') ? 0 : null;
+    }
     var ratings = data.Ratings || [];
     var rt = ratings.find(function(r) { return r.Source === 'Rotten Tomatoes'; });
     return (rt && rt.Value) ? (parseInt(rt.Value.replace('%', '')) || 0) : 0;
-  } catch (err) { return 0; }
+  } catch (err) {
+    console.error('    OMDb error for "' + title + '":', err.message);
+    return null;
+  }
+}
+
+// Picks the box office / RT value to score a film with. `fetched` is
+// getBoxOffice()/getRTScore()'s result; `stored` is this pick's own saved
+// value for the same title (0 if none). A failed lookup (null) keeps the
+// stored value, so a transient outage can never drop a score to zero.
+// Returns 0 if there's nothing better; the caller's sibling-pick borrow
+// still runs on 0, as before.
+function resolveFilmValue(fetched, stored) {
+  if (fetched === null || fetched === undefined) return Number(stored) || 0;
+  return fetched;
 }
  
 function formatDate(isoDate) {
@@ -597,7 +650,7 @@ function formatDate(isoDate) {
   return p.length === 3 ? p[1] + '-' + p[2] + '-' + p[0].slice(2) : isoDate;
 }
  
-module.exports = async function handler(req, res) {
+async function handler(req, res) {
   var authHeader = req.headers['authorization'], cronSecret = process.env.CRON_SECRET;
   if (!cronSecret || authHeader !== 'Bearer ' + cronSecret) return res.status(401).json({ error: 'Unauthorized' });
   if (!SUPABASE_SERVICE_KEY) return res.status(500).json({ error: 'Missing SUPABASE_SERVICE_KEY' });
@@ -643,6 +696,9 @@ module.exports = async function handler(req, res) {
 
     var rankings = [];
     var filmReadFailed = false;
+    // Lookups that failed this run and fell back to stored values; reported
+    // in the results so a bad run is visible without reading the logs.
+    var fetchFailures = 0;
  
     for (var pick of picks) {
       var actorName = pick.pick, ownerName = memberNameById[pick.member_id] || pick.member_id;
@@ -658,19 +714,38 @@ module.exports = async function handler(req, res) {
       }
  
       var filmFetch = await getActorFilms(personId, FY_START, FY_END, actorName); await delay(250);
+      if (filmFetch.failed) {
+        // Couldn't get this person's film list at all. Rank on the stored
+        // films and leave the rows untouched, same as the not-found path
+        // above; an empty list here would otherwise look like "no films".
+        console.log('    Could not fetch film list for "' + actorName + '"; keeping stored films this run');
+        fetchFailures++;
+        var { data: keptFilms } = await supabase.from('film_entries').select('score').eq('pick_id', pick.id);
+        var keptTotal = (keptFilms || []).reduce(function(sum, f) { return sum + Number(f.score || 0); }, 0);
+        rankings.push({ member: pick.member_id, pick: actorName, totalScore: keptTotal, films: [], status: 'TMDB film list unavailable' });
+        continue;
+      }
       var films = filmFetch.films;
       var filteredNoiseTitles = filmFetch.filteredTitles;
  
       // Load existing RT scores for this pick (for RT fallback on same pick)
-      var { data: existingFilmRows } = await supabase.from('film_entries').select('title, rotten_tom').eq('pick_id', pick.id);
-      var existingRT = {};
-      (existingFilmRows || []).forEach(function(f) { existingRT[f.title.toLowerCase()] = Number(f.rotten_tom) || 0; });
+      var { data: existingFilmRows } = await supabase.from('film_entries').select('title, box_office, rotten_tom').eq('pick_id', pick.id);
+      var existingRT = {}, existingBO = {};
+      (existingFilmRows || []).forEach(function(f) {
+        existingRT[f.title.toLowerCase()] = Number(f.rotten_tom) || 0;
+        existingBO[f.title.toLowerCase()] = Number(f.box_office) || 0;
+      });
  
       var filmResults = [];
       for (var film of films) {
-        var boMillions = await getBoxOffice(film.tmdbId); await delay(250);
+        var boFetched = await getBoxOffice(film.tmdbId); await delay(250);
         var releaseYear = film.releaseDate.split('-')[0];
-        var rtScore = await getRTScore(film.title, releaseYear); await delay(200);
+        var rtFetched = await getRTScore(film.title, releaseYear); await delay(200);
+        if (boFetched === null || rtFetched === null) fetchFailures++;
+        var boMillions = resolveFilmValue(boFetched, existingBO[film.title.toLowerCase()]);
+        var rtScore = resolveFilmValue(rtFetched, existingRT[film.title.toLowerCase()]);
+        if (boFetched === null && boMillions > 0) console.log('    ' + film.title + ': box office lookup failed, keeping stored $' + boMillions.toFixed(1) + 'M');
+        if (rtFetched === null && rtScore > 0) console.log('    ' + film.title + ': RT lookup failed, keeping stored ' + rtScore + '%');
  
         // ── RT fallback 1: check this pick's existing DB row ──
         if (rtScore === 0) {
@@ -950,7 +1025,7 @@ module.exports = async function handler(req, res) {
     }
 
     console.log('  ' + category + ': Updated ' + updated + '/' + picks.length + ' picks\n');
-    results[category] = { status: 'updated', updated: updated, total: picks.length, rankings: rankings.map(function(r) { return { rank: r.rank, member: r.member, pick: r.pick, totalScore: r.totalScore, filmCount: r.filmCount, base: r.base, bonusDetected: r.bonusDetected, films: r.films }; }) };
+    results[category] = { status: 'updated', updated: updated, total: picks.length, fetchFailures: fetchFailures, rankings: rankings.map(function(r) { return { rank: r.rank, member: r.member, pick: r.pick, totalScore: r.totalScore, filmCount: r.filmCount, base: r.base, bonusDetected: r.bonusDetected, films: r.films }; }) };
   }
 
   results.priorSeasonOscars = await settlePriorSeasonOscars(supabase, seasonYear, memberNameById, scoreEvents);
@@ -960,3 +1035,9 @@ module.exports = async function handler(req, res) {
   console.log('  Done!');
   return res.status(200).json({ message: 'Actor/Actress box office update complete', season: seasonYear, fantasyYear: { start: FY_START, end: FY_END }, timestamp: new Date().toISOString(), results: results });
 };
+
+module.exports = handler;
+// Exposed for tests (src/cron/updateEntertainment.test.js).
+module.exports.getBoxOffice = getBoxOffice;
+module.exports.getRTScore = getRTScore;
+module.exports.resolveFilmValue = resolveFilmValue;
