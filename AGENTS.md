@@ -543,6 +543,17 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   as before (Enter, or the Pick button with no suggestion chosen) for
   whenever there's genuinely no good match — this is additive, not a
   replacement for that escape hatch.
+- **External IDs (roadmap 6a, `supabase/phase26_pick_external_ids.sql`):**
+  each lookup candidate also carries `id` + `source` (`tmdb_person`,
+  `musicbrainz_artist`, `ticker`, `espn_team`). A confirmed suggestion
+  passes them through `submit_draft_pick`'s two optional trailing params
+  into that pick's `pick_history` entry, and `handleFinalize` writes them
+  to `picks.external_id`/`external_source` (null for curated dropdown and
+  raw typed picks). Plumbing lives in `src/utils/draftPicks.js`; both the
+  RPC call and the finalize insert fall back to the pre-phase26 shape if
+  the SQL hasn't been run. No cron reads these yet (6b). The id is
+  member-supplied, so a cron using it should still sanity-check the
+  resolved entity against `pick`.
 
 ## Settings edits → Supabase
 
