@@ -1368,7 +1368,8 @@ export default function App() {
     // true the moment the first change in a burst arrives, well before
     // the numbers actually change, so the status chip can warn "updating"
     // ahead of the flicker instead of only confirming it after the fact.
-    function scheduleReload() {
+    function scheduleReload(trigger) {
+      var reloadTrigger = typeof trigger === "string" ? trigger : "realtime";
       if (debounceTimer) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(async () => {
         debounceTimer = null;
@@ -1376,7 +1377,7 @@ export default function App() {
         inFlightReloads++;
         updateRealtimeSyncPending();
         try {
-          await loadSeason(false, "realtime");
+          await loadSeason(false, reloadTrigger);
         } finally {
           inFlightReloads--;
         }
@@ -1394,18 +1395,58 @@ export default function App() {
       updateRealtimeSyncPending();
     }
 
+    // Realtime does not replay changes that happened while the socket was
+    // down, so a phone that slept through a cron run would otherwise keep
+    // showing the old scores. Catch up with one full reload when:
+    //  - the channel comes back to SUBSCRIBED after having dropped, or
+    //  - the page becomes visible again after being hidden a while (the
+    //    socket may have been frozen without ever reporting a drop), or
+    //  - the page is restored from the back/forward cache.
+    // Short hides skip the reload: the socket was almost certainly still up,
+    // and a drop during them is caught by the reconnect check anyway.
+    const RESUME_RELOAD_AFTER_MS = 2 * 60 * 1000;
+    let hasDropped = false;
+    let hiddenAt = document.visibilityState === "hidden" ? Date.now() : null;
+    function handleResumeVisibility() {
+      if (document.visibilityState === "hidden") {
+        if (hiddenAt === null) hiddenAt = Date.now();
+        return;
+      }
+      const hiddenFor = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+      hiddenAt = null;
+      if (hiddenFor >= RESUME_RELOAD_AFTER_MS) scheduleReload("resume");
+    }
+    function handlePageShow(event) {
+      if (event.persisted) scheduleReload("resume");
+    }
+    document.addEventListener("visibilitychange", handleResumeVisibility);
+    window.addEventListener("pageshow", handlePageShow);
+
     const channel = supabase
       .channel("season-" + activeYear + "-live")
       .on("postgres_changes",
         { event: "UPDATE", schema: "public", table: "picks", filter: "season_year=eq." + activeYear },
-        scheduleReload)
+        () => scheduleReload("realtime"))
       .on("postgres_changes",
         { event: "INSERT", schema: "public", table: "score_events", filter: "season_year=eq." + activeYear },
-        scheduleReload)
-      .subscribe((status) => { if (!cancelled) setRealtimeLive(status === "SUBSCRIBED"); });
+        () => scheduleReload("realtime"))
+      .subscribe((status) => {
+        if (cancelled) return;
+        setRealtimeLive(status === "SUBSCRIBED");
+        if (status === "SUBSCRIBED") {
+          if (hasDropped) {
+            hasDropped = false;
+            scheduleReload("reconnect");
+          }
+        } else if (status === "CLOSED" || status === "TIMED_OUT" || status === "CHANNEL_ERROR") {
+          hasDropped = true;
+        }
+      });
 
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", handleResumeVisibility);
+      window.removeEventListener("pageshow", handlePageShow);
       if (debounceTimer) clearTimeout(debounceTimer);
       setRealtimeLive(false);
       setRealtimeSyncPending(false);
