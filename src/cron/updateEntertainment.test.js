@@ -22,9 +22,10 @@ function createFakeDb(tables) {
     let payload = null;
     let single = null; // "single" | "maybe"
     let limitN = null;
+    const eqs = {};
     const q = {
       select() { return q; },
-      eq(col, val) { filters.push((r) => r[col] === val); return q; },
+      eq(col, val) { eqs[col] = val; filters.push((r) => r[col] === val); return q; },
       gt(col, val) { filters.push((r) => Number(r[col]) > val); return q; },
       ilike(col, val) { filters.push((r) => String(r[col]).toLowerCase() === String(val).toLowerCase()); return q; },
       in(col, vals) { filters.push((r) => vals.includes(r[col])); return q; },
@@ -56,6 +57,7 @@ function createFakeDb(tables) {
         hit.forEach((r) => Object.assign(r, payload));
         return { data: hit.map((r) => ({ ...r })), error: null };
       }
+      if (tables.__failSelect && tables.__failSelect(table, eqs)) return { data: null, error: { message: "simulated read failure" } };
       let out = rows.filter(match).map((r) => ({ ...r }));
       if (limitN !== null) out = out.slice(0, limitN);
       if (single) return { data: out[0] || null, error: out[0] || single === "maybe" ? null : { message: "no rows" } };
@@ -182,6 +184,18 @@ test("film list outage leaves the pick's films and rank untouched", async () => 
   expect(film("Big Movie")).toMatchObject({ box_office: 100, rotten_tom: 80, score: 80 });
   expect(pick("alice").base).toBe(2);
   expect(global.__scoreEvents).toEqual([]);
+});
+
+test("film list outage plus a failed stored-film read skips the category's rank writes", async () => {
+  installFetch((url) => (url.includes("/person/1001/movie_credits") ? jsonResponse(503, {}) : null));
+  // Only Alice's stored-film reads fail; Bob's pick processes normally.
+  global.__fakeDb.tables.__failSelect = (table, eqs) => table === "film_entries" && eqs.pick_id === 1;
+  const res = await runCron();
+  // Ranking Alice on an unreadable (treated-as-0) total would have demoted her.
+  expect(pick("alice").base).toBe(2);
+  expect(pick("bob").base).toBe(1);
+  expect(global.__scoreEvents).toEqual([]);
+  expect(res.body.results.Actor.status).toBe("skipped");
 });
 
 test("a real zero from TMDB is still scored as zero", async () => {

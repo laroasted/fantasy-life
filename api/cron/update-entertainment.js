@@ -707,7 +707,8 @@ async function handler(req, res) {
       var personId = await findPersonId(actorName); await delay(250);
       if (!personId) {
         console.log('    Could not find "' + actorName + '" on TMDB');
-        var { data: existingFilms } = await supabase.from('film_entries').select('score').eq('pick_id', pick.id);
+        var { data: existingFilms, error: existingFilmsErr } = await supabase.from('film_entries').select('score').eq('pick_id', pick.id);
+        if (existingFilmsErr) { console.error('    ' + ownerName + ': could not read stored films:', existingFilmsErr.message); filmReadFailed = true; continue; }
         var existingTotal = (existingFilms || []).reduce(function(sum, f) { return sum + Number(f.score || 0); }, 0);
         rankings.push({ member: pick.member_id, pick: actorName, totalScore: existingTotal, films: [], status: 'not found on TMDB' });
         continue;
@@ -720,7 +721,8 @@ async function handler(req, res) {
         // above; an empty list here would otherwise look like "no films".
         console.log('    Could not fetch film list for "' + actorName + '"; keeping stored films this run');
         fetchFailures++;
-        var { data: keptFilms } = await supabase.from('film_entries').select('score').eq('pick_id', pick.id);
+        var { data: keptFilms, error: keptFilmsErr } = await supabase.from('film_entries').select('score').eq('pick_id', pick.id);
+        if (keptFilmsErr) { console.error('    ' + ownerName + ': could not read stored films:', keptFilmsErr.message); filmReadFailed = true; continue; }
         var keptTotal = (keptFilms || []).reduce(function(sum, f) { return sum + Number(f.score || 0); }, 0);
         rankings.push({ member: pick.member_id, pick: actorName, totalScore: keptTotal, films: [], status: 'TMDB film list unavailable' });
         continue;
@@ -918,7 +920,8 @@ async function handler(req, res) {
             }
           }
         }
-        var { data: existingAll } = await supabase.from('film_entries').select('score').eq('pick_id', pick.id);
+        var { data: existingAll, error: existingAllErr } = await supabase.from('film_entries').select('score').eq('pick_id', pick.id);
+        if (existingAllErr) { console.error('    ' + ownerName + ': could not read stored films:', existingAllErr.message); filmReadFailed = true; continue; }
         var existingTot = (existingAll || []).reduce(function(sum, f) { return sum + Number(f.score || 0); }, 0);
         rankings.push({ member: pick.member_id, pick: actorName, totalScore: existingTot, filmCount: 0, films: [], status: 'no TMDB films in FY window' });
       }
