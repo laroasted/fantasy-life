@@ -13,7 +13,7 @@ its status. Confidence levels are given where a claim is an estimate.
 | 4 | Load archived seasons on demand | Perf | In progress |
 | 5 | CI that runs tests, plus scoring-engine tests | Reliability | In progress |
 | 6 | Store external IDs on picks (stop re-matching by name) | Correctness | 6a in progress · 6b waits on 6a, 3, 2c, 5 |
-| 7 | One-round-trip season query | Perf | In progress |
+| 7 | One-round-trip season query | Perf | ✅ Done (#114) · run phase27 SQL |
 | 8 | Monday morning digest push | Product | In progress |
 | — | Backlog: smaller perf items, cleanup, product ideas | Mixed | Backlog |
 
