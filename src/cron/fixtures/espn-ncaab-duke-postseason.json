@@ -1,0 +1,207 @@
+{
+ "team": {
+  "id": "150"
+ },
+ "events": [
+  {
+   "id": "800",
+   "date": "2026-03-20T17:00Z",
+   "name": "Mount St. Mary's Mountaineers vs. Duke Blue Devils",
+   "shortName": "MSM VS DUKE",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "NCAA Men's Basketball Championship - East Region - 1st Round"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "150",
+       "team": {
+        "id": "150",
+        "displayName": "Duke Blue Devils"
+       },
+       "winner": true
+      },
+      {
+       "id": "116",
+       "team": {
+        "id": "116",
+        "displayName": "Mount St. Mary's"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "801",
+   "date": "2026-03-22T17:00Z",
+   "name": "Baylor Bears vs. Duke Blue Devils",
+   "shortName": "BAY VS DUKE",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "NCAA Men's Basketball Championship - East Region - 2nd Round"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "150",
+       "team": {
+        "id": "150",
+        "displayName": "Duke Blue Devils"
+       },
+       "winner": true
+      },
+      {
+       "id": "239",
+       "team": {
+        "id": "239",
+        "displayName": "Baylor Bears"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "802",
+   "date": "2026-03-27T23:00Z",
+   "name": "Arizona Wildcats vs. Duke Blue Devils",
+   "shortName": "ARIZ VS DUKE",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "NCAA Men's Basketball Championship - East Region - Sweet 16"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "150",
+       "team": {
+        "id": "150",
+        "displayName": "Duke Blue Devils"
+       },
+       "winner": true
+      },
+      {
+       "id": "12",
+       "team": {
+        "id": "12",
+        "displayName": "Arizona Wildcats"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "803",
+   "date": "2026-03-29T23:00Z",
+   "name": "Alabama Crimson Tide vs. Duke Blue Devils",
+   "shortName": "ALA VS DUKE",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "NCAA Men's Basketball Championship - East Region - Elite 8"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "150",
+       "team": {
+        "id": "150",
+        "displayName": "Duke Blue Devils"
+       },
+       "winner": true
+      },
+      {
+       "id": "333",
+       "team": {
+        "id": "333",
+        "displayName": "Alabama"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "804",
+   "date": "2026-04-04T22:00Z",
+   "name": "Duke Blue Devils vs. Houston Cougars",
+   "shortName": "DUKE VS HOU",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "NCAA Men's Basketball Championship - Final Four"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "150",
+       "team": {
+        "id": "150",
+        "displayName": "Duke Blue Devils"
+       },
+       "winner": false
+      },
+      {
+       "id": "248",
+       "team": {
+        "id": "248",
+        "displayName": "Houston Cougars"
+       },
+       "winner": true
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,163 @@
+{
+ "team": {
+  "id": "183"
+ },
+ "events": [
+  {
+   "id": "700",
+   "date": "2026-10-18T22:00Z",
+   "name": "Columbus Crew at FC Cincinnati",
+   "shortName": "CLB @ CIN",
+   "competitions": [
+    {
+     "notes": [],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "183",
+       "team": {
+        "id": "183",
+        "displayName": "Columbus Crew"
+       },
+       "winner": true
+      },
+      {
+       "id": "18267",
+       "team": {
+        "id": "18267",
+        "displayName": "FC Cincinnati"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ],
+   "seasonType": {
+    "id": "1",
+    "name": "Regular Season"
+   }
+  },
+  {
+   "id": "701",
+   "date": "2026-10-29T23:00Z",
+   "name": "FC Cincinnati at Columbus Crew",
+   "shortName": "CIN @ CLB",
+   "competitions": [
+    {
+     "notes": [],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "183",
+       "team": {
+        "id": "183",
+        "displayName": "Columbus Crew"
+       },
+       "winner": true
+      },
+      {
+       "id": "18267",
+       "team": {
+        "id": "18267",
+        "displayName": "FC Cincinnati"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ],
+   "seasonType": {
+    "id": "6",
+    "name": "Eastern Conference Playoffs - Round One"
+   }
+  },
+  {
+   "id": "702",
+   "date": "2026-11-02T23:00Z",
+   "name": "Columbus Crew at FC Cincinnati",
+   "shortName": "CLB @ CIN",
+   "competitions": [
+    {
+     "notes": [],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "183",
+       "team": {
+        "id": "183",
+        "displayName": "Columbus Crew"
+       },
+       "winner": true
+      },
+      {
+       "id": "18267",
+       "team": {
+        "id": "18267",
+        "displayName": "FC Cincinnati"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ],
+   "seasonType": {
+    "id": "6",
+    "name": "Eastern Conference Playoffs - Round One"
+   }
+  },
+  {
+   "id": "703",
+   "date": "2026-11-23T01:00Z",
+   "name": "Columbus Crew at Philadelphia Union",
+   "shortName": "CLB @ PHI",
+   "competitions": [
+    {
+     "notes": [],
+     "status": {
+      "type": {
+       "completed": false,
+       "name": "STATUS_SCHEDULED"
+      }
+     },
+     "competitors": [
+      {
+       "id": "183",
+       "team": {
+        "id": "183",
+        "displayName": "Columbus Crew"
+       },
+       "winner": false
+      },
+      {
+       "id": "10739",
+       "team": {
+        "id": "10739",
+        "displayName": "Philadelphia Union"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ],
+   "seasonType": {
+    "id": "7",
+    "name": "Eastern Conference Playoffs - Semifinals"
+   }
+  }
+ ]
+}
