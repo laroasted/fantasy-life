@@ -238,3 +238,150 @@ describe("lookup helpers", () => {
     expect(cron.resolveFilmValue(12, 42)).toBe(12);
   });
 });
+
+describe("speed: no fixed pauses, a few picks at a time", () => {
+  const LATENCY_MS = 20;
+  const PICKS = 12;
+  const FILMS_PER_PICK = 4;
+
+  // 12 Actor picks x 4 films, with a few wrinkles so the comparison with a
+  // one-at-a-time run means something: a tie, a person TMDB can't find, a
+  // box office outage, and a same-title film whose box office has to be
+  // borrowed from the pick processed before it.
+  function bigSeed() {
+    const members = [];
+    const picks = [];
+    const filmEntries = [];
+    const people = {};
+    const credits = {};
+    const revenue = {};
+    const rt = {};
+    for (let i = 0; i < PICKS; i++) {
+      members.push({ id: "m" + i, name: "Member " + i });
+      const star = i === 7 ? "Nobody Known" : "Star " + i;
+      picks.push({ id: 100 + i, season_year: 2026, category: "Actor", member_id: "m" + i, pick: star, base: 1, bonus: 0, metric: 0 });
+      if (i !== 7) people[star] = 2000 + i;
+      credits[2000 + i] = [];
+      for (let f = 0; f < FILMS_PER_PICK; f++) {
+        const tmdbId = 3000 + i * 10 + f;
+        // Picks 2 and 3 have identical films (a tie).
+        const twin = i === 3 ? 2 : i;
+        const title = f === 0 && i <= 1 ? "Ensemble" : "Film " + twin + "-" + f;
+        credits[2000 + i].push({ id: tmdbId, title, release_date: "2026-0" + (f + 3) + "-01", genre_ids: [18], video: false, vote_count: 500 });
+        revenue[tmdbId] = (twin + 1) * (f + 1) * 10000000;
+        rt[title] = (50 + twin * 3 + f) + "%";
+      }
+    }
+    // Pick 7's person isn't on TMDB: it ranks on its stored films.
+    filmEntries.push({ id: 1, pick_id: 107, title: "Old Film", release_date: "03-01-26", box_office: 40, rotten_tom: 50, score: 20, note: null });
+    const tables = {
+      seasons: [{ year: 2026, status: "active", locks: {}, fy_start: "2026-02-13", fy_end: "2027-03-31" }],
+      members, picks, film_entries: filmEntries,
+    };
+    return { tables, people, credits, revenue, rt };
+  }
+
+  function installSlowFetch(world, counter) {
+    global.fetch = jest.fn(async (url) => {
+      counter.calls++;
+      if (url.includes("api.themoviedb.org")) counter.tmdbStarts.push(Date.now());
+      counter.inFlight++;
+      counter.maxInFlight = Math.max(counter.maxInFlight, counter.inFlight);
+      await new Promise((r) => setTimeout(r, LATENCY_MS));
+      counter.inFlight--;
+      const u = new URL(url);
+      if (u.hostname.endsWith("wikipedia.org")) return jsonResponse(404, {});
+      if (u.pathname.endsWith("/search/person")) {
+        const id = world.people[u.searchParams.get("query")];
+        return jsonResponse(200, { results: id ? [{ id, name: u.searchParams.get("query") }] : [] });
+      }
+      let m = u.pathname.match(/\/person\/(\d+)\/movie_credits$/);
+      if (m) return jsonResponse(200, { cast: world.credits[m[1]] || [] });
+      m = u.pathname.match(/\/movie\/(\d+)$/);
+      // Pick 1's "Ensemble" box office lookup fails, and so does one of pick 5's films.
+      if (m && (m[1] === "3010" || m[1] === "3052")) return jsonResponse(500, {});
+      if (m) return jsonResponse(200, { revenue: world.revenue[m[1]] || 0 });
+      if (u.hostname === "www.omdbapi.com") {
+        const v = world.rt[u.searchParams.get("t")];
+        return jsonResponse(200, v ? { Response: "True", Ratings: [{ Source: "Rotten Tomatoes", Value: v }] }
+          : { Response: "False", Error: "Movie not found!" });
+      }
+      throw new Error("unexpected fetch " + url);
+    });
+  }
+
+  async function timedRun(pickConcurrency, filmConcurrency) {
+    const world = bigSeed();
+    global.__fakeDb = createFakeDb(world.tables);
+    global.__scoreEvents = [];
+    const counter = { calls: 0, inFlight: 0, maxInFlight: 0, tmdbStarts: [] };
+    installSlowFetch(world, counter);
+    cron.setConcurrency(pickConcurrency, filmConcurrency);
+    const start = Date.now();
+    const res = await runCron();
+    const elapsed = Date.now() - start;
+    const { timestamp, ...body } = res.body;
+    return {
+      elapsed, counter, body,
+      picks: global.__fakeDb.tables.picks.map((p) => ({ ...p, updated_at: undefined })),
+      films: global.__fakeDb.tables.film_entries.map(({ id, ...f }) => f),
+      events: global.__scoreEvents,
+    };
+  }
+
+  afterAll(() => cron.setConcurrency(4, 3));
+
+  test("finishes far faster than the old pauses and matches a one-at-a-time run", async () => {
+    const sequential = await timedRun(1, 1);
+    const parallel = await timedRun(4, 3);
+
+    // The old code slept 250ms after the person lookup and after the film
+    // list, plus 250ms + 200ms per film: 12 x 0.5s + 48 x 0.45s = 27.6s of
+    // waiting alone, before any network time.
+    const oldPauseMs = PICKS * 500 + PICKS * FILMS_PER_PICK * 450;
+    expect(oldPauseMs).toBe(27600);
+    expect(parallel.elapsed).toBeLessThan(5000);
+    expect(parallel.elapsed).toBeLessThan(sequential.elapsed);
+    expect(parallel.counter.maxInFlight).toBeLessThanOrEqual(4 * 3 * 2);
+    // TMDB requests start at most 40/second (25ms apart; allow 5ms timer
+    // slack), however many lookups are in flight.
+    const starts = parallel.counter.tmdbStarts;
+    for (let i = 1; i < starts.length; i++) expect(starts[i] - starts[i - 1]).toBeGreaterThanOrEqual(20);
+    // Same number of TMDB/OMDb calls (OMDb quota unchanged).
+    expect(parallel.counter.calls).toBe(sequential.counter.calls);
+
+    // Same writes, same response, same score events.
+    expect(parallel.body).toEqual(sequential.body);
+    expect(parallel.picks).toEqual(sequential.picks);
+    expect(parallel.films).toEqual(sequential.films);
+    expect(parallel.events).toEqual(sequential.events);
+
+    // Sanity-check the wrinkles actually happened.
+    const actor = parallel.body.results.Actor;
+    expect(actor.status).toBe("updated");
+    expect(actor.fetchFailures).toBe(2);
+    const byMember = Object.fromEntries(actor.rankings.map((r) => [r.member, r]));
+    expect(byMember.m2.totalScore).toBe(byMember.m3.totalScore);
+    expect(byMember.m2.base).toBe(byMember.m3.base);
+    expect(byMember.m7.totalScore).toBe(20);
+    const ensembles = parallel.films.filter((f) => f.title === "Ensemble");
+    expect(ensembles).toHaveLength(2);
+    expect(ensembles[1].box_office).toBe(ensembles[0].box_office); // borrowed from pick 0
+    // eslint-disable-next-line no-console
+    console.info(`entertainment cron fake run: sequential ${sequential.elapsed}ms, parallel ${parallel.elapsed}ms (old pauses alone: ${oldPauseMs}ms)`);
+  });
+
+  test("mapWithConcurrency keeps input order and caps in-flight work", async () => {
+    let inFlight = 0;
+    let max = 0;
+    const out = await cron.mapWithConcurrency([30, 5, 20, 1, 10, 2], 2, async (ms, i) => {
+      inFlight++; max = Math.max(max, inFlight);
+      await new Promise((r) => setTimeout(r, ms));
+      inFlight--;
+      return i;
+    });
+    expect(out).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(max).toBe(2);
+    await expect(cron.mapWithConcurrency([], 4, async () => 1)).resolves.toEqual([]);
+  });
+});
