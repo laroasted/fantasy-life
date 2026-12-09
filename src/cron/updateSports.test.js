@@ -209,6 +209,21 @@ describe('resolveTeamForPick (stored espn_team ids, roadmap 6b)', () => {
     expect(console.warn).toHaveBeenCalled();
   });
 
+  test('a stale id after a Settings rename to a shared substring is rejected (Codex P2)', () => {
+    // "New York Red Bulls" renamed to "New York": the Red Bulls id stays, but
+    // the full list resolves "New York" to NYCFC, so the id isn't trusted.
+    const pick = { pick: 'New York', external_id: idOf('New York Red Bulls'), external_source: 'espn_team' };
+    const r = resolveTeamForPick(pick, mls, 'MLS');
+    expect(r.via).toBe('name');
+    expect(r.team.displayName).toBe(matchTeam('New York', mls).displayName);
+    expect(r.team.displayName).not.toBe('New York Red Bulls');
+  });
+
+  test('an alias pick still agrees with its id through the full-list matcher', () => {
+    const pick = { pick: 'Sporting KC', external_id: idOf('Sporting Kansas City'), external_source: 'espn_team' };
+    expect(resolveTeamForPick(pick, mls, 'MLS').via).toBe('id');
+  });
+
   test('an id not in this league falls back to the name; other sources are ignored', () => {
     expect(resolveTeamForPick({ pick: 'LAFC', external_id: '999999', external_source: 'espn_team' }, mls, 'MLS').via).toBe('name');
     expect(resolveTeamForPick({ pick: 'LAFC', external_id: idOf('LA Galaxy'), external_source: 'ticker' }, mls, 'MLS').team.displayName).toBe('LAFC');

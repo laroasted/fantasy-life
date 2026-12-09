@@ -583,8 +583,8 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   update-sports (any league, `espn_team`, scoped to the pick's league),
   update-college (`espn_team`) and update-entertainment (`tmdb_person`)
   resolve by stored id first, but only trust it when the entity's name
-  still equals the pick (normalized; teams also accept their league's own
-  name matcher), since the id is member-supplied and survives a Settings
+  still equals the pick (normalized; teams also accept it when name
+  matching against the whole league list lands on that same team), since the id is member-supplied and survives a Settings
   rename. Otherwise they warn and match by name as before. Picks are read
   through `selectPicks()`, which retries without the columns if phase26
   is missing. They also self-backfill: an exact, unambiguous name match

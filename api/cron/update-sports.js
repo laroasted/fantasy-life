@@ -784,10 +784,13 @@ function isExactTeamMatch(pickName, team, espnTeams) {
 
 // The stored id is member-supplied and survives a pick rename in Settings,
 // so a team found by id must still agree with the pick's text: either the
-// names agree, or this league's own name matcher would pick this team.
-function teamAgreesWithPick(pickName, team) {
+// names are equal, or name matching against the WHOLE league list lands on
+// this same team. (Matching against [team] alone would let a substring
+// pass: a pick renamed to "New York" would keep a Red Bulls id even though
+// the league list resolves it to NYCFC.)
+function teamAgreesWithPick(pickName, team, espnTeams) {
   return namesAgree(pickName, [team.displayName, team.teamName, team.location + ' ' + team.teamName])
-    || matchTeam(pickName, [team]) === team;
+    || matchTeam(pickName, espnTeams) === team;
 }
 
 // Resolve one pick row to an ESPN team: by its stored espn_team id when it
@@ -799,7 +802,7 @@ function resolveTeamForPick(pick, espnTeams, league) {
   const storedId = storedIdFor(pick, 'espn_team');
   if (storedId) {
     const byId = espnTeams.find((t) => String(t.id) === storedId);
-    if (byId && teamAgreesWithPick(pick.pick, byId)) return { team: byId, via: 'id', exact: true };
+    if (byId && teamAgreesWithPick(pick.pick, byId, espnTeams)) return { team: byId, via: 'id', exact: true };
     console.warn(` ${league}: stored espn_team ${storedId} for "${pick.pick}" ` +
       (byId ? `is "${byId.displayName}", which doesn't match the pick` : 'is not in this league\'s standings') +
       ' — matching by name instead');

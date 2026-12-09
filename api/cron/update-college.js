@@ -346,7 +346,9 @@ function resolveCollegeTeamById(pick, fullTeams, rankedTeams, league) {
  if (!storedId) return null;
  var list = fullTeams || rankedTeams || [];
  var team = list.find(function (t) { return String(t.id) === storedId; });
- if (team && (namesAgree(pick.pick, [team.displayName, team.location, team.nickname]) || matchTeam(pick.pick, [team]) === team)) return team;
+ // Equal names, or name matching against the whole list lands on this same
+ // team; matching against [team] alone would let a mascot substring pass.
+ if (team && (namesAgree(pick.pick, [team.displayName, team.location, team.nickname]) || matchTeam(pick.pick, list) === team)) return team;
  console.warn(' ' + league + ': stored espn_team ' + storedId + ' for "' + pick.pick + '" ' +
   (team ? 'is "' + team.displayName + '", which doesn\'t match the pick' : (fullTeams ? 'is not in this league\'s team list' : 'could not be checked (team list unavailable)')) +
   ' — matching by name instead');

@@ -131,6 +131,15 @@ describe('stored espn_team ids (roadmap 6b)', () => {
     expect(console.warn).toHaveBeenCalled();
   });
 
+  test('a mascot-only pick keeps an id only if the whole list resolves it to that team', () => {
+    const huskies = [
+      { id: '9', teamName: 'Huskies', displayName: 'Washington Huskies', location: 'Washington', nickname: 'Washington', abbreviation: 'WASH' },
+      { id: '41', teamName: 'Huskies', displayName: 'UConn Huskies', location: 'UConn', nickname: 'UConn', abbreviation: 'CONN' },
+    ];
+    expect(resolveCollegeTeamById({ pick: 'Huskies', external_id: '41', external_source: 'espn_team' }, huskies, null, 'NCAAB')).toBeNull();
+    expect(resolveCollegeTeamById({ pick: 'Huskies', external_id: '9', external_source: 'espn_team' }, huskies, null, 'NCAAB')?.id).toBe('9');
+  });
+
   test('no id, other source, or unknown id → null', () => {
     expect(resolveCollegeTeamById({ pick: 'Texas' }, full, ranked, 'NCAAF')).toBeNull();
     expect(resolveCollegeTeamById({ pick: 'Texas', external_id: '251', external_source: 'tmdb_person' }, full, ranked, 'NCAAF')).toBeNull();
