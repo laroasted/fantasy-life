@@ -116,3 +116,31 @@ test('every ticker unknown → noneMatched; a Yahoo outage is not reported as un
   expect(res.body.results.Stock).toMatchObject({ status: 'skipped', unmatched: [], noneMatched: false });
   expect(extractUnmatched('update-stocks', res.body)).toEqual([]);
 });
+
+// api/_lib/refreshCooldowns.js treats an HTTP-200 run whose summary.message
+// matches NO_DATA_MESSAGES[job] as "got nothing" (it doesn't start a
+// Refresh cooldown). These keep each cron's no-data message in step with
+// its pattern so a wording change can't silently break that.
+describe('no-data messages still match refreshCooldowns patterns', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const { NO_DATA_MESSAGES } = require('../../api/_lib/refreshCooldowns');
+
+  test('update-stocks: the real all-failed run', async () => {
+    global.__fakeDb = createFakeDb(seed(['AAPL']));
+    installFetch({ status: 503 });
+    const res = await runCron();
+    expect(res.statusCode).toBe(200);
+    expect(res.body.message).toMatch(NO_DATA_MESSAGES['update-stocks']);
+  });
+
+  test.each([
+    ['update-country', /message: '(IMF live fetch failed[^']*)'/],
+    ['update-billboard', /message: '(No chart data cached yet[^']*)'/],
+  ])('%s: the message literal in the cron source', (job, literal) => {
+    const src = fs.readFileSync(path.join(__dirname, '../../api/cron', job + '.js'), 'utf8');
+    const m = src.match(literal);
+    expect(m).not.toBeNull();
+    expect(m[1]).toMatch(NO_DATA_MESSAGES[job]);
+  });
+});
