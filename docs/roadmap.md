@@ -8,20 +8,29 @@ its status. Confidence levels are given where a claim is an estimate.
 | # | Item | Area | Status |
 |---|------|------|--------|
 | 1 | Reload the scoreboard after resume / realtime reconnect | Reliability | ✅ Done (#112) |
-| 2 | Entertainment cron: fail safe, add timeouts, then speed up; cap OMDb use from manual Refresh | Reliability + perf | 2a/2b ✅ Done (#113) · 2c in progress · 2d waits on 3 |
-| 3 | Cron run log + commissioner Health panel + failure alerts | Automation | In progress |
-| 4 | Load archived seasons on demand | Perf | In progress |
-| 5 | CI that runs tests, plus scoring-engine tests | Reliability | In progress |
-| 6 | Store external IDs on picks (stop re-matching by name) | Correctness | 6a in progress · 6b waits on 6a, 3, 2c, 5 |
+| 2 | Entertainment cron: fail safe, add timeouts, then speed up; cap OMDb use from manual Refresh | Reliability + perf | 2a/2b ✅ (#113) · 2c ✅ (#120) · 2d in progress |
+| 3 | Cron run log + commissioner Health panel + failure alerts | Automation | ✅ Done (#121) · run phase28 SQL |
+| 4 | Load archived seasons on demand | Perf | ✅ Done (#118) |
+| 5 | CI that runs tests, plus scoring-engine tests | Reliability | ✅ Done (#116) |
+| 6 | Store external IDs on picks (stop re-matching by name) | Correctness | 6a ✅ (#117) · run phase26 SQL · 6b in progress |
 | 7 | One-round-trip season query | Perf | ✅ Done (#114) · run phase27 SQL |
-| 8 | Monday morning digest push | Product | In progress |
+| 8 | Monday morning digest push | Product | ✅ Done (#115) · first send Mon Dec 14 |
 | — | Backlog: smaller perf items, cleanup, product ideas | Mixed | Backlog |
 
-Each in-progress item is built in its own Claude Code session and PR.
-Reserved migration numbers: phase26 (6a), phase27 (7), phase28 (3),
-phase29 (8, if needed). Items that change the same code wait for the
-earlier one to merge: 2c and 3 waited on #113; 2d reads last-run times
-from item 3's table; 6b touches every scoring cron.
+Each item is built in its own Claude Code session and PR. Migrations:
+phase26 (6a), phase27 (7) and phase28 (3) have merged and must be run by
+hand in the Supabase SQL editor; each file is idempotent and the code
+works without it. phase29 is reserved for 6b if it needs one. 2d and 6b
+waited for 3 (2d reads last-run times from `cron_runs`; 6b touches every
+scoring cron) and run in parallel now: 2d stays in `api/refresh-all.js`.
+
+**SQL to run, in any order:** `supabase/phase26_pick_external_ids.sql`,
+`supabase/phase27_season_payload_rpc.sql`, `supabase/phase28_cron_runs.sql`.
+
+**Check after deploy:** item 8's schedule is the first in `vercel.json`
+with a query string in `path` (`/api/push?action=weekly-digest`). If the
+Monday run in Vercel's Schedules tab returns `404 Unknown push action`,
+the query string was dropped; add a `rewrites` entry from a flat path.
 
 ---
 
@@ -231,6 +240,11 @@ must fit under the 12-function cap (see item 3).
 - The build-time preload snapshot can be days old; consider a rebuild
   after the daily snapshot cron or serving it from `/api` with a short
   cache.
+- ✅ First visit loaded the app twice: the service worker's first
+  `clientsClaim()` fired `controllerchange`, which reloaded the page.
+  Fixed in #122 (reload only when an existing worker is replaced).
+- Cache OMDb results for films released more than ~60 days ago (deferred
+  from 2d so it wouldn't collide with 6b in `update-entertainment.js`).
 - `snapshot-scores` reruns on every manual Refresh, so a day's trend point
   reflects the last refresh of that day rather than a fixed time. Consider
   only snapshotting from the scheduled run.
