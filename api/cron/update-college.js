@@ -72,6 +72,7 @@
 
 const { createClient } = require('@supabase/supabase-js');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
+const { selectPicks, storedIdFor, namesAgree, normalizeName, createBackfiller } = require('../_lib/externalIds');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -305,6 +306,7 @@ function parseRanks(ranks) {
  return ranks.filter(e => e?.team).map(e => {
   var location = e.team.location || e.team.nickname || '', name = e.team.name || e.team.shortDisplayName || '';
   return {
+   id: e.team.id ? String(e.team.id) : '',
    rank: e.current || e.rank || 0, teamName: name,
    displayName: e.team.displayName || (location + ' ' + name).trim(), location: location,
    nickname: e.team.nickname || '', abbreviation: e.team.abbreviation || '', apPoints: e.points || 0,
@@ -331,6 +333,38 @@ function matchTeam(pickName, espnTeams) {
   var mascot = espnTeams.find(t => (t.teamName || '').toLowerCase().includes(lower2)); if (mascot) return mascot;
  }
  return null;
+}
+
+// A team found by a pick's stored espn_team id (roadmap 6b), checked
+// against the pick name because the id is member-supplied and survives a
+// pick rename in Settings. Looks in the league's full team list when it
+// loaded, else in the AP list (where a missing id can't be told apart
+// from "unranked", so that case falls back to name matching too).
+// Returns the team or null; null means "match by name as before".
+function resolveCollegeTeamById(pick, fullTeams, rankedTeams, league) {
+ var storedId = storedIdFor(pick, 'espn_team');
+ if (!storedId) return null;
+ var list = fullTeams || rankedTeams || [];
+ var team = list.find(function (t) { return String(t.id) === storedId; });
+ if (team && (namesAgree(pick.pick, [team.displayName, team.location, team.nickname]) || matchTeam(pick.pick, [team]) === team)) return team;
+ console.warn(' ' + league + ': stored espn_team ' + storedId + ' for "' + pick.pick + '" ' +
+  (team ? 'is "' + team.displayName + '", which doesn\'t match the pick' : (fullTeams ? 'is not in this league\'s team list' : 'could not be checked (team list unavailable)')) +
+  ' — matching by name instead');
+ return null;
+}
+
+// True when a name match against the full team list is safe to record as
+// the pick's id: the pick (or its alias) equals the team's full name or
+// school name exactly, and no other team shares that name.
+function isExactCollegeMatch(pickName, team, teams) {
+ if (!team) return false;
+ var pick = pickName.trim(), terms = NAME_ALIASES[pick] ? [NAME_ALIASES[pick], pick] : [pick];
+ return terms.some(function (term) {
+  var n = normalizeName(term);
+  var field = ['displayName', 'location'].find(function (f) { return normalizeName(team[f]) === n; });
+  if (!field) return false;
+  return teams.filter(function (t) { return normalizeName(t[field]) === n; }).length === 1;
+ });
 }
 
 module.exports = async function handler(req, res) {
@@ -373,18 +407,40 @@ module.exports = async function handler(req, res) {
    console.log(' ' + league + ': Past ' + freezeStr + ' — base frozen, bonus still evaluated');
   }
 
-  var { data: picks, error: pickErr } = await supabase.from('picks').select('id, member_id, pick, base, bonus').eq('season_year', seasonYear).eq('category', league);
+  var pickRead = await selectPicks(supabase, 'id, member_id, pick, base, bonus', function (q) { return q.eq('season_year', seasonYear).eq('category', league); });
+  var picks = pickRead.data, pickErr = pickRead.error;
   if (pickErr || !picks || picks.length === 0) { results[league] = { status: 'skipped', reason: 'no picks' }; continue; }
 
   // Independent of bonus resolution below — the AP poll can have no data
   // yet (preseason) without that blocking bowl/tournament bonus.
   var espnTeams = await fetchAPRankings(league, config);
+  // Every team in the league: resolves stored ids and the bonus lookups.
+  var fullTeams = await fetchESPNTeams(config.sport, config.league);
+
+  // Stored external ids (roadmap 6b). A pick resolved by id finds its AP
+  // entry by id (absent = unranked); every other pick matches by name
+  // exactly as before. An exact, unambiguous name match against the full
+  // team list records its id for later runs (only when the pick has none).
+  var teamById = {};
+  var backfiller = createBackfiller(supabase, { enabled: pickRead.hasExternalColumns, job: 'update-college' });
+  for (var p0 of picks) {
+   var idTeam = resolveCollegeTeamById(p0, fullTeams, espnTeams, league);
+   if (idTeam) { teamById[p0.id] = idTeam; continue; }
+   if (fullTeams && !storedIdFor(p0, 'espn_team')) {
+    var nameTeam = matchTeam(p0.pick, fullTeams);
+    if (nameTeam && nameTeam.id && isExactCollegeMatch(p0.pick, nameTeam, fullTeams)) await backfiller.backfill(p0, nameTeam.id, 'espn_team');
+   }
+  }
+
   var matched;
   if (espnTeams) {
    console.log(' ' + league + ': Found ' + espnTeams.length + ' ranked teams');
    matched = [];
    for (var pick of picks) {
-    var espnTeam = matchTeam(pick.pick, espnTeams);
+    var byId = teamById[pick.id];
+    var espnTeam = byId
+     ? (espnTeams.find(function (t) { return t.id && String(t.id) === String(byId.id); }) || null)
+     : matchTeam(pick.pick, espnTeams);
     matched.push({ ...pick, espnTeam: espnTeam ? espnTeam.displayName : null, apRank: espnTeam ? espnTeam.rank : 'Unranked', apPoints: espnTeam ? espnTeam.apPoints : 0 });
    }
    matched.sort(function(a, b) { return b.apPoints - a.apPoints; });
@@ -402,10 +458,9 @@ module.exports = async function handler(req, res) {
   // well under a second during the offseason, same cost class as the base
   // AP-rankings fetch already does unconditionally above.
   var bonusByPickId = {};
-  var fullTeams = await fetchESPNTeams(config.sport, config.league);
   if (fullTeams) {
    for (var m of matched) {
-    var teamMatch = matchTeam(m.pick, fullTeams);
+    var teamMatch = teamById[m.id] || matchTeam(m.pick, fullTeams);
     if (!teamMatch || !teamMatch.id) continue;
     var games = await fetchTeamPostseasonGames(config.sport, config.league, teamMatch.id, seasonYear);
     var result = league === 'NCAAF' ? computeNCAAFTier(games) : computeNCAABTier(games);
@@ -517,6 +572,8 @@ module.exports.COLLEGE_LEAGUES = COLLEGE_LEAGUES;
 // Pure scoring helpers, attached for the Jest tests in src/cron/ (no
 // network). The default export above stays the cron handler.
 module.exports.matchTeam = matchTeam;
+module.exports.resolveCollegeTeamById = resolveCollegeTeamById;
+module.exports.isExactCollegeMatch = isExactCollegeMatch;
 module.exports.NAME_ALIASES = NAME_ALIASES;
 module.exports.parseRanks = parseRanks;
 module.exports.assignBasePointsWithTiebreaker = assignBasePointsWithTiebreaker;

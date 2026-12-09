@@ -13,6 +13,8 @@ const sports = require('../../api/cron/update-sports');
 
 const {
   matchTeam,
+  isExactTeamMatch,
+  resolveTeamForPick,
   stripPickPrefix,
   NAME_ALIASES,
   parseEntry,
@@ -165,23 +167,64 @@ describe('matchTeam (update-sports.js)', () => {
     expect(matchTeam('NYCFC', mls).abbreviation).toBe('NYC');
   });
 
-  // SUSPECTED SCORING BUGS — not fixed in this PR (tests-only scope).
-  // The fixture names below are ESPN's names as best known, not captured
-  // live (ESPN wasn't reachable from the environment that wrote these):
-  //  - "Sporting KC" (a PICK_OPTIONS MLS entry): ESPN calls the club
-  //    "Sporting Kansas City" / abbreviation "SKC"; no alias exists, the
-  //    pick has no strippable prefix, so matchTeam returns null and the
-  //    pick's base would never update.
-  //  - "Montreal" (a PICK_OPTIONS MLS entry): ESPN's name is "CF Montréal"
-  //    with an accent; "montreal" is not a substring of "cf montréal".
-  //  - "ARI D-backs" (a PICK_OPTIONS MLB entry): ESPN's MLB team is
-  //    name "Diamondbacks" / "Arizona Diamondbacks"; stripped "D-backs"
-  //    matches neither, and parseEntry doesn't keep shortDisplayName.
-  // Each needs a NAME_ALIASES entry (or accent folding); turn these into
-  // real assertions when that fix lands.
-  test.todo('MLS "Sporting KC" matches "Sporting Kansas City" (currently null)');
-  test.todo('MLS "Montreal" matches "CF Montréal" (currently null)');
-  test.todo('MLB "ARI D-backs" matches "Arizona Diamondbacks" (currently null)');
+  // Draft dropdown names ESPN spells differently (roadmap 6b; were
+  // test.todo until the matcher fix landed).
+  test('MLS "Sporting KC" matches "Sporting Kansas City" (alias)', () => {
+    expect(matchTeam('Sporting KC', mls)?.displayName).toBe('Sporting Kansas City');
+  });
+  test('MLS "Montreal" matches "CF Montréal" (accent folding)', () => {
+    expect(matchTeam('Montreal', mls)?.displayName).toBe('CF Montr\u00e9al');
+    expect(matchTeam('Montréal', mls)?.displayName).toBe('CF Montr\u00e9al');
+  });
+  test('MLB "ARI D-backs" matches "Arizona Diamondbacks" (alias after prefix strip)', () => {
+    const mlb = [
+      { id: '29', teamName: 'Diamondbacks', displayName: 'Arizona Diamondbacks', abbreviation: 'ARI', location: 'Arizona' },
+      { id: '15', teamName: 'Braves', displayName: 'Atlanta Braves', abbreviation: 'ATL', location: 'Atlanta' },
+    ];
+    expect(matchTeam('ARI D-backs', mlb)?.displayName).toBe('Arizona Diamondbacks');
+    expect(matchTeam('ATL Braves', mlb)?.displayName).toBe('Atlanta Braves');
+  });
+});
+
+describe('resolveTeamForPick (stored espn_team ids, roadmap 6b)', () => {
+  let mls;
+  beforeAll(async () => {
+    global.fetch = async () => ({ ok: true, json: async () => mlsStandings });
+    mls = await fetchESPNStandings('MLS', ESPN_LEAGUES.MLS);
+  });
+  const idOf = (name) => mls.find((t) => t.displayName === name).id;
+
+  test('uses the stored id when it agrees with the pick name', () => {
+    const pick = { pick: 'Sporting Kansas City', external_id: idOf('Sporting Kansas City'), external_source: 'espn_team' };
+    const r = resolveTeamForPick(pick, mls, 'MLS');
+    expect(r.via).toBe('id');
+    expect(r.team.displayName).toBe('Sporting Kansas City');
+  });
+
+  test('an id for a different team than the pick names falls back to the name', () => {
+    const pick = { pick: 'LA Galaxy', external_id: idOf('LAFC'), external_source: 'espn_team' };
+    const r = resolveTeamForPick(pick, mls, 'MLS');
+    expect(r.via).toBe('name');
+    expect(r.team.displayName).toBe('LA Galaxy');
+    expect(console.warn).toHaveBeenCalled();
+  });
+
+  test('an id not in this league falls back to the name; other sources are ignored', () => {
+    expect(resolveTeamForPick({ pick: 'LAFC', external_id: '999999', external_source: 'espn_team' }, mls, 'MLS').via).toBe('name');
+    expect(resolveTeamForPick({ pick: 'LAFC', external_id: idOf('LA Galaxy'), external_source: 'ticker' }, mls, 'MLS').team.displayName).toBe('LAFC');
+  });
+
+  test('no id and no name match → null, never a guess', () => {
+    expect(resolveTeamForPick({ pick: 'Austin FC' }, mls, 'MLS')).toEqual({ team: null, via: null, exact: false });
+  });
+
+  test('isExactTeamMatch: only full-name or short-name equality counts toward backfill', () => {
+    expect(isExactTeamMatch('LA Galaxy', matchTeam('LA Galaxy', mls), mls)).toBe(true);
+    expect(isExactTeamMatch('Sporting KC', matchTeam('Sporting KC', mls), mls)).toBe(true); // via alias
+    expect(isExactTeamMatch('Dallas', matchTeam('Dallas', mls), mls)).toBe(false); // location match
+    expect(isExactTeamMatch('Montreal', matchTeam('Montreal', mls), mls)).toBe(false); // substring match
+    expect(isExactTeamMatch('Austin FC', null, mls)).toBe(false);
+  });
 });
 
 describe('assignBasePointsWithTies (FIX 3 tie averaging)', () => {

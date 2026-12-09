@@ -579,9 +579,21 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   to `picks.external_id`/`external_source` (null for curated dropdown and
   raw typed picks). Plumbing lives in `src/utils/draftPicks.js`; both the
   RPC call and the finalize insert fall back to the pre-phase26 shape if
-  the SQL hasn't been run. No cron reads these yet (6b). The id is
-  member-supplied, so a cron using it should still sanity-check the
-  resolved entity against `pick`.
+  the SQL hasn't been run. **Crons (6b, `api/_lib/externalIds.js`):**
+  update-sports (any league, `espn_team`, scoped to the pick's league),
+  update-college (`espn_team`) and update-entertainment (`tmdb_person`)
+  resolve by stored id first, but only trust it when the entity's name
+  still equals the pick (normalized; teams also accept their league's own
+  name matcher), since the id is member-supplied and survives a Settings
+  rename. Otherwise they warn and match by name as before. Picks are read
+  through `selectPicks()`, which retries without the columns if phase26
+  is missing. They also self-backfill: an exact, unambiguous name match
+  (unique full/short team name, or a unique exact TMDB name; never a
+  substring, location-only, abbreviation or TMDB first-result fallback)
+  writes its id with `UPDATE ... WHERE external_id IS NULL`, never
+  overwriting. Musician and Stock don't use ids: billboard scoring matches
+  chart-entry text (chart rows carry no MBID) and a Stock pick already is
+  its ticker.
 
 ## Cron run log, Health panel, failure alerts
 
