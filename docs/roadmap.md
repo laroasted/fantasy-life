@@ -227,12 +227,10 @@ must fit under the 12-function cap (see item 3).
 ## Backlog
 
 **Performance**
-- Remove the Pinterest tag from `public/index.html` unless Pinterest ads
-  are actually run; it loads third-party JS and fires a pageview on every
-  visit. The `p:domain_verify` meta tag doesn't need it.
-- Decide on AdSense: on a ~12-person league it costs load time, layout
-  shift, and privacy for little revenue. Keep only if a wider audience is
-  the goal.
+- ✅ Pinterest tag removed (script, pixel, `p:domain_verify` meta) in #128.
+- ✅ AdSense removed (`AdUnit`, `ads.txt`, unfilled-slot CSS, privacy
+  policy section) in #128. The boot splash copy and preload snapshot stay
+  for first paint, crawlers and link previews.
 - Investigate the ~126 KB gzipped lazy chunk (`build/static/js/936.*`),
   nearly as large as the main bundle.
 - The build-time preload snapshot can be days old; consider a rebuild
@@ -275,6 +273,7 @@ must fit under the 12-function cap (see item 3).
 
 ## Open questions
 
-- Are ads meant to earn real revenue? Decides the AdSense/Pinterest items.
+- ✅ Are ads meant to earn real revenue? No; AdSense and Pinterest removed
+  in #128.
 - Has a scoring error actually reached the scoreboard this season? If yes,
   items 3 and 6 move up.
