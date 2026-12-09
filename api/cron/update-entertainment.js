@@ -1119,3 +1119,7 @@ module.exports.assignBasePointsWithTiebreaker = assignBasePointsWithTiebreaker;
 module.exports.mapWithConcurrency = mapWithConcurrency;
 // Test hook: run with different concurrency (1/1 = the old one-at-a-time order).
 module.exports.setConcurrency = function(picks, films) { PICK_CONCURRENCY = picks; FILM_CONCURRENCY = films; };
+
+// Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
+// it wraps the export and keeps every helper attached to it above.
+module.exports = require('../_lib/cronRuns').withRunLog('update-entertainment', module.exports);

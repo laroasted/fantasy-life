@@ -106,7 +106,9 @@ async function claimRefreshSlot() {
 async function runJob(name, jobHandler) {
   var startedAt = Date.now();
   try {
-    var fakeReq = { method: 'POST', headers: { authorization: 'Bearer ' + (CRON_SECRET || '') } };
+    // x-fl-trigger tells api/_lib/cronRuns.js's run log this was the
+    // Refresh button, not the schedule.
+    var fakeReq = { method: 'POST', headers: { authorization: 'Bearer ' + (CRON_SECRET || ''), 'x-fl-trigger': 'manual_refresh' } };
     var captured = { statusCode: 200, body: null };
     var fakeRes = {
       status: function (code) { captured.statusCode = code; return fakeRes; },

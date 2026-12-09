@@ -6,7 +6,8 @@ import { MEMBER_COLORS } from "../constants/members";
 import { theme, cardStyle, inputStyle, buttonStyle, space, type as typeScale } from "../constants/theme";
 import { track, EVENTS } from "../utils/analytics";
 import { PAYWALL_TOLL_AMOUNT, PAYWALL_TOLL_CURRENCY } from "../constants/paywall";
-import { storageGet, storageSet, STORAGE_KEYS } from "../utils/storage";
+import { storageGet, storageSet, STORAGE_KEYS, fetchCronHealth } from "../utils/storage";
+import { CRON_JOBS, jobStaleness, unmatchedOwner } from "../utils/cronHealth";
 import { sendTestPush } from "../utils/push";
 import ScrollFadeEdges from "./ScrollFadeEdges";
 import StatusCard from "./StatusCard";
@@ -159,7 +160,12 @@ export function rerankAutoCategory(newCats, newDetail, cat, log, locks) {
 // MAIN SETTINGS COMPONENT
 // ═══════════════════════════════════════════════════════════
 export default function SeasonSettings({ seasonData, onSave, isCommissioner, commissionerEmail }) {
- var _a = useState("scores"), mode = _a[0], setMode = _a[1];
+ // ?settings=health (the link in a cron failure push) opens straight on
+ // the Health tab; anything else starts on Scores as before.
+ var _a = useState(function () {
+  try { return new URLSearchParams(window.location.search).get("settings") === "health" ? "health" : "scores"; }
+  catch (e) { return "scores"; }
+ }), mode = _a[0], setMode = _a[1];
  var _b = useState(CATEGORY_ORDER[0]), editCat = _b[0], setEditCat = _b[1];
  var _c = useState({}), edits = _c[0], setEdits = _c[1];
  var _d = useState({}), swaps = _d[0], setSwaps = _d[1];
@@ -189,12 +195,28 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
  // than one per mode, since the failure mode and the fix are identical
  // regardless of which one triggered it.
  var _o = useState(""), saveError = _o[0], setSaveError = _o[1];
+ // Settings → Health: null until first loaded; { missing } / { error } /
+ // { byJob } from fetchCronHealth(). Re-fetched each time the tab opens.
+ var _p = useState(null), health = _p[0], setHealth = _p[1];
+ var _q = useState(false), healthLoading = _q[0], setHealthLoading = _q[1];
  var pillsRef = useRef(null);
  // Guards the persist effect below against writing a PREVIOUS season's
  // still-in-memory changelog under a NEW season's storage key. Holds the
  // year whose cache load has actually settled; the persist effect only
  // runs once this matches the year currently being edited.
  var loadedChangelogYearRef = useRef(null);
+
+ useEffect(function () {
+  if (mode !== "health" || !isCommissioner) return undefined;
+  var cancelled = false;
+  setHealthLoading(true);
+  fetchCronHealth(CRON_JOBS.map(function (j) { return j.job; })).then(function (result) {
+   if (cancelled) return;
+   setHealth(result);
+   setHealthLoading(false);
+  });
+  return function () { cancelled = true; };
+ }, [mode, isCommissioner]);
 
  useEffect(function () {
   var onResize = function () { setIsMobile(window.innerWidth < 640); };
@@ -1053,6 +1075,110 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
   return null;
  }
 
+ // ─── Health tab ───
+ function fmtRunTime(iso) {
+  if (!iso) return "—";
+  var d = new Date(iso);
+  var mins = Math.round((Date.now() - d.getTime()) / 60000);
+  var ago = mins < 60 ? mins + "m ago" : mins < 48 * 60 ? Math.round(mins / 60) + "h ago" : Math.round(mins / 1440) + "d ago";
+  return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " (" + ago + ")";
+ }
+
+ function renderHealth() {
+  var intro = (
+   <p style={{ color: theme.dim, fontSize: typeScale.sm, margin: `0 0 ${space.md}px` }}>
+    Every scheduled data job and Refresh-button run, from the cron run log. "Stale" means a
+    scheduled run should have succeeded since the last good one and didn't.
+   </p>
+  );
+  if (!health || (healthLoading && !health.byJob)) {
+   return (
+    <div style={cardStyle}>
+     <h3 style={{ margin: `0 0 ${space.xs}px`, fontSize: 16 }}>{"🩺"} Health</h3>
+     {intro}
+     <p style={{ color: theme.dim, fontSize: 13 }}>Loading…</p>
+    </div>
+   );
+  }
+  if (health.missing || health.error) {
+   return (
+    <div style={cardStyle}>
+     <h3 style={{ margin: `0 0 ${space.xs}px`, fontSize: 16 }}>{"🩺"} Health</h3>
+     <p style={{ color: theme.dim, fontSize: 13, margin: 0 }}>
+      {health.missing
+       ? "No run log yet. Run supabase/phase28_cron_runs.sql in the Supabase SQL editor; runs will show up here from the next cron run."
+       : "Couldn't read the run log (" + health.error + "). If phase28_cron_runs.sql hasn't been run yet, run it in the Supabase SQL editor."}
+     </p>
+    </div>
+   );
+  }
+  var now = new Date();
+  var unmatched = [];
+  var rows = CRON_JOBS.map(function (j) {
+   var entry = health.byJob[j.job] || {};
+   var last = entry.last, lastOk = entry.lastOk;
+   var staleness = jobStaleness(j.schedule, lastOk && lastOk.started_at, now);
+   (lastOk && Array.isArray(lastOk.unmatched) ? lastOk.unmatched : []).forEach(function (u) {
+    unmatched.push({ job: j.job, item: u });
+   });
+   var badge, badgeColor;
+   if (!last) { badge = "No runs yet"; badgeColor = theme.dim; }
+   else if (!last.ok) { badge = staleness === "stale" ? "Failed · stale" : "Failed"; badgeColor = theme.red; }
+   else if (staleness === "stale") { badge = "Stale"; badgeColor = theme.yel; }
+   else { badge = "OK"; badgeColor = theme.grn; }
+   return (
+    <div key={j.job} style={{ padding: `${space.sm}px ${space.md}px`, borderRadius: 8, background: "rgba(51,65,85,0.2)",
+     border: "1px solid " + theme.bdr, fontSize: 12 }}>
+     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: space.sm }}>
+      <span style={{ fontWeight: 700, fontSize: typeScale.base, color: theme.txt }}>{j.label}</span>
+      <span style={{ fontWeight: 700, fontSize: 11, color: badgeColor, flexShrink: 0 }}>{badge}</span>
+     </div>
+     <div style={{ color: theme.dim, marginTop: 2 }}>{j.job} · {j.cadence}</div>
+     <div style={{ color: theme.dim, marginTop: 2 }}>
+      Last run: {last ? fmtRunTime(last.started_at) + (last.trigger === "manual_refresh" ? " · Refresh" : "") : "—"}
+     </div>
+     <div style={{ color: theme.dim, marginTop: 2 }}>Last success: {lastOk ? fmtRunTime(lastOk.started_at) : "—"}</div>
+     {last && !last.ok && last.error && (
+      <div style={{ color: "#fca5a5", marginTop: 2, wordBreak: "break-word" }}>{last.error}</div>
+     )}
+    </div>
+   );
+  });
+  return (
+   <div style={{ display: "flex", flexDirection: "column", gap: space.md }}>
+    <div style={cardStyle}>
+     <h3 style={{ margin: `0 0 ${space.xs}px`, fontSize: 16 }}>{"🩺"} Health</h3>
+     {intro}
+     <div style={{ display: "flex", flexDirection: "column", gap: space.sm }}>{rows}</div>
+    </div>
+    <div style={cardStyle}>
+     <h3 style={{ margin: `0 0 ${space.xs}px`, fontSize: 16 }}>Unmatched picks</h3>
+     <p style={{ color: theme.dim, fontSize: typeScale.sm, margin: `0 0 ${space.md}px` }}>
+      Picks the latest successful run couldn't find in its data source, so they aren't being
+      scored. Usually a spelling or name mismatch; fix the pick in Swap Picks. Only Pro sports,
+      Tennis/Golf/F1 and Country report this so far.
+     </p>
+     {unmatched.length === 0 ? (
+      <p style={{ color: theme.dim, fontSize: 13, margin: 0 }}>None.</p>
+     ) : (
+      <div style={{ display: "flex", flexDirection: "column", gap: space.xs }}>
+       {unmatched.map(function (u, i) {
+        var owner = unmatchedOwner(u.item, members, cats);
+        return (
+         <div key={i} style={{ padding: `${space.sm}px ${space.md}px`, borderRadius: 8, background: "rgba(51,65,85,0.2)",
+          border: "1px solid " + theme.bdr, fontSize: 12, color: theme.txt, wordBreak: "break-word" }}>
+          <b>{u.item.pick}</b> · {u.item.category}{owner ? " · " + owner : ""}
+          <span style={{ color: theme.dim }}> · {u.job}</span>
+         </div>
+        );
+       })}
+      </div>
+     )}
+    </div>
+   </div>
+  );
+ }
+
  // ═══════════════════════════════════════════════════════════
  // MAIN RENDER
  // ═══════════════════════════════════════════════════════════
@@ -1067,6 +1193,7 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
      { id: "locks", label: isMobile ? "Locks" : "Locks (" + Object.keys(locks).length + ")", pending: 0 },
      { id: "paywall", label: isMobile ? "Paywall" : "💰 Paywall", pending: Object.keys(paywallEdits).length },
      { id: "push", label: isMobile ? "Push" : "🔔 Push Test", pending: 0 },
+     { id: "health", label: isMobile ? "Health" : "🩺 Health", pending: 0 },
      { id: "log", label: isMobile ? "Log" : "Log" + (changelog.length ? " (" + changelog.length + ")" : ""), pending: 0 },
     ].map(function (tab) {
      return (
@@ -1105,7 +1232,7 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
    )}
 
    {/* ─── Category pills ─── */}
-   {mode !== "log" && mode !== "paywall" && mode !== "push" && (
+   {mode !== "log" && mode !== "paywall" && mode !== "push" && mode !== "health" && (
     <ScrollFadeEdges scrollRef={pillsRef} fadeColor={theme.bg}>
     <div ref={pillsRef} style={{
      display: "flex", flexWrap: isMobile ? "nowrap" : "wrap",
@@ -1524,6 +1651,9 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
      </div>
     </div>
    )}
+
+   {/* ═══ HEALTH (cron run log, supabase/phase28_cron_runs.sql) ═══ */}
+   {mode === "health" && renderHealth()}
 
    {/* ═══ CHANGE LOG ═══ */}
    {mode === "log" && (

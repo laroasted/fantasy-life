@@ -942,3 +942,34 @@ try {
 }
 }
 
+// ── Settings → Health: cron run log (supabase/phase28_cron_runs.sql) ──
+// Per job: the latest run (any outcome) and the latest successful run,
+// two tiny indexed queries each, all in parallel. Commissioner-only via
+// RLS; anyone else just gets zero rows. Returns { missing: true } if the
+// table hasn't been created yet, so the Health tab can say "run phase28
+// SQL" instead of erroring.
+export async function fetchCronHealth(jobs) {
+ var cols = 'job, trigger, started_at, finished_at, ok, http_status, summary, unmatched, error';
+ try {
+  var results = await Promise.all(jobs.map(function (job) {
+   return Promise.all([
+    supabase.from('cron_runs').select(cols).eq('job', job).order('started_at', { ascending: false }).limit(1),
+    supabase.from('cron_runs').select(cols).eq('job', job).eq('ok', true).order('started_at', { ascending: false }).limit(1),
+   ]);
+  }));
+  var byJob = {};
+  for (var i = 0; i < jobs.length; i++) {
+   var last = results[i][0], lastOk = results[i][1];
+   var err = last.error || lastOk.error;
+   if (err) {
+    var msg = err.message || '';
+    if (err.code === '42P01' || err.code === 'PGRST205' || (/cron_runs/.test(msg) && /(does not exist|schema cache)/i.test(msg))) return { missing: true };
+    return { error: msg || 'Could not read cron_runs' };
+   }
+   byJob[jobs[i]] = { last: (last.data || [])[0] || null, lastOk: (lastOk.data || [])[0] || null };
+  }
+  return { byJob: byJob };
+ } catch (e) {
+  return { error: e.message || 'Could not read cron_runs' };
+ }
+}

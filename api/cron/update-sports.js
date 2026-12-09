@@ -1203,3 +1203,7 @@ module.exports.classifyRound = classifyRound;
 module.exports.computePlayoffTier = computePlayoffTier;
 module.exports.buildPlayoffRoundRows = buildPlayoffRoundRows;
 module.exports.fetchTeamPostseasonGames = fetchTeamPostseasonGames;
+
+// Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
+// it wraps the export and keeps every helper attached to it above.
+module.exports = require('../_lib/cronRuns').withRunLog('update-sports', module.exports);
