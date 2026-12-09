@@ -20,6 +20,7 @@
 // ?action=unsubscribe, ?action=test.
 const { createClient } = require('@supabase/supabase-js');
 const { sendPushToAllSubscribers, sendPushToMember, isAllowedPushEndpoint } = require('./_lib/push');
+const { runWeeklyDigest } = require('./_lib/weeklyDigest');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -204,6 +205,24 @@ async function handleTest(req, res, supabase) {
   return res.status(200).json(result);
 }
 
+// Monday-morning digest (api/_lib/weeklyDigest.js) — hit by vercel.json's
+// "weekly-digest" schedule (a POST path target, so it arrives with the
+// same CRON_SECRET bearer every scheduled path gets) and by hand for
+// testing. Optional JSON body: { memberId } to target one member,
+// { dryRun: true } to see the would-be pushes without sending.
+async function handleWeeklyDigest(req, res, supabase) {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const memberId = typeof body.memberId === 'string' && body.memberId ? body.memberId : null;
+  try {
+    const result = await runWeeklyDigest(supabase, { memberId, dryRun: body.dryRun === true });
+    if (result.skipped) console.log(`weekly-digest: skipped (${result.skipped})`);
+    return res.status(200).json(result);
+  } catch (err) {
+    console.error('weekly-digest failed:', err.message);
+    return res.status(500).json({ error: 'Weekly digest failed' });
+  }
+}
+
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed, use POST' });
@@ -212,9 +231,9 @@ module.exports = async function handler(req, res) {
   const { action } = req.query;
 
   // Checked before the shared SUPABASE_SERVICE_KEY check (not after) so
-  // an unauthenticated caller to the privileged test action always sees
+  // an unauthenticated caller to a privileged CRON_SECRET action always sees
   // a plain 401, never a 500 that leaks env config state.
-  if (action === 'test') {
+  if (action === 'test' || action === 'weekly-digest') {
     const authHeader = req.headers['authorization'];
     const cronSecret = process.env.CRON_SECRET;
     if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
@@ -234,6 +253,7 @@ module.exports = async function handler(req, res) {
     case 'notify-turn': return handleNotifyTurn(req, res, supabase);
     case 'test-member': return handleTestMember(req, res, supabase);
     case 'test': return handleTest(req, res, supabase);
+    case 'weekly-digest': return handleWeeklyDigest(req, res, supabase);
     default: return res.status(404).json({ error: 'Unknown push action' });
   }
 };

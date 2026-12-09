@@ -18,6 +18,8 @@ var PAYWALL_BLUR_STYLE = { filter: "blur(5px)", userSelect: "none" };
 // ─── Competition-style ranking: tied scores share a rank, and the next
 // distinct score skips ahead by the number tied (1, 2, 2, 4 — not 1, 2, 2,
 // 3). `sortedArr` must already be sorted by scoreOf() descending.
+// Mirrored (with overallStandings below) in api/_lib/weeklyDigest.js for the
+// Monday digest push; keep the two in sync.
 function withRanks(sortedArr, scoreOf) {
  var out = [];
  var rank = 0, lastScore = null;
