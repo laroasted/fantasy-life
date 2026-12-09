@@ -513,6 +513,9 @@ describe("noise filter, RT by IMDb id, deletions", () => {
     // Duplicate TMDB entries for one film, both $0 on TMDB.
     620: { title: "Foo", date: "2026-05-08", revenue: 0, imdb: null, types: [4] },
     621: { title: "Foo: Extended", date: "2026-05-15", revenue: 0, imdb: "tt0000621", types: [3] },
+    // Duplicate noise entries: neither has a theatrical release.
+    622: { title: "Bar", date: "2026-06-05", revenue: 0, imdb: null, types: [4] },
+    623: { title: "Bar: Special Cut", date: "2026-06-12", revenue: 0, imdb: null, types: [] },
   };
   const CAST = { 1001: [601, 602, 603, 604, 605, 606, 607, 608, 609, 610, 611], 1002: [612] };
   // OMDb by IMDb id; title + year only for films without one.
@@ -694,6 +697,22 @@ describe("noise filter, RT by IMDb id, deletions", () => {
       expect(rows[0]).toMatchObject({ box_office: 40, rotten_tom: 50, score: 20 });
       expect(pick("alice").metric).toBe(20);
     });
+  });
+
+  test("a stale noise row stored under a duplicate title is cleaned up too", async () => {
+    CAST.__saved = CAST[1001];
+    CAST[1001] = [601, 622, 623];
+    global.__fakeDb.tables.film_entries.push({ id: 40, pick_id: 1, title: "Bar", release_date: "06-05-26", box_office: 0, rotten_tom: 0, score: 0, note: null });
+    try {
+      await runCron();
+    } finally {
+      CAST[1001] = CAST.__saved;
+      delete CAST.__saved;
+    }
+    const titles = titlesFor(1);
+    expect(titles).not.toContain("Bar");
+    expect(titles).not.toContain("Bar: Special Cut");
+    expect(titles).toContain("Big Movie");
   });
 
   test("a film the commissioner deleted in Settings is not re-imported", async () => {

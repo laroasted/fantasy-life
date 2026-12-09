@@ -1017,7 +1017,10 @@ async function handler(req, res) {
         var hasStoredBO = storedBO > 0;
         if (boMillions === 0 && !hasStoredBO && (noTheatricalRelease || film.titleNoise)) {
           console.log('    Filtered out ' + (noTheatricalRelease ? 'credit with no theatrical release' : 'non-theatrical title') + ' and no box office: "' + film.title + '"');
-          filteredNoiseTitles.push(film.title.toLowerCase());
+          // Its duplicate titles too: a stale row stored under one of them
+          // is the same noise credit (locked rows and rows with box office
+          // are still never removed).
+          filmTitles.forEach(function(t) { filteredNoiseTitles.push(String(t).toLowerCase()); });
           continue;
         }
 
