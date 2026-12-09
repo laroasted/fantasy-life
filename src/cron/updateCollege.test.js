@@ -10,6 +10,8 @@ const college = require('../../api/cron/update-college');
 
 const {
   matchTeam,
+  resolveCollegeTeamById,
+  isExactCollegeMatch,
   NAME_ALIASES,
   parseRanks,
   assignBasePointsWithTiebreaker,
@@ -53,7 +55,7 @@ describe('parseRanks (AP poll fixture)', () => {
 
   test('rebuilds "Location Mascot" displayName (ESPN rankings omit it)', () => {
     expect(teams[0]).toEqual({
-      rank: 1, teamName: 'Buckeyes', displayName: 'Ohio State Buckeyes', location: 'Ohio State',
+      id: '7', rank: 1, teamName: 'Buckeyes', displayName: 'Ohio State Buckeyes', location: 'Ohio State',
       nickname: 'Ohio State', abbreviation: 'OSU', apPoints: 1550,
     });
     expect(teams).toHaveLength(11);
@@ -104,6 +106,57 @@ describe('matchTeam (update-college.js)', () => {
   test('mascot fallback only runs after every exact match fails', () => {
     expect(matchTeam('Buckeyes', ranked)?.abbreviation).toBe('OSU');
     expect(matchTeam('Red Raiders', ranked)?.abbreviation).toBe('TTU');
+  });
+});
+
+describe('stored espn_team ids (roadmap 6b)', () => {
+  const ranked = parseRanks(apRankings.rankings[0].ranks);
+  const full = [
+    { id: '7', teamName: 'Buckeyes', displayName: 'Ohio State Buckeyes', location: 'Ohio State', nickname: 'Ohio State', abbreviation: 'OSU' },
+    { id: '251', teamName: 'Longhorns', displayName: 'Texas Longhorns', location: 'Texas', nickname: 'Texas', abbreviation: 'TEX' },
+    { id: '2641', teamName: 'Red Raiders', displayName: 'Texas Tech Red Raiders', location: 'Texas Tech', nickname: 'Texas Tech', abbreviation: 'TTU' },
+    { id: '193', teamName: 'RedHawks', displayName: 'Miami (OH) RedHawks', location: 'Miami', nickname: 'Miami (OH)', abbreviation: 'M-OH' },
+    { id: '2390', teamName: 'Hurricanes', displayName: 'Miami Hurricanes', location: 'Miami', nickname: 'Miami', abbreviation: 'MIA' },
+  ];
+  beforeEach(() => { jest.spyOn(console, 'warn').mockImplementation(() => {}); });
+
+  test('an id that agrees with the pick resolves, even for an unranked team', () => {
+    const pick = { pick: 'Texas Longhorns', external_id: '251', external_source: 'espn_team' };
+    expect(resolveCollegeTeamById(pick, full, ranked, 'NCAAF')?.id).toBe('251');
+  });
+
+  test('an id naming a different school is rejected (falls back to name)', () => {
+    const pick = { pick: 'Texas', external_id: '2641', external_source: 'espn_team' };
+    expect(resolveCollegeTeamById(pick, full, ranked, 'NCAAF')).toBeNull();
+    expect(console.warn).toHaveBeenCalled();
+  });
+
+  test('a mascot-only pick keeps an id only if the whole list resolves it to that team', () => {
+    const huskies = [
+      { id: '9', teamName: 'Huskies', displayName: 'Washington Huskies', location: 'Washington', nickname: 'Washington', abbreviation: 'WASH' },
+      { id: '41', teamName: 'Huskies', displayName: 'UConn Huskies', location: 'UConn', nickname: 'UConn', abbreviation: 'CONN' },
+    ];
+    expect(resolveCollegeTeamById({ pick: 'Huskies', external_id: '41', external_source: 'espn_team' }, huskies, null, 'NCAAB')).toBeNull();
+    expect(resolveCollegeTeamById({ pick: 'Huskies', external_id: '9', external_source: 'espn_team' }, huskies, null, 'NCAAB')?.id).toBe('9');
+  });
+
+  test('no id, other source, or unknown id → null', () => {
+    expect(resolveCollegeTeamById({ pick: 'Texas' }, full, ranked, 'NCAAF')).toBeNull();
+    expect(resolveCollegeTeamById({ pick: 'Texas', external_id: '251', external_source: 'tmdb_person' }, full, ranked, 'NCAAF')).toBeNull();
+    expect(resolveCollegeTeamById({ pick: 'Texas', external_id: '99999', external_source: 'espn_team' }, full, ranked, 'NCAAF')).toBeNull();
+  });
+
+  test('without the full list, the AP list is used and a missing id is not treated as unranked', () => {
+    expect(resolveCollegeTeamById({ pick: 'Ohio State', external_id: '7', external_source: 'espn_team' }, null, ranked, 'NCAAF')?.displayName).toBe('Ohio State Buckeyes');
+    expect(resolveCollegeTeamById({ pick: 'Texas', external_id: '251', external_source: 'espn_team' }, null, ranked, 'NCAAF')).toBeNull();
+  });
+
+  test('backfill only on a unique full-name or school-name match', () => {
+    expect(isExactCollegeMatch('Texas', matchTeam('Texas', full), full)).toBe(true);
+    expect(isExactCollegeMatch('Texas Longhorns', matchTeam('Texas Longhorns', full), full)).toBe(true);
+    expect(isExactCollegeMatch('Miami', matchTeam('Miami', full), full)).toBe(false); // two schools have location "Miami"
+    expect(isExactCollegeMatch('TTU', matchTeam('TTU', full), full)).toBe(false); // abbreviation only
+    expect(isExactCollegeMatch('Longhorns', matchTeam('Longhorns', full), full)).toBe(false); // mascot fallback
   });
 });
 

@@ -72,6 +72,7 @@
 const { createClient } = require('@supabase/supabase-js');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveOscarNight, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
+const { selectPicks, storedIdFor, namesAgree, createBackfiller } = require('../_lib/externalIds');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -707,6 +708,11 @@ const NAME_ALIASES = {
   'Columbus Crew': 'Columbus',
   'Vancouver': 'Vancouver Whitecaps',
   'Philadelphia Union': 'Philadelphia',
+  // Draft dropdown names ESPN spells differently (roadmap 6b; were
+  // test.todo in src/cron/updateSports.test.js). "Montreal" needs no alias:
+  // matchTeam folds accents, so it matches "CF Montréal".
+  'Sporting KC': 'Sporting Kansas City',
+  'D-backs': 'Diamondbacks',            // MLB "ARI D-backs" strips to "D-backs"
 };
  
 // ── Lock helper ──
@@ -724,36 +730,87 @@ function stripPickPrefix(pickName) {
   return pickName.trim().replace(/^[A-Z]{2,4}\s+/, '');
 }
  
-function matchTeam(pickName, espnTeams) {
+// Lowercase with accents folded, so "Montreal" matches ESPN's "CF Montréal".
+function foldName(s) {
+  return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
+// Search terms for a pick, most specific first: alias of the original,
+// alias of the stripped name, stripped, original.
+function matchTerms(pickName) {
   const pick = pickName.trim();
   const stripped = stripPickPrefix(pick); // FIX 1
- 
-  // Build search terms: alias of original, alias of stripped, stripped, original
   const terms = [];
   if (NAME_ALIASES[pick])     terms.push(NAME_ALIASES[pick]);
   if (NAME_ALIASES[stripped]) terms.push(NAME_ALIASES[stripped]);
   if (stripped !== pick)      terms.push(stripped);
   terms.push(pick);
- 
-  for (const term of terms) {
-    const lower = term.toLowerCase();
+  return terms;
+}
+
+function matchTeam(pickName, espnTeams) {
+  for (const term of matchTerms(pickName)) {
+    const lower = foldName(term);
     // 1. Exact teamName match
-    const exact = espnTeams.find(t => t.teamName.toLowerCase() === lower);
+    const exact = espnTeams.find(t => foldName(t.teamName) === lower);
     if (exact) return exact;
     // 2. displayName/teamName contains, or location exact
     const contains = espnTeams.find(t =>
-      t.displayName.toLowerCase().includes(lower) ||
-      t.teamName.toLowerCase().includes(lower) ||
-      t.location.toLowerCase() === lower
+      foldName(t.displayName).includes(lower) ||
+      foldName(t.teamName).includes(lower) ||
+      foldName(t.location) === lower
     );
     if (contains) return contains;
     // 3. Abbreviation match
-    const abbr = espnTeams.find(t => t.abbreviation.toLowerCase() === lower);
+    const abbr = espnTeams.find(t => foldName(t.abbreviation) === lower);
     if (abbr) return abbr;
   }
   return null;
 }
- 
+
+// True when a name match is safe to record as the pick's external id: one
+// of the pick's terms equals the team's full or short name exactly, and no
+// other team in the list shares that name. Substring, location and
+// abbreviation matches don't count.
+function isExactTeamMatch(pickName, team, espnTeams) {
+  if (!team) return false;
+  return matchTerms(pickName).some((term) => {
+    const lower = foldName(term);
+    const field = ['displayName', 'teamName'].find((f) => foldName(team[f]) === lower);
+    if (!field) return false;
+    return espnTeams.filter((t) => foldName(t[field]) === lower).length === 1;
+  });
+}
+
+// The stored id is member-supplied and survives a pick rename in Settings,
+// so a team found by id must still agree with the pick's text: either the
+// names are equal, or name matching against the WHOLE league list lands on
+// this same team. (Matching against [team] alone would let a substring
+// pass: a pick renamed to "New York" would keep a Red Bulls id even though
+// the league list resolves it to NYCFC.)
+function teamAgreesWithPick(pickName, team, espnTeams) {
+  return namesAgree(pickName, [team.displayName, team.teamName, team.location + ' ' + team.teamName])
+    || matchTeam(pickName, espnTeams) === team;
+}
+
+// Resolve one pick row to an ESPN team: by its stored espn_team id when it
+// has one that is in this league's list and agrees with the pick name,
+// otherwise by name. espn_team ids are only unique within a league, and
+// `espnTeams` is the pick's own league, so the id lookup is scoped by
+// category. Returns { team, via: 'id' | 'name' | null, exact }.
+function resolveTeamForPick(pick, espnTeams, league) {
+  const storedId = storedIdFor(pick, 'espn_team');
+  if (storedId) {
+    const byId = espnTeams.find((t) => String(t.id) === storedId);
+    if (byId && teamAgreesWithPick(pick.pick, byId, espnTeams)) return { team: byId, via: 'id', exact: true };
+    console.warn(` ${league}: stored espn_team ${storedId} for "${pick.pick}" ` +
+      (byId ? `is "${byId.displayName}", which doesn't match the pick` : 'is not in this league\'s standings') +
+      ' — matching by name instead');
+  }
+  const team = matchTeam(pick.pick, espnTeams);
+  return { team, via: team ? 'name' : null, exact: isExactTeamMatch(pick.pick, team, espnTeams) };
+}
+
 async function fetchESPNStandings(league, config) {
   try {
     const res = await fetch(config.url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
@@ -934,11 +991,10 @@ module.exports = async function handler(req, res) {
       && !(config.extendBaseToOscarNight && oscarNightExtension);
     if (baseFrozen) console.log(` ${league}: Offseason — base frozen, bonus still evaluated`);
 
-    const { data: picks, error: pickErr } = await supabase
-      .from('picks')
-      .select('id, member_id, pick, base, bonus')
-      .eq('season_year', seasonYear)
-      .eq('category', league);
+    const { data: picks, error: pickErr, hasExternalColumns } = await selectPicks(
+      supabase, 'id, member_id, pick, base, bonus',
+      (q) => q.eq('season_year', seasonYear).eq('category', league),
+    );
 
     if (pickErr || !picks || picks.length === 0) {
       results[league] = { status: 'skipped', reason: 'no picks' };
@@ -948,10 +1004,15 @@ module.exports = async function handler(req, res) {
     const espnTeams = await fetchESPNStandings(league, config);
     if (!espnTeams) { results[league] = { status: 'skipped', reason: 'no ESPN data' }; continue; }
 
+    // Stored external ids first (roadmap 6b), name matching as the
+    // fallback; an exact, unambiguous name match records its id for later
+    // runs (only when the pick has none — see api/_lib/externalIds.js).
+    const backfiller = createBackfiller(supabase, { enabled: hasExternalColumns, job: 'update-sports' });
     const matched = [], unmatched = [];
     for (const pick of picks) {
-      const espnTeam = matchTeam(pick.pick, espnTeams);
+      const { team: espnTeam, via, exact } = resolveTeamForPick(pick, espnTeams, league);
       if (espnTeam) {
+        if (via === 'name' && exact && espnTeam.id) await backfiller.backfill(pick, espnTeam.id, 'espn_team');
         matched.push({ ...pick, espnTeam: espnTeam.displayName, espnTeamId: espnTeam.id, record: espnTeam.record, metric: espnTeam.metric });
       } else {
         unmatched.push(pick.pick);
@@ -1194,6 +1255,8 @@ module.exports.ESPN_LEAGUES = ESPN_LEAGUES;
 // Pure scoring helpers, attached for the Jest tests in src/cron/ (no
 // network). The default export above stays the cron handler.
 module.exports.matchTeam = matchTeam;
+module.exports.isExactTeamMatch = isExactTeamMatch;
+module.exports.resolveTeamForPick = resolveTeamForPick;
 module.exports.stripPickPrefix = stripPickPrefix;
 module.exports.NAME_ALIASES = NAME_ALIASES;
 module.exports.parseEntry = parseEntry;

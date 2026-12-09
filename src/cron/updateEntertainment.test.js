@@ -22,9 +22,11 @@ function createFakeDb(tables) {
     let payload = null;
     let single = null; // "single" | "maybe"
     let limitN = null;
+    let selectCols = "";
     const eqs = {};
     const q = {
-      select() { return q; },
+      select(cols) { if (op === "select") selectCols = String(cols || ""); return q; },
+      is(col, val) { filters.push((r) => (r[col] === undefined ? null : r[col]) === val); return q; },
       eq(col, val) { eqs[col] = val; filters.push((r) => r[col] === val); return q; },
       gt(col, val) { filters.push((r) => Number(r[col]) > val); return q; },
       ilike(col, val) { filters.push((r) => String(r[col]).toLowerCase() === String(val).toLowerCase()); return q; },
@@ -51,6 +53,13 @@ function createFakeDb(tables) {
       if (op === "delete") {
         tables[table] = rows.filter((r) => !match(r));
         return { data: null, error: null };
+      }
+      // phase26 not applied: any read or write naming the new columns fails
+      // the way PostgREST does for an unknown column.
+      const missingCol = { code: "42703", message: "column picks.external_id does not exist" };
+      if (table === "picks" && tables.__noExternalColumns
+        && ((op === "select" && /external_id/.test(selectCols)) || (op === "update" && payload && "external_id" in payload))) {
+        return { data: null, error: missingCol };
       }
       if (op === "update") {
         const hit = rows.filter(match);
@@ -107,7 +116,12 @@ function installFetch(overrides) {
       const id = PEOPLE[u.searchParams.get("query")];
       return jsonResponse(200, { results: id ? [{ id, name: u.searchParams.get("query") }] : [] });
     }
-    let m = u.pathname.match(/\/person\/(\d+)\/movie_credits$/);
+    let m = u.pathname.match(/\/person\/(\d+)$/);
+    if (m) {
+      const name = Object.keys(PEOPLE).find((k) => String(PEOPLE[k]) === m[1]);
+      return name ? jsonResponse(200, { id: Number(m[1]), name, also_known_as: [] }) : jsonResponse(404, {});
+    }
+    m = u.pathname.match(/\/person\/(\d+)\/movie_credits$/);
     if (m) return jsonResponse(200, { cast: CREDITS[m[1]] || [] });
     m = u.pathname.match(/\/movie\/(\d+)$/);
     if (m) return jsonResponse(200, { revenue: REVENUE[m[1]] || 0 });
@@ -208,6 +222,75 @@ test("a real zero from TMDB is still scored as zero", async () => {
   expect(film("Big Movie")).toMatchObject({ box_office: 0, score: 0 });
   expect(pick("alice").base).toBe(1);
   expect(pick("bob").base).toBe(2);
+});
+
+describe("stored TMDB person ids (roadmap 6b)", () => {
+  const searched = () => global.fetch.mock.calls.map((c) => String(c[0])).filter((u) => u.includes("/search/person"));
+  beforeEach(() => { jest.spyOn(console, "warn").mockImplementation(() => {}); });
+
+  test("a stored id that agrees with the pick is used instead of a name search", async () => {
+    Object.assign(pick("alice"), { external_id: "1001", external_source: "tmdb_person" });
+    installFetch();
+    await runCron();
+    expect(searched().some((u) => u.includes("Star%20One"))).toBe(false);
+    expect(film("Big Movie")).toMatchObject({ score: 80 });
+    expect(pick("alice").base).toBe(2);
+  });
+
+  test("a stored id for someone else falls back to the name, and is never overwritten", async () => {
+    // Alice's pick says "Star One" but carries Star Two's id (e.g. the pick
+    // was renamed in Settings after the draft).
+    Object.assign(pick("alice"), { external_id: "1002", external_source: "tmdb_person" });
+    installFetch();
+    await runCron();
+    expect(searched().some((u) => u.includes("Star%20One"))).toBe(true);
+    expect(film("Big Movie")).toMatchObject({ score: 80 }); // Star One's film, not Star Two's
+    expect(pick("alice").base).toBe(2);
+    expect(pick("alice").external_id).toBe("1002");
+  });
+
+  test("a stored id TMDB can't load falls back to the name", async () => {
+    Object.assign(pick("alice"), { external_id: "424242", external_source: "tmdb_person" });
+    installFetch();
+    await runCron();
+    expect(film("Big Movie")).toMatchObject({ score: 80 });
+    expect(pick("alice").base).toBe(2);
+  });
+
+  test("an exact, unambiguous name match records the id on a pick that has none", async () => {
+    installFetch();
+    await runCron();
+    expect(pick("alice")).toMatchObject({ external_id: "1001", external_source: "tmdb_person" });
+    expect(pick("bob")).toMatchObject({ external_id: "1002", external_source: "tmdb_person" });
+  });
+
+  test("a fuzzy (first-result) match is used for scoring but not recorded", async () => {
+    installFetch((url) => (url.includes("/search/person") && url.includes("Star%20One")
+      ? jsonResponse(200, { results: [{ id: 1001, name: "Star Onesie" }] }) : null));
+    await runCron();
+    expect(film("Big Movie")).toMatchObject({ score: 80 });
+    expect(pick("alice").external_id).toBeUndefined();
+    expect(pick("bob").external_id).toBe("1002");
+  });
+
+  test("two exact-name results are ambiguous: scored as before, not recorded", async () => {
+    installFetch((url) => (url.includes("/search/person") && url.includes("Star%20One")
+      ? jsonResponse(200, { results: [{ id: 1001, name: "Star One" }, { id: 9999, name: "Star One" }] }) : null));
+    await runCron();
+    expect(pick("alice").base).toBe(2);
+    expect(pick("alice").external_id).toBeUndefined();
+  });
+
+  test("phase26 not applied: picks are re-read without the new columns and scored as before", async () => {
+    global.__fakeDb.tables.__noExternalColumns = true;
+    installFetch();
+    const res = await runCron();
+    expect(res.statusCode).toBe(200);
+    expect(res.body.results.Actor.status).toBe("updated");
+    expect(film("Big Movie")).toMatchObject({ score: 80 });
+    expect(pick("alice").base).toBe(2);
+    expect(pick("alice").external_id).toBeUndefined();
+  });
 });
 
 describe("lookup helpers", () => {

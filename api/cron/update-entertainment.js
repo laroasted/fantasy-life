@@ -94,6 +94,7 @@ const { createClient } = require('@supabase/supabase-js');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, parseInfoboxDate } = require('../_lib/fantasyYear');
 const { applyRowLocks } = require('../_lib/rowLocks');
+const { selectPicks, storedIdFor, namesAgree, createBackfiller } = require('../_lib/externalIds');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -180,16 +181,18 @@ async function mapWithConcurrency(items, limit, fn) {
 // handler's sequential per-pick loop, in the same order as before, so a
 // sibling borrow sees exactly the rows it used to.
 async function prefetchPickLookups(pick, FY_START, FY_END) {
-  var personId = await findPersonId(pick.pick);
+  var person = await resolvePerson(pick);
+  var personId = person.personId;
   if (!personId) return { personId: null };
+  var backfillId = person.backfillId || null;
   var filmFetch = await getActorFilms(personId, FY_START, FY_END, pick.pick);
-  if (filmFetch.failed) return { personId: personId, filmFetch: filmFetch };
+  if (filmFetch.failed) return { personId: personId, backfillId: backfillId, filmFetch: filmFetch };
   var filmLookups = await mapWithConcurrency(filmFetch.films, FILM_CONCURRENCY, async function(film) {
     var releaseYear = film.releaseDate.split('-')[0];
     var both = await Promise.all([getBoxOffice(film.tmdbId), getRTScore(film.title, releaseYear)]);
     return { boFetched: both[0], rtFetched: both[1] };
   });
-  return { personId: personId, filmFetch: filmFetch, filmLookups: filmLookups };
+  return { personId: personId, backfillId: backfillId, filmFetch: filmFetch, filmLookups: filmLookups };
 }
  
 // ─── Non-theatrical patterns ────────────────────────────────────────────────
@@ -500,21 +503,62 @@ function resolveOscarBonusForPick(pickName, categoryResults) {
   return labels.length > 0 ? { tier: total, label: labels.join(' | ') } : null;
 }
  
-async function findPersonId(name) {
+// TMDB person search by name. Picks the result whose name equals the pick
+// (case-insensitive), else the first result: that fuzzy fallback can land on
+// a real but wrong person, which is why a stored tmdb_person id is used
+// first when the pick has one (resolvePerson below). `unambiguous` is true
+// only for an exact name match no other result shares; only those are
+// recorded back to the pick as its id.
+async function findPersonMatch(name) {
   try {
     var url = TMDB_BASE + '/search/person?api_key=' + TMDB_API_KEY + '&query=' + encodeURIComponent(name);
     var res = await fetchWithRetry(url);
     if (!res.ok) return null;
     var data = await res.json();
     if (!data.results || data.results.length === 0) return null;
-    var exact = data.results.find(function(p) { return p.name.toLowerCase() === name.toLowerCase(); });
-    return exact ? exact.id : data.results[0].id;
+    var lower = name.toLowerCase();
+    var exacts = data.results.filter(function(p) { return (p.name || '').toLowerCase() === lower; });
+    if (exacts.length > 0) return { id: exacts[0].id, exact: true, unambiguous: exacts.length === 1 };
+    console.warn('  No exact TMDB name match for "' + name + '"; using first result "' + data.results[0].name + '" (' + data.results[0].id + ')');
+    return { id: data.results[0].id, exact: false, unambiguous: false };
   } catch (err) {
     console.error('  TMDB search error for "' + name + '":', err.message);
     return null;
   }
 }
- 
+
+// One TMDB person by id: { id, name, also_known_as } or null on any failure.
+async function fetchPersonById(personId) {
+  try {
+    var res = await fetchWithRetry(TMDB_BASE + '/person/' + encodeURIComponent(personId) + '?api_key=' + TMDB_API_KEY);
+    if (!res.ok) return null;
+    var data = await res.json();
+    return data && data.id ? data : null;
+  } catch (err) {
+    console.error('  TMDB person lookup error for ' + personId + ':', err.message);
+    return null;
+  }
+}
+
+// Stored tmdb_person id first (roadmap 6b), checked against the pick name
+// (and TMDB's also_known_as, for a renamed person) because the id is
+// member-supplied and survives a pick rename in Settings; name search
+// otherwise, exactly as before. Returns { personId, via, backfillId }.
+async function resolvePerson(pick) {
+  var storedId = storedIdFor(pick, 'tmdb_person');
+  if (storedId) {
+    var person = await fetchPersonById(storedId);
+    if (person && namesAgree(pick.pick, [person.name].concat(person.also_known_as || []))) {
+      return { personId: person.id, via: 'id', backfillId: null };
+    }
+    console.warn('  Stored tmdb_person ' + storedId + ' for "' + pick.pick + '" ' +
+      (person ? 'is "' + person.name + '", which doesn\'t match the pick' : 'could not be loaded') + ' — searching by name instead');
+  }
+  var match = await findPersonMatch(pick.pick);
+  if (!match) return { personId: null, via: null, backfillId: null };
+  return { personId: match.id, via: 'name', backfillId: !storedId && match.unambiguous ? match.id : null };
+}
+
 function escapeRegExp(str) { return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
 async function getActorFilms(personId, FY_START, FY_END, actorName) {
@@ -754,8 +798,12 @@ async function handler(req, res) {
   for (var category of ['Actor', 'Actress']) {
     console.log('  Processing ' + category + '...');
 
-    var { data: picks, error: pickErr } = await supabase.from('picks').select('id, member_id, pick, base, bonus').eq('season_year', seasonYear).eq('category', category);
+    var pickRead = await selectPicks(supabase, 'id, member_id, pick, base, bonus', function(q) { return q.eq('season_year', seasonYear).eq('category', category); });
+    var picks = pickRead.data, pickErr = pickRead.error;
     if (pickErr || !picks || picks.length === 0) { results[category] = { status: 'skipped', reason: 'no picks' }; continue; }
+    // Records an exact, unambiguous name match's TMDB id on a pick that has
+    // none (api/_lib/externalIds.js). Sequential, in the per-pick loop below.
+    var backfiller = createBackfiller(supabase, { enabled: pickRead.hasExternalColumns, job: 'update-entertainment' });
 
     var oscarCategoryResults = oscarWikitext ? computeOscarCategoryResults(oscarWikitext, OSCAR_CATEGORIES[category]) : [];
 
@@ -776,6 +824,7 @@ async function handler(req, res) {
       console.log('  ' + pick.member_id + ': ' + actorName);
  
       var personId = pickLookup.personId;
+      if (personId && pickLookup.backfillId) await backfiller.backfill(pick, pickLookup.backfillId, 'tmdb_person');
       if (!personId) {
         console.log('    Could not find "' + actorName + '" on TMDB');
         var { data: existingFilms, error: existingFilmsErr } = await supabase.from('film_entries').select('score').eq('pick_id', pick.id);
@@ -1123,6 +1172,7 @@ module.exports.getRTScore = getRTScore;
 module.exports.resolveFilmValue = resolveFilmValue;
 module.exports.assignBasePointsWithTiebreaker = assignBasePointsWithTiebreaker;
 module.exports.mapWithConcurrency = mapWithConcurrency;
+module.exports.resolvePerson = resolvePerson;
 // Test hook: run with different concurrency (1/1 = the old one-at-a-time order).
 module.exports.setConcurrency = function(picks, films) { PICK_CONCURRENCY = picks; FILM_CONCURRENCY = films; };
 
