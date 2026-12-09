@@ -242,8 +242,9 @@ must fit under the 12-function cap (see item 3).
   `clientsClaim()` fired `controllerchange`, which reloaded the page.
   Fixed in #122 (reload only when an existing worker is replaced).
 - Cache OMDb results for films released more than ~60 days ago (deferred
-  from 2d; 2d's per-job cooldowns already cap Refresh to one entertainment
-  run per 24h).
+  from 2d). 2d's cooldown limits Refresh to one *successful* entertainment
+  run per 24h; a failed run sets no cooldown, so repeated Refreshes after
+  failures can still spend OMDb calls. The cache would close that gap.
 - Billboard reports no unmatched picks: a pick that didn't chart looks
   the same as a misspelled one. Musician and Stock don't use stored ids
   (chart rows have no MusicBrainz id; a Stock id is its ticker).
