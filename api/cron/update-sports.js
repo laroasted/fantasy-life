@@ -1190,3 +1190,7 @@ module.exports = async function handler(req, res) {
 // lightweight substring filter over this same fetched list instead.
 module.exports.fetchESPNStandings = fetchESPNStandings;
 module.exports.ESPN_LEAGUES = ESPN_LEAGUES;
+
+// Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
+// it wraps the export and keeps every helper attached to it above.
+module.exports = require('../_lib/cronRuns').withRunLog('update-sports', module.exports);

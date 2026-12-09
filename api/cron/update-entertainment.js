@@ -1044,3 +1044,7 @@ module.exports = handler;
 module.exports.getBoxOffice = getBoxOffice;
 module.exports.getRTScore = getRTScore;
 module.exports.resolveFilmValue = resolveFilmValue;
+
+// Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
+// it wraps the export and keeps every helper attached to it above.
+module.exports = require('../_lib/cronRuns').withRunLog('update-entertainment', module.exports);

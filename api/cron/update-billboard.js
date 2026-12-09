@@ -1030,3 +1030,7 @@ module.exports = async function handler(req, res) {
   if (failedDates.length > 0) console.log('⚠ Failed: ' + failedDates.join(', '));
   return res.status(200).json(summary);
 };
+
+// Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
+// it wraps the export and keeps every helper attached to it above.
+module.exports = require('../_lib/cronRuns').withRunLog('update-billboard', module.exports);

@@ -1747,3 +1747,7 @@ function bonusConfigFor(league, seasonYear) {
 // Exported for local unit testing of the pure math core (see
 // scripts/test-projections-math.js) — not used by the Vercel handler.
 module.exports.__testing = { rankIntoTierBonus, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
+
+// Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
+// it wraps the export and keeps every helper attached to it above.
+module.exports = require('../_lib/cronRuns').withRunLog('update-projections', module.exports);

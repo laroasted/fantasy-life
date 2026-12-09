@@ -262,3 +262,7 @@ module.exports = async function handler(req, res) {
   console.log('\n✅ Updated ' + updated + '/' + priceResults.length + ' stock scores');
   return res.status(200).json({ message: 'Updated ' + updated + '/' + priceResults.length + ' stock scores', season: seasonYear, timestamp: new Date().toISOString(), rankings: rankings });
 };
+
+// Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
+// it wraps the export and keeps every helper attached to it above.
+module.exports = require('../_lib/cronRuns').withRunLog('update-stocks', module.exports);

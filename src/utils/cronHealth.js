@@ -1,0 +1,70 @@
+// Settings → Health: which crons exist, when they're expected to run, and
+// whether each one's last successful run is recent enough. Pure functions,
+// no Supabase import, so they're testable on their own; the fetch lives in
+// storage.js's fetchCronHealth().
+//
+// Schedules mirror vercel.json's "schedules" block (UTC). If a cron's
+// schedule changes there, change it here too. `daysOfWeek` uses
+// Date#getUTCDay() numbering (0 = Sunday).
+export var CRON_JOBS = [
+ { job: "update-sports", label: "Pro sports", cadence: "Daily", schedule: { hour: 6, minute: 0 } },
+ { job: "update-college", label: "College", cadence: "Daily", schedule: { hour: 5, minute: 0 } },
+ { job: "update-events", label: "Tennis / Golf / F1", cadence: "Daily", schedule: { hour: 10, minute: 0 } },
+ { job: "update-stocks", label: "Stocks", cadence: "Weekdays", schedule: { hour: 2, minute: 0, daysOfWeek: [1, 2, 3, 4, 5] } },
+ { job: "update-billboard", label: "Musician (Billboard)", cadence: "Weekly (Fri)", schedule: { hour: 3, minute: 0, daysOfWeek: [5] } },
+ { job: "update-entertainment", label: "Actor / Actress", cadence: "Weekly (Mon)", schedule: { hour: 3, minute: 0, daysOfWeek: [1] } },
+ { job: "update-country", label: "Country", cadence: "Monthly (1st)", schedule: { hour: 7, minute: 0, dayOfMonth: 1 } },
+ { job: "snapshot-scores", label: "Trends snapshot", cadence: "Daily", schedule: { hour: 8, minute: 0 } },
+ { job: "update-projections", label: "Projections", cadence: "Daily", schedule: { hour: 9, minute: 0 } },
+];
+
+// Vercel Hobby fires a cron anywhere inside its scheduled hour, and a job
+// can take a couple of minutes, so a slot only counts as "should have run
+// by now" two hours after its nominal start.
+export var STALE_GRACE_MS = 2 * 60 * 60 * 1000;
+var DAY_MS = 24 * 60 * 60 * 1000;
+
+function slotMatchesDay(schedule, date) {
+ if (schedule.dayOfMonth != null && date.getUTCDate() !== schedule.dayOfMonth) return false;
+ if (schedule.daysOfWeek && schedule.daysOfWeek.indexOf(date.getUTCDay()) === -1) return false;
+ return true;
+}
+
+// Start of the most recent scheduled slot that should have finished by
+// `now` (i.e. slot start + grace <= now), or null if none in ~6 weeks.
+export function previousExpectedSlot(schedule, now, graceMs) {
+ var nowMs = now instanceof Date ? now.getTime() : now;
+ var grace = graceMs == null ? STALE_GRACE_MS : graceMs;
+ for (var d = 0; d <= 45; d++) {
+  var day = new Date(nowMs - d * DAY_MS);
+  var slot = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), schedule.hour, schedule.minute || 0);
+  if (!slotMatchesDay(schedule, new Date(slot))) continue;
+  if (slot + grace <= nowMs) return new Date(slot);
+ }
+ return null;
+}
+
+// "ok" — last success is at or after the most recent expected slot.
+// "stale" — a scheduled run should have succeeded since, and didn't.
+// "never" — no successful run logged at all (new table, or always failing).
+export function jobStaleness(schedule, lastOkAt, now, graceMs) {
+ if (!lastOkAt) return "never";
+ var slot = previousExpectedSlot(schedule, now, graceMs);
+ if (!slot) return "ok";
+ return new Date(lastOkAt).getTime() >= slot.getTime() ? "ok" : "stale";
+}
+
+// Owner name for an unmatched pick. Some crons (update-sports) only
+// report the pick text, not the member, so fall back to finding the pick
+// in that category's current scoreboard rows.
+export function unmatchedOwner(item, members, categories) {
+ if (item.member_id) {
+  var m = (members || []).find(function (x) { return x.id === item.member_id; });
+  return m ? m.name : item.member_id;
+ }
+ var target = String(item.pick || "").trim().toLowerCase();
+ var row = ((categories || {})[item.category] || []).find(function (r) {
+  return String(r.pick || "").trim().toLowerCase() === target;
+ });
+ return row ? row.owner : null;
+}

@@ -513,3 +513,7 @@ module.exports = async function handler(req, res) {
 // reason noted there.
 module.exports.fetchESPNTeams = fetchESPNTeams;
 module.exports.COLLEGE_LEAGUES = COLLEGE_LEAGUES;
+
+// Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
+// it wraps the export and keeps every helper attached to it above.
+module.exports = require('../_lib/cronRuns').withRunLog('update-college', module.exports);

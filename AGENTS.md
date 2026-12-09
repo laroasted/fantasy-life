@@ -226,7 +226,7 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
 | `commissioner_signed_in` | header | `role` (also calls `identify()`) |
 | `commissioner_signed_out` | header | — (also calls `reset()`) |
 | `member_claimed` | header | `member_id`, `method` (`auto`\|`manual`) (also calls `identify()`) |
-| `settings_mode_changed` | settings | `mode` |
+| `settings_mode_changed` | settings | `mode` (incl. `health`) |
 | `lock_toggled` | settings | `category`, `field_key`, `is_locked` |
 | `detail_row_added` | settings | `category`, `row_type` |
 | `detail_row_deleted` | settings | `category`, `row_type` |
@@ -543,6 +543,45 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   as before (Enter, or the Pick button with no suggestion chosen) for
   whenever there's genuinely no good match — this is additive, not a
   replacement for that escape hatch.
+
+## Cron run log, Health panel, failure alerts
+
+- Every cron in `api/cron/` ends with
+  `module.exports = require('../_lib/cronRuns').withRunLog('<job>', module.exports);`
+  (keep it the last line: it copies helpers already attached to the export,
+  e.g. `fetchESPNStandings` for `api/draft-lookup.js`). Each call that carries
+  the real `CRON_SECRET` writes one `cron_runs` row
+  (`supabase/phase28_cron_runs.sql`): job, `trigger` (`schedule` or
+  `manual_refresh`, the latter set by `api/refresh-all.js` via the
+  `x-fl-trigger` header), times, `ok` (status < 400 and no throw),
+  `http_status`, a small `summary` of the response, `unmatched` picks
+  (`{category, member_id, pick}`), `error`. Unauthorized calls (401s) are
+  never logged, so strangers can't trip the alerts. The response body is
+  sent unchanged, after the row is written; logging is try/caught and
+  capped at 8s, and a missing table just logs one console line. Rows older
+  than 90 days are pruned per job on insert.
+- `unmatched` comes from per-job extractors in `cronRuns.js` that read the
+  cron's existing response: sports (`results[league].unmatched`, pick only,
+  no member id), events (`espnMatch: 'Not found'`), country (GDP
+  `'No data'`), entertainment (`status: 'not found on TMDB'`, which the cron
+  currently strips from its final rankings, so nothing shows until that
+  field is kept). College, stocks and billboard don't report unmatched
+  picks in their body yet.
+- Alerts (sent to commissioners' claimed member ids via `sendPushToMember()`,
+  found from `profiles.role` plus `commissioner_emails`): a job's last 2 runs
+  both failed, or a pick stayed unmatched across successful runs spanning
+  3+ days. Deduped statelessly: each fires only on the run where the
+  condition first becomes true (`shouldAlertConsecutiveFailures`,
+  `findNewlyStaleUnmatched`).
+- **Last successful run of job X:** `getLastSuccessfulRun(supabase, 'X')` in
+  `api/_lib/cronRuns.js`, i.e. `select started_at from cron_runs where
+  job = 'X' and ok order by started_at desc limit 1`.
+- Settings → Health (`SeasonSettings.jsx`, `?tab=settings&settings=health`
+  opens it directly; alert pushes link there) shows per job last run, last
+  success, failed/stale, plus the unmatched list. Staleness uses
+  `CRON_JOBS` in `src/utils/cronHealth.js`, which must mirror
+  `vercel.json`'s schedules (a test checks this). Opening the tab fires the
+  existing `settings_mode_changed` with `mode: "health"`, no new event.
 
 ## Settings edits → Supabase
 
