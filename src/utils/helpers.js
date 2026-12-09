@@ -180,13 +180,27 @@ export function isDetailFieldLocked(seasonData, category, owner, rowIndex, field
 }
 
 /**
+* Film-exclusion entries share seasons.locks with real locks:
+* "<cat>|<owner>|exclude|<lowercased title>" marks a film the commissioner
+* deleted from that pick in Settings, so update-entertainment.js doesn't
+* re-import it from TMDB. Not a lock on any shown value.
+*/
+export function isFilmExclusionKey(key) {
+ return String(key).split("|")[2] === "exclude";
+}
+
+export function filmExclusionKey(category, owner, title) {
+ return `${category}|${owner}|exclude|${String(title || "").trim().toLowerCase()}`;
+}
+
+/**
 * Check if ANY field for this category/owner is locked.
 * Used by Scoreboard to show a lock icon next to a member's name.
 */
 export function hasAnyLock(seasonData, category, owner) {
  const locks = seasonData?.locks || {};
  const prefix = `${category}|${owner}|`;
- return Object.keys(locks).some((k) => k.startsWith(prefix));
+ return Object.keys(locks).some((k) => k.startsWith(prefix) && !isFilmExclusionKey(k));
 }
 
 /**

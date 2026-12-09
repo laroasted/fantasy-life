@@ -9,6 +9,8 @@ import { PAYWALL_TOLL_AMOUNT, PAYWALL_TOLL_CURRENCY } from "../constants/paywall
 import { storageGet, storageSet, STORAGE_KEYS, fetchCronHealth } from "../utils/storage";
 import { CRON_JOBS, jobStaleness, unmatchedOwner, noneMatchedCategories, spellingUnmatched } from "../utils/cronHealth";
 import { sendTestPush } from "../utils/push";
+import { isUpcomingFilm } from "../utils/filmDates";
+import { filmExclusionKey, isFilmExclusionKey } from "../utils/helpers";
 import ScrollFadeEdges from "./ScrollFadeEdges";
 import StatusCard from "./StatusCard";
 
@@ -591,6 +593,14 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
     newSeason.locks = updatedLocks;
    }
 
+   // A deleted film would otherwise come straight back: update-entertainment.js
+   // rebuilds each pick's films from TMDB's credits. This entry tells it to
+   // skip that title for this pick from now on (Locks tab → Restore undoes it).
+   if (ct === "film" && removed.title && String(removed.title).trim()) {
+    if (!newSeason.locks) newSeason.locks = {};
+    newSeason.locks[filmExclusionKey(cat, owner, removed.title)] = { at: new Date().toISOString(), by: "commissioner", title: removed.title };
+   }
+
    return newSeason;
   });
   // `label` is populated synchronously inside the updater above (stays
@@ -895,6 +905,9 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: space.sm }}>
         <span style={{ fontSize: typeScale.sm, fontWeight: 700, color: theme.txt }}>
          {row.round || row.title || row.event || row.category || "Row " + (idx + 1)}
+         {catType(editCat) === "film" && isUpcomingFilm(row) && (
+          <span style={{ marginLeft: space.sm, fontSize: 10, fontWeight: 600, color: "#60a5fa" }}>Upcoming</span>
+         )}
         </span>
         <div style={{ display: "flex", gap: space.xs, alignItems: "center" }}>
          <LockBtn locked={rowLocked} onToggle={function () { toggleLock(rKey); }} size={10} />
@@ -909,7 +922,9 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
         <div style={{ padding: `${space.sm}px ${space.sm}px`, marginBottom: space.sm, borderRadius: 6,
          background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.3)",
          display: "flex", gap: space.sm, alignItems: "center", fontSize: typeScale.sm }}>
-         <span style={{ color: "#fca5a5" }}>Delete this row?</span>
+         <span style={{ color: "#fca5a5" }}>
+          {catType(editCat) === "film" ? "Delete this film? The scoring update won't add it back (undo under Locks)." : "Delete this row?"}
+         </span>
          <button onClick={function () { deleteDetailRow(editCat, owner, idx, subArray); }}
           style={{ background: "#ef4444", border: "none", borderRadius: 4,
            padding: `${space.xs}px ${space.sm}px`, fontSize: 10, color: "#fff", cursor: "pointer", fontWeight: 700 }}>
@@ -1520,7 +1535,10 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
          var info = pair[1];
          var parts = key.split("|");
          var owner = parts[1];
-         var field = parts.slice(2).join(" \u2192 ");
+         var isExclusion = isFilmExclusionKey(key);
+         var field = isExclusion
+          ? "deleted film (not re-imported): " + ((info && info.title) || parts.slice(3).join("|"))
+          : parts.slice(2).join(" \u2192 ");
          var mid = (members.find(function (x) { return x.name === owner; }) || {}).id;
          return (
           <div key={key} style={{
@@ -1543,7 +1561,7 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
             style={{ background: "rgba(239,68,68,0.1)", border: "1px solid rgba(239,68,68,0.3)",
              borderRadius: 4, padding: `${space.xs}px ${space.sm}px`, fontSize: 10, color: "#ef4444",
              cursor: "pointer", fontWeight: 600 }}>
-            Unlock
+            {isExclusion ? "Restore" : "Unlock"}
            </button>
           </div>
          );

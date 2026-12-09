@@ -87,7 +87,21 @@
  *   check in Layer 0.5 (still vote-count-gated, since a real biopic
  *   titled that way should still count, and scoped to the exact picked
  *   name so it can't misfire on an unrelated real biopic about someone
- *   else).
+ *   else). *
+ * CHANGELOG (2026-12, round 3 — release types instead of guessing):
+ * - Noise is now decided from TMDB's release types (one /movie/{id} call
+ *   with append_to_response=external_ids,release_dates, see
+ *   getMovieDetails): a credit is kept if it has a theatrical (type 2/3)
+ *   release anywhere, past or scheduled, or any box office. Removed the
+ *   Layer 0.5 genre/vote/"Becoming {name}" heuristics above, which that
+ *   covers. NON_FILM_PATTERNS stays, but only drops a credit with no box
+ *   office. Unknown release types never drop a film.
+ * - RT is looked up on OMDb by IMDb id (from the same TMDB call), title +
+ *   year only when there's no id. Same number of OMDb calls per film, and
+ *   none for a credit that's about to be dropped as noise.
+ * - Commissioner deletions stick: a film row deleted in Settings is
+ *   recorded as a "<cat>|<owner>|exclude|<title>" entry in seasons.locks
+ *   and never re-imported (excludedFilmTitles).
  */
 
 const { createClient } = require('@supabase/supabase-js');
@@ -174,30 +188,70 @@ async function mapWithConcurrency(items, limit, fn) {
   return out;
 }
 
-// The network half of one pick's work: person lookup, film list, and each
-// film's box office + RT. No database access, so picks can run in
-// parallel. Everything that reads or writes Supabase (stored-value
-// fallbacks, sibling borrows, the film_entries rewrite) stays in the
-// handler's sequential per-pick loop, in the same order as before, so a
-// sibling borrow sees exactly the rows it used to.
-async function prefetchPickLookups(pick, FY_START, FY_END) {
+// The network half of one pick's work: person lookup, film list, one
+// TMDB details call per credit (box office + release types + IMDb id, see
+// getMovieDetails), then RT for the films that survive dedup. No database
+// access, so picks can run in parallel. Everything that reads or writes
+// Supabase (stored-value fallbacks, sibling borrows, the noise decision,
+// the film_entries rewrite) stays in the handler's sequential per-pick
+// loop, in the same order as before, so a sibling borrow sees exactly the
+// rows it used to.
+//
+// excludedTitles: lowercased titles the commissioner deleted from this
+// pick in Settings (see excludedFilmTitles); never fetched or re-added.
+async function prefetchPickLookups(pick, FY_START, FY_END, excludedTitles) {
   var person = await resolvePerson(pick);
   var personId = person.personId;
   if (!personId) return { personId: null };
   var backfillId = person.backfillId || null;
-  var filmFetch = await getActorFilms(personId, FY_START, FY_END, pick.pick);
+  var filmFetch = await getActorFilms(personId, FY_START, FY_END);
   if (filmFetch.failed) return { personId: personId, backfillId: backfillId, filmFetch: filmFetch };
-  var filmLookups = await mapWithConcurrency(filmFetch.films, FILM_CONCURRENCY, async function(film) {
-    var releaseYear = film.releaseDate.split('-')[0];
-    var both = await Promise.all([getBoxOffice(film.tmdbId), getRTScore(film.title, releaseYear)]);
-    return { boFetched: both[0], rtFetched: both[1] };
+  var excluded = excludedTitles || {};
+  var candidates = filmFetch.films.filter(function(f) {
+    if (!excluded[f.title.trim().toLowerCase()]) return true;
+    console.log('    Skipping "' + f.title + '": deleted by the commissioner in Settings');
+    return false;
   });
-  return { personId: personId, backfillId: backfillId, filmFetch: filmFetch, filmLookups: filmLookups };
+  var details = await mapWithConcurrency(candidates, FILM_CONCURRENCY, function(f) { return getMovieDetails(f.tmdbId); });
+  candidates = candidates.map(function(f, i) { return Object.assign({}, f, { details: details[i] }); });
+  var films = dedupeFilms(candidates);
+  var filmLookups = await mapWithConcurrency(films, FILM_CONCURRENCY, async function(film) {
+    var boFetched = film.details ? film.details.boxOffice : null;
+    // A credit that is about to be dropped as noise (see isLikelyNoise)
+    // doesn't spend an OMDb call: the free tier is 1,000/day. rtFetched
+    // stays undefined ("not looked up"), which the handler treats like a
+    // failed lookup (keep the stored RT) without counting it as a failure.
+    if (isLikelyNoise(film)) return { boFetched: boFetched, rtFetched: undefined, details: film.details };
+    var releaseYear = film.releaseDate.split('-')[0];
+    var rtFetched = await getRTScore(film.title, releaseYear, film.details ? film.details.imdbId : null);
+    return { boFetched: boFetched, rtFetched: rtFetched, details: film.details };
+  });
+  return { personId: personId, backfillId: backfillId, filmFetch: { films: films }, filmLookups: filmLookups };
 }
- 
+
+// Lowercased film titles the commissioner deleted from one pick in
+// Settings. SeasonSettings.jsx's deleteDetailRow records each deletion of a
+// film row as a seasons.locks entry "<cat>|<owner>|exclude|<lowercased
+// title>" (shown in Settings → Locks, where Unlock restores it). Without
+// it, a deleted TMDB film came straight back on the next run, since this
+// cron rebuilds a pick's rows from TMDB's credits.
+function excludedFilmTitles(locks, category, ownerName) {
+  var prefix = category + '|' + ownerName + '|exclude|';
+  var out = {};
+  Object.keys(locks || {}).forEach(function(k) {
+    if (k.indexOf(prefix) === 0 && locks[k]) out[k.slice(prefix.length).trim().toLowerCase()] = true;
+  });
+  return out;
+}
+
 // ─── Non-theatrical patterns ────────────────────────────────────────────────
 // TMDB sometimes returns premiere events, TV episodes, talk shows, etc.
-// as movie credits. Filter these out before processing.
+// as movie credits. Since 2026-12 these titles are a second noise signal
+// next to the release-type check (see isLikelyNoise), not a filter of their
+// own: a matching credit is dropped only when its box office is 0, so a
+// real film that happens to match ("The Interview") still counts. They
+// stay because they need no TMDB data, so they still work when the
+// details call fails.
 const NON_FILM_PATTERNS = [
   /red carpet/i,
   /world premiere/i,
@@ -559,178 +613,175 @@ async function resolvePerson(pick) {
   return { personId: match.id, via: 'name', backfillId: !storedId && match.unambiguous ? match.id : null };
 }
 
-function escapeRegExp(str) { return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
-
-async function getActorFilms(personId, FY_START, FY_END, actorName) {
+// A credit's film list entry, before any network lookups beyond the
+// credits call itself: in the fantasy-year window, one per TMDB movie id,
+// flagged when its title matches NON_FILM_PATTERNS. Noise is no longer
+// dropped here: that needs the film's box office and release types
+// (getMovieDetails), so it's decided per film in the handler, and title
+// dedup runs after those details are known (dedupeFilms).
+//
+// Removed 2026-12: the old Layer 0.5 (Documentary / TV Movie / video genre
+// flags plus vote_count === 0, and a "Becoming {pick name}" title check).
+// The release-type check covers everything it was guessing at (a bio-doc,
+// making-of reel or TV special has no theatrical release) and also the
+// noise it kept missing: "Becoming Zendaya" on Tom Holland's pick, concert
+// films, streaming and direct-to-video titles, fake TMDB entries.
+async function getActorFilms(personId, FY_START, FY_END) {
   try {
     var url = TMDB_BASE + '/person/' + personId + '/movie_credits?api_key=' + TMDB_API_KEY;
     var res = await fetchWithRetry(url);
-    if (!res.ok) return { films: [], filteredTitles: [], failed: true };
+    if (!res.ok) return { films: [], failed: true };
     var data = await res.json();
     var raw = (data.cast || []).filter(function(f) {
-      return f.release_date && f.release_date >= FY_START && f.release_date <= FY_END;
+      return f.title && f.release_date && f.release_date >= FY_START && f.release_date <= FY_END;
     });
-
-    // Titles dropped by the noise filters below (Layer 0 and Layer 0.5),
-    // lowercased — returned alongside the kept films so the caller can tell
-    // a title TMDB still lists but we now consider noise (force-remove it
-    // even from an already-stored film_entries row) apart from a title
-    // TMDB simply stopped returning at all (a hand-added/custom film, which
-    // the caller should go on preserving). Dedup drops (Layer 1/2 below)
-    // are NOT included here — those are the same real film as a kept
-    // entry, not noise, so a stored row matching a dedup-dropped title
-    // variant is left for the caller's existing preservation logic.
-    var filteredTitles = [];
-
-    // Layer 0: Filter out non-theatrical entries (premieres, TV eps, talk shows)
-    raw = raw.filter(function(f) {
-      var dominated = NON_FILM_PATTERNS.some(function(pattern) { return pattern.test(f.title); });
-      if (dominated) { console.log('    Filtered out non-theatrical: "' + f.title + '"'); filteredTitles.push(f.title.toLowerCase()); }
-      return !dominated;
-    });
-
-    // Layer 0.5: Filter out documentaries/retrospectives ABOUT the actor and
-    // making-of/disc-extra/TV-special entries — TMDB often returns a
-    // subject's own biography doc, clip-show recap, or bonus features as a
-    // normal movie_credits row (e.g. "Becoming Zendaya", "Euphoria: A Look
-    // Back", "The Odyssey: Special Features", "Generations: The Evolution of
-    // Spider-Man"). There's no fixed title vocabulary for these, so
-    // NON_FILM_PATTERNS above can't catch them without risking false
-    // positives on real films. Instead this uses TMDB's own structured
-    // signals on the credit itself:
-    //   - genre_ids includes 99 (Documentary)
-    //   - genre_ids includes 10770 (TV Movie) — catches clip-show/recap
-    //     specials like "Euphoria: A Look Back" that TMDB sometimes files
-    //     as a standalone "movie" instead of a TV episode.
-    //   - video === true (TMDB's flag for making-of/extras/direct-to-video)
-    // None of these alone is enough to call something noise, though — a
-    // Documentary-genre credit can be a REAL theatrical documentary film
-    // (e.g. "You Can See Everything") that the pick genuinely stars in or
-    // narrates, same as a TV-Movie-genre credit or a self-cameo can be a
-    // real release. So each is only dropped when it ALSO has zero TMDB
-    // vote_count — a vanity bio-doc/making-of reel/clip-show recap gets no
-    // audience ratings at all, while an actual distributed film (even a
-    // small indie one) picks up at least a few. Deliberately NOT filtered
-    // on character being a self-reference ("Self"/"Herself"/"Himself") by
-    // itself either, for the same reason — a real cameo-as-themselves in
-    // an actual release still counts. A real movie with no box office or
-    // RT score yet (upcoming release, low-budget/indie) is also untouched:
-    // it isn't tagged Documentary/TV Movie/video, so missing numbers alone
-    // never gets it filtered.
-    // "Becoming {ActorName}" bio-doc titles specifically — these turned out
-    // too thinly catalogued on TMDB to reliably carry genre_ids/video tags
-    // (see this layer's note above and the CHANGELOG entry below), so the
-    // structured checks below can miss them entirely. Tied to THIS pick's
-    // own name (not a blind global pattern) so it can't misfire on an
-    // unrelated real biopic about someone else — still gated on zero
-    // TMDB votes for the same reason as the structured checks: a real,
-    // actually-distributed documentary literally titled that way would
-    // have some audience engagement and should still count.
-    var becomingNameRe = actorName ? new RegExp('^becoming\\s+' + escapeRegExp(actorName) + '\\b', 'i') : null;
-    raw = raw.filter(function(f) {
-      var isDoc = Array.isArray(f.genre_ids) && f.genre_ids.indexOf(99) >= 0;
-      var isTVMovie = Array.isArray(f.genre_ids) && f.genre_ids.indexOf(10770) >= 0;
-      var isVideoExtra = f.video === true;
-      var isBecomingBioDoc = !!(becomingNameRe && becomingNameRe.test(f.title));
-      var hasNoAudience = (Number(f.vote_count) || 0) === 0;
-      var dominated = (isDoc || isTVMovie || isVideoExtra || isBecomingBioDoc) && hasNoAudience;
-      if (dominated) {
-        var why = isDoc ? 'documentary' : isTVMovie ? 'TV movie/special' : isVideoExtra ? 'video/extra' : 'bio-doc';
-        console.log('    Filtered out ' + why + ' with no TMDB ratings: "' + f.title + '"' + (f.character ? ' (character: "' + f.character + '")' : ''));
-        filteredTitles.push(f.title.toLowerCase());
-      }
-      return !dominated;
-    });
-
-    // Layer 1: Deduplicate by exact TMDB movie ID
+    // Deduplicate by exact TMDB movie ID (the same film credited twice).
     var seenIds = {};
-    var deduped = [];
-    for (var i = 0; i < raw.length; i++) {
-      var f = raw[i];
-      if (!seenIds[f.id]) {
-        seenIds[f.id] = true;
-        deduped.push({ tmdbId: f.id, title: f.title, releaseDate: f.release_date });
-      }
-    }
- 
-    // Layer 2: Deduplicate by fuzzy title match
-    // Two checks (either triggers a dedup):
-    //   A) Title containment — one title is a substring of the other (any month)
-    //      e.g. "The Mandalorian and Grogu" inside "Star Wars: The Mandalorian and Grogu"
-    //   B) 2+ shared words of 4+ chars in the same release month
-    var final = [];
-    for (var j = 0; j < deduped.length; j++) {
-      var film = deduped[j];
-      var dominated = false;
-      var filmLower = film.title.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
-      var filmWords = filmLower.split(/\s+/).filter(function(w) { return w.length >= 4; });
- 
-      for (var k = 0; k < final.length; k++) {
-        var existing = final[k];
-        var existingLower = existing.title.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
-        var isDupe = false;
- 
-        // Check A: title containment (no month restriction)
-        if (filmLower.indexOf(existingLower) >= 0 || existingLower.indexOf(filmLower) >= 0) {
-          isDupe = true;
-        }
- 
-        // Check B: shared words (same month only)
-        if (!isDupe && film.releaseDate.substring(0, 7) === existing.releaseDate.substring(0, 7)) {
-          var existingWords = existingLower.split(/\s+/).filter(function(w) { return w.length >= 4; });
-          var sharedWords = 0;
-          for (var w = 0; w < filmWords.length; w++) {
-            if (existingWords.indexOf(filmWords[w]) >= 0) sharedWords++;
-          }
-          if (sharedWords >= 2) isDupe = true;
-        }
- 
-        if (isDupe) {
-          console.log('    Dedup: "' + film.title + '" looks like duplicate of "' + existing.title + '" — skipping');
-          dominated = true;
-          if (film.title.length > existing.title.length) {
-            final[k] = film;
-            console.log('    Keeping "' + film.title + '" over "' + existing.title + '" (longer title)');
-          }
-          break;
-        }
-      }
-      if (!dominated) final.push(film);
-    }
-    return { films: final, filteredTitles: filteredTitles };
+    var films = [];
+    raw.forEach(function(f) {
+      if (seenIds[f.id]) return;
+      seenIds[f.id] = true;
+      films.push({
+        tmdbId: f.id, title: f.title, releaseDate: f.release_date,
+        titleNoise: NON_FILM_PATTERNS.some(function(pattern) { return pattern.test(f.title); }),
+      });
+    });
+    return { films: films };
   } catch (err) {
     console.error('    TMDB film list error for person ' + personId + ':', err.message);
-    return { films: [], filteredTitles: [], failed: true };
+    return { films: [], failed: true };
   }
 }
- 
+
+// True when a credit will almost certainly be dropped as noise, judged
+// from TMDB alone: its fetched box office is 0 and it either has no
+// theatrical release or a non-film title. Used to rank duplicates and to
+// skip its OMDb call. The handler makes the final call, after the pick's
+// own stored box office and the sibling-pick borrow (a film with any box
+// office is never dropped).
+function isLikelyNoise(film) {
+  var d = film.details;
+  if (!d) return !!film.titleNoise; // details lookup failed: only the title is known
+  return d.boxOffice === 0 && (d.theatrical === false || !!film.titleNoise);
+}
+
+// Title dedup over one pick's credits. Two checks (either triggers a dedup):
+//   A) Title containment — one title is a substring of the other (any month)
+//      e.g. "The Mandalorian and Grogu" inside "Star Wars: The Mandalorian and Grogu"
+//   B) 2+ shared words of 4+ chars in the same release month
+// Of two duplicates, a likely-noise entry loses to one that isn't (so a
+// junk TMDB copy can't push out the real film and then get dropped itself),
+// then a confirmed theatrical release wins, then the longer title, as before.
+function dedupeFilms(films) {
+  function rank(f) {
+    return [isLikelyNoise(f) ? 0 : 1, f.details && f.details.theatrical === true ? 1 : 0, f.title.length];
+  }
+  function better(a, b) {
+    var ra = rank(a), rb = rank(b);
+    for (var i = 0; i < ra.length; i++) if (ra[i] !== rb[i]) return ra[i] > rb[i];
+    return false;
+  }
+  var final = [];
+  for (var j = 0; j < films.length; j++) {
+    var film = films[j];
+    var dominated = false;
+    var filmLower = film.title.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+    var filmWords = filmLower.split(/\s+/).filter(function(w) { return w.length >= 4; });
+
+    for (var k = 0; k < final.length; k++) {
+      var existing = final[k];
+      var existingLower = existing.title.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+      var isDupe = false;
+
+      if (filmLower.indexOf(existingLower) >= 0 || existingLower.indexOf(filmLower) >= 0) isDupe = true;
+
+      if (!isDupe && film.releaseDate.substring(0, 7) === existing.releaseDate.substring(0, 7)) {
+        var existingWords = existingLower.split(/\s+/).filter(function(w) { return w.length >= 4; });
+        var sharedWords = 0;
+        for (var w = 0; w < filmWords.length; w++) {
+          if (existingWords.indexOf(filmWords[w]) >= 0) sharedWords++;
+        }
+        if (sharedWords >= 2) isDupe = true;
+      }
+
+      if (isDupe) {
+        console.log('    Dedup: "' + film.title + '" looks like duplicate of "' + existing.title + '"');
+        dominated = true;
+        if (better(film, existing)) {
+          final[k] = film;
+          console.log('    Keeping "' + film.title + '" over "' + existing.title + '"');
+        }
+        break;
+      }
+    }
+    if (!dominated) final.push(film);
+  }
+  return final;
+}
+
+// TMDB release types (GET /movie/{id}/release_dates): 1 Premiere,
+// 2 Theatrical (limited), 3 Theatrical, 4 Digital, 5 Physical, 6 TV.
+var THEATRICAL_RELEASE_TYPES = [2, 3];
+
+// One TMDB /movie/{id} call with append_to_response=external_ids,release_dates,
+// so the noise check and the IMDb id for OMDb cost no extra request over
+// the box office lookup this already was. Returns null when the lookup
+// failed (error, timeout, rate limit), else:
+//   boxOffice   revenue in $M (0 when TMDB reports none)
+//   imdbId      "tt..." or null
+//   theatrical  true if any country lists a type 2 or 3 release (past or
+//               scheduled), false if TMDB returned release dates with none,
+//               null if the release_dates part is missing from the response
+//               (unknown: the film is never dropped for it).
+async function getMovieDetails(tmdbId) {
+  try {
+    var url = TMDB_BASE + '/movie/' + tmdbId + '?api_key=' + TMDB_API_KEY + '&append_to_response=external_ids,release_dates';
+    var res = await fetchWithRetry(url);
+    if (!res.ok) return null;
+    var data = await res.json();
+    var theatrical = null;
+    var rd = data.release_dates;
+    if (rd && Array.isArray(rd.results)) {
+      theatrical = rd.results.some(function(country) {
+        return (country.release_dates || []).some(function(r) { return THEATRICAL_RELEASE_TYPES.indexOf(Number(r.type)) >= 0; });
+      });
+    }
+    var imdbId = data.imdb_id || (data.external_ids && data.external_ids.imdb_id) || null;
+    if (imdbId && !/^tt\d+$/.test(imdbId)) imdbId = null;
+    return { boxOffice: (data.revenue || 0) / 1000000, imdbId: imdbId, theatrical: theatrical };
+  } catch (err) {
+    console.error('    TMDB details error for movie ' + tmdbId + ':', err.message);
+    return null;
+  }
+}
+
 // Returns box office in $M, 0 when TMDB genuinely reports no revenue, or
 // null when the lookup failed (error, timeout, rate limit). null must never
 // be scored as 0: the caller falls back to the stored value instead.
 async function getBoxOffice(tmdbId) {
-  try {
-    var url = TMDB_BASE + '/movie/' + tmdbId + '?api_key=' + TMDB_API_KEY;
-    var res = await fetchWithRetry(url);
-    if (!res.ok) return null;
-    var data = await res.json();
-    return (data.revenue || 0) / 1000000;
-  } catch (err) {
-    console.error('    TMDB box office error for movie ' + tmdbId + ':', err.message);
-    return null;
-  }
+  var details = await getMovieDetails(tmdbId);
+  return details ? details.boxOffice : null;
 }
- 
+
 // Returns the Rotten Tomatoes %, 0 when OMDb has no RT rating for the film,
 // or null when the lookup failed (error, timeout, daily limit reached).
-async function getRTScore(title, year) {
+// Looks the film up by IMDb id when TMDB gave one: the old title + year
+// query missed whenever OMDb's title or year differed from TMDB's
+// (punctuation, subtitles, festival year vs release year). Title + year is
+// only the fallback for a film with no IMDb id. Still one OMDb call per film.
+async function getRTScore(title, year, imdbId) {
   try {
-    var url = 'https://www.omdbapi.com/?apikey=' + OMDB_API_KEY + '&t=' + encodeURIComponent(title) + '&y=' + year + '&type=movie';
+    var query = imdbId
+      ? '&i=' + encodeURIComponent(imdbId)
+      : '&t=' + encodeURIComponent(title) + '&y=' + year + '&type=movie';
+    var url = 'https://www.omdbapi.com/?apikey=' + OMDB_API_KEY + query;
     var res = await fetchWithRetry(url);
     if (!res.ok) return null;
     var data = await res.json();
     if (data.Response === 'False') {
       // "Movie not found!" is a real "no rating"; anything else (e.g.
-      // "Request limit reached!", "Invalid API key!") is a failed lookup.
+      // "Request limit reached!", "Invalid API key!", "Incorrect IMDb ID.")
+      // is treated as a failed lookup, so the stored value is kept.
       return /not found/i.test(data.Error || '') ? 0 : null;
     }
     var ratings = data.Ratings || [];
@@ -815,7 +866,9 @@ async function handler(req, res) {
 
     // All TMDB/OMDb lookups for this category, a few picks at a time (see
     // prefetchPickLookups). Results are in pick order.
-    var lookups = await mapWithConcurrency(picks, PICK_CONCURRENCY, function(p) { return prefetchPickLookups(p, FY_START, FY_END); });
+    var lookups = await mapWithConcurrency(picks, PICK_CONCURRENCY, function(p) {
+      return prefetchPickLookups(p, FY_START, FY_END, excludedFilmTitles(locks, category, memberNameById[p.member_id] || p.member_id));
+    });
  
     for (var pickIdx = 0; pickIdx < picks.length; pickIdx++) {
       var pick = picks[pickIdx];
@@ -848,7 +901,11 @@ async function handler(req, res) {
         continue;
       }
       var films = filmFetch.films;
-      var filteredNoiseTitles = filmFetch.filteredTitles;
+      // Lowercased titles dropped as noise this run (see the check after
+      // the box office fallbacks below). A stored row with one of these
+      // titles is a stale noise row and is removed, unless it's locked or
+      // has box office.
+      var filteredNoiseTitles = [];
  
       // Load existing RT scores for this pick (for RT fallback on same pick)
       var { data: existingFilmRows } = await supabase.from('film_entries').select('title, box_office, rotten_tom').eq('pick_id', pick.id);
@@ -863,6 +920,7 @@ async function handler(req, res) {
         var film = films[filmIdx];
         var boFetched = pickLookup.filmLookups[filmIdx].boFetched;
         var rtFetched = pickLookup.filmLookups[filmIdx].rtFetched;
+        var filmDetails = pickLookup.filmLookups[filmIdx].details;
         if (boFetched === null || rtFetched === null) fetchFailures++;
         var boMillions = resolveFilmValue(boFetched, existingBO[film.title.toLowerCase()]);
         var rtScore = resolveFilmValue(rtFetched, existingRT[film.title.toLowerCase()]);
@@ -915,6 +973,23 @@ async function handler(req, res) {
           } catch (e) { /* ignore lookup failures */ }
         }
  
+        // ── Noise check ──
+        // Keep a credit only if it has a theatrical (type 2 or 3) release
+        // somewhere, past or scheduled, or any box office (fetched, this
+        // pick's stored value, or borrowed above). Score is box office ×
+        // RT, so a dropped credit always had 0 to contribute: the filter
+        // can't change a score. Unknown release types (the details lookup
+        // failed, or came back without release_dates) never drop a film on
+        // their own; a NON_FILM_PATTERNS title with no box office still
+        // does, as it did before.
+        var noTheatricalRelease = !!filmDetails && filmDetails.theatrical === false;
+        var hasStoredBO = (existingBO[film.title.toLowerCase()] || 0) > 0;
+        if (boMillions === 0 && !hasStoredBO && (noTheatricalRelease || film.titleNoise)) {
+          console.log('    Filtered out ' + (noTheatricalRelease ? 'credit with no theatrical release' : 'non-theatrical title') + ' and no box office: "' + film.title + '"');
+          filteredNoiseTitles.push(film.title.toLowerCase());
+          continue;
+        }
+
         var score = Math.round((boMillions * rtScore / 100) * 100) / 100;
         filmResults.push({ title: film.title, releaseDate: formatDate(film.releaseDate), bo: Math.round(boMillions * 100) / 100, rt: rtScore, score: score });
         console.log('    ' + film.title + ': BO=' + boMillions.toFixed(1) + 'M, RT=' + rtScore + '%, Score=' + score.toFixed(2));
@@ -948,12 +1023,14 @@ async function handler(req, res) {
         // (preserved below) — but if its title is one we just filtered as
         // noise (filteredNoiseTitles), it's actually a stale row from before
         // this filter existed, not a real hand-added film, so it's dropped
-        // here instead of carried forward forever.
+        // here instead of carried forward forever. Never a row with box
+        // office (the noise check already looked at this pick's stored box
+        // office, so this is a second guard, not the main one).
         var preservedFilms = (currentFilms || []).filter(function(f, i) {
           if (filmLockedAt(i)) return false;
           var titleLower = f.title.toLowerCase();
           if (tmdbTitles.includes(titleLower)) return false;
-          if (filteredNoiseTitles.includes(titleLower)) {
+          if (filteredNoiseTitles.includes(titleLower) && !(Number(f.box_office) > 0)) {
             console.log('    ' + ownerName + ': removing stale noise film row now filtered: "' + f.title + '"');
             return false;
           }
@@ -1028,7 +1105,19 @@ async function handler(req, res) {
             return !!locks[category + '|' + ownerName + '|row' + i] ||
               ['title', 'date', 'bo', 'rt', 'note'].some(function(k) { return !!locks[category + '|' + ownerName + '|d' + i + '|' + k]; });
           };
-          var staleNoiseRows = (currentFilmsEmpty || []).filter(function(f, i) { return !filmLockedAtEmpty(i) && filteredNoiseTitles.includes(f.title.toLowerCase()); });
+          var staleNoiseRows = (currentFilmsEmpty || []).filter(function(f, i) {
+            return !filmLockedAtEmpty(i) && !(Number(f.box_office) > 0) && filteredNoiseTitles.includes(f.title.toLowerCase());
+          });
+          // Locks are keyed by row position (api/_lib/rowLocks.js). Removing
+          // a row ahead of a locked one would shift that lock onto a
+          // different row, so in that case leave this pick's rows as they
+          // are (the same fail-safe applyRowLocks uses).
+          var firstStaleIdx = (currentFilmsEmpty || []).findIndex(function(f) { return staleNoiseRows.indexOf(f) >= 0; });
+          var lockAfterStale = firstStaleIdx >= 0 && (currentFilmsEmpty || []).some(function(f, i) { return i > firstStaleIdx && filmLockedAtEmpty(i); });
+          if (lockAfterStale) {
+            console.log('    ' + ownerName + ': a locked film sits after a stale noise row; left this pick\'s films as stored. Re-check its locks in Settings.');
+            staleNoiseRows = [];
+          }
           if (staleNoiseRows.length > 0) {
             console.log('    ' + ownerName + ': removing ' + staleNoiseRows.length + ' stale noise film row(s) now filtered (' + staleNoiseRows.map(function(f) { return f.title; }).join(', ') + ')');
             var keptRows = (currentFilmsEmpty || []).filter(function(f) { return staleNoiseRows.indexOf(f) === -1; })
@@ -1169,6 +1258,10 @@ module.exports = handler;
 // Exposed for tests (src/cron/updateEntertainment.test.js).
 module.exports.getBoxOffice = getBoxOffice;
 module.exports.getRTScore = getRTScore;
+module.exports.getMovieDetails = getMovieDetails;
+module.exports.dedupeFilms = dedupeFilms;
+module.exports.isLikelyNoise = isLikelyNoise;
+module.exports.excludedFilmTitles = excludedFilmTitles;
 module.exports.resolveFilmValue = resolveFilmValue;
 module.exports.assignBasePointsWithTiebreaker = assignBasePointsWithTiebreaker;
 module.exports.mapWithConcurrency = mapWithConcurrency;

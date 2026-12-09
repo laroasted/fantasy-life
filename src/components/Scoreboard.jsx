@@ -6,6 +6,7 @@ import { theme, cardStyle, shadow, font, space, type } from "../constants/theme"
 import { rowBackground, rowBorder, expandedWrapperStyle, expandedHeaderStyle, expandedFooterStyle, hasAnyLock, isPaywalled, getPaywallMessage } from "../utils/helpers";
 import { track, EVENTS } from "../utils/analytics";
 import { useViewport } from "../utils/useViewport";
+import { isUpcomingFilm } from "../utils/filmDates";
 import { PAYWALL_TOLL_AMOUNT, PAYWALL_TOLL_CURRENCY } from "../constants/paywall";
 import PayPalButton from "./PayPalButton";
 import ScrollFadeEdges from "./ScrollFadeEdges";
@@ -427,6 +428,12 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
      </div>
      <div style={{ padding: `${space.xs}px ${space.md}px` }}>
       {d.films.map(function (f, fi) {
+       // Not released yet: "Upcoming" in place of the $0 / 0% placeholders.
+       // A real number (an early RT score, say) still shows.
+       var upcoming = isUpcomingFilm(f);
+       var upcomingTag = <span style={{ color: "#60a5fa", fontSize: 10, fontWeight: 600 }}>Upcoming</span>;
+       var boCell = function (digits) { return f.bo > 0 ? "$" + f.bo.toFixed(digits) + "M" : upcoming ? upcomingTag : "\u2014"; };
+       var rtCell = f.rt > 0 ? f.rt + "%" : upcoming && !isMobile ? "" : "\u2014";
        return (
         <div key={fi} style={{
          display: "grid",
@@ -442,24 +449,26 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
          </div>
          {!isMobile && (
           <div style={{ textAlign: "right", color: "#94a3b8" }}>
-           {f.bo > 0 ? "$" + f.bo.toFixed(1) + "M" : "\u2014"}
+           {boCell(1)}
           </div>
          )}
          {isMobile ? (
           <div style={{ textAlign: "right", fontSize: 10, color: "#94a3b8" }}>
-           <div>{f.bo > 0 ? "$" + f.bo.toFixed(0) + "M" : "\u2014"}</div>
-           <div style={{ color: f.rt >= 70 ? "#22c55e" : f.rt >= 50 ? "#eab308" : f.rt > 0 ? "#ef4444" : "#475569" }}>
-            {f.rt > 0 ? f.rt + "%" : "\u2014"}
-           </div>
+           <div>{boCell(0)}</div>
+           {!(upcoming && !(f.rt > 0)) && (
+            <div style={{ color: f.rt >= 70 ? "#22c55e" : f.rt >= 50 ? "#eab308" : f.rt > 0 ? "#ef4444" : "#475569" }}>
+             {rtCell}
+            </div>
+           )}
           </div>
          ) : (
           <div style={{ textAlign: "center",
            color: f.rt >= 70 ? "#22c55e" : f.rt >= 50 ? "#eab308" : f.rt > 0 ? "#ef4444" : "#475569" }}>
-           {f.rt > 0 ? f.rt + "%" : "\u2014"}
+           {rtCell}
           </div>
          )}
-         <div style={{ textAlign: "right", color: "#f1f5f9", fontWeight: 700 }}>
-          {f.score > 0 ? f.score.toFixed(2) : "0.00"}
+         <div style={{ textAlign: "right", color: upcoming && !(f.score > 0) ? "#475569" : "#f1f5f9", fontWeight: 700 }}>
+          {f.score > 0 ? f.score.toFixed(2) : upcoming ? "\u2014" : "0.00"}
          </div>
         </div>
        );
