@@ -701,7 +701,7 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   NBA/NHL base scores Oct–Feb plus March through Oscar night, the latter
   only while the ending season is still active (`extendBaseToOscarNight`).
 
-## Build-time season snapshot (first-paint content, AdSense/crawler fix)
+## Build-time season snapshot (first-paint content for visitors, crawlers, link previews)
 
 - This app is a pure client-rendered SPA (`src/index.js` does a plain
   `ReactDOM.createRoot(...).render(...)`, no SSR). Every visit starts from
@@ -709,14 +709,13 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   (`loadSeason()` in `App.jsx`) before any real content exists — a
   returning visitor on the same device skips that wait via the
   `readCachedActiveSeason()` localStorage cache, but a first-ever visit
-  (every crawler's visit, by definition — including AdSense's own review
-  crawler) has nothing to seed from and sits on the "Loading scores..."
+  (and every search crawler's or link-preview fetcher's visit, by
+  definition) has nothing to seed from and sits on the "Loading scores..."
   spinner for however long that fetch takes. Confirmed directly: the same
   URL returned either literally nothing but that spinner text, or the full
   real page, depending only on how long the fetch was given to resolve
-  before the page was read. This was a real, reproducible contributor to
-  an AdSense "Google-served ads on screens without publisher-content"
-  rejection — see the PR that added this section for the investigation.
+  before the page was read. (First found during an AdSense review; the ads
+  are gone, but first paint, search and link previews still need this.)
 - Fix: `scripts/build-preload-snapshot.js` runs as part of `npm run build`
   (wired in `package.json`, before `react-scripts build`; failure-safe —
   every error path just leaves the build's existing

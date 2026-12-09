@@ -806,9 +806,10 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
  // ═══ COMMISSIONER GATE ═══
  // Real season content above the gate, not just a bare sign-in prompt —
  // this screen used to be nothing but "Commissioner Access Required" for
- // every signed-out visitor, which is Google's own named example of a
- // "dead end" / no-content screen (AdSense publisher policies: "Thank
- // You, Log in, Exit, Error pages"). Deliberately limited to the season's
+ // every signed-out visitor: a dead-end screen with nothing on it for a
+ // crawler, a link preview, or a curious league member (first flagged by
+ // an AdSense review, which named login pages as no-content screens).
+ // Deliberately limited to the season's
  // own identity fields (year/name/member count) rather than attempting a
  // read-only summary of locks/paywalls here — `locks` below is keyed by a
  // non-trivial per-field/per-row scheme (see isLocked() and the splice

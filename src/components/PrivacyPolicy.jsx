@@ -1,6 +1,6 @@
 import { theme, cardStyle } from "../constants/theme";
 
-const LAST_UPDATED = "October 2026";
+const LAST_UPDATED = "December 2026";
 
 export default function PrivacyPolicy() {
   return (
@@ -16,32 +16,25 @@ export default function PrivacyPolicy() {
       <h3 style={{ fontSize: 15, margin: "20px 0 8px" }}>Analytics</h3>
       <p style={{ fontSize: 14, margin: "0 0 10px", color: theme.dim }}>
         We use Mixpanel to understand how the league uses the site (which tabs get viewed,
-        draft activity, etc.). Anonymous visitors are tracked only by a device-generated ID —
-        we don't know who you are. The league commissioner is identified by an internal
-        account ID when signed in; this is never your name or email.
-      </p>
-      <p style={{ fontSize: 14, margin: "0 0 10px", color: theme.dim }}>
-        We also use a Pinterest conversion tag for marketing analytics.
-      </p>
-
-      <h3 style={{ fontSize: 15, margin: "20px 0 8px" }}>Advertising</h3>
-      <p style={{ fontSize: 14, margin: "0 0 10px", color: theme.dim }}>
-        This site displays ads served by Google AdSense. Google and its partners use cookies
-        to serve ads based on your visits to this and other sites. You can opt out of
-        personalized advertising by visiting{" "}
-        <a href="https://adssettings.google.com" target="_blank" rel="noreferrer" style={{ color: theme.acc }}>
-          Google Ads Settings
-        </a>{" "}
-        or{" "}
-        <a href="https://optout.aboutads.info" target="_blank" rel="noreferrer" style={{ color: theme.acc }}>
-          optout.aboutads.info
-        </a>.
+        draft activity, etc.). Visitors who aren't signed in are tracked only by a
+        device-generated ID, so we don't know who you are. If you sign in, your activity is
+        linked to your league member ID (or, for a commissioner who hasn't picked a member, an
+        internal account ID), and your Google account email is attached to that Mixpanel
+        profile. There are no ads or advertising trackers on this site.
       </p>
 
       <h3 style={{ fontSize: 15, margin: "20px 0 8px" }}>Account sign-in</h3>
       <p style={{ fontSize: 14, margin: "0 0 10px", color: theme.dim }}>
-        The league commissioner signs in with Google via Supabase Auth. Regular visitors never
-        need to sign in or create an account.
+        Signing in is optional; anyone can view the site without an account. League members and
+        the commissioner can sign in with Google via Supabase Auth so the site knows which
+        member a device belongs to. Signing out clears that link on the device.
+      </p>
+
+      <h3 style={{ fontSize: 15, margin: "20px 0 8px" }}>Push notifications</h3>
+      <p style={{ fontSize: 14, margin: "0 0 10px", color: theme.dim }}>
+        If you turn on notifications, we store your browser's push subscription (and your
+        member ID, if you're signed in) so we can send score updates. Turning notifications
+        off deletes it.
       </p>
 
       <h3 style={{ fontSize: 15, margin: "20px 0 8px" }}>Payments</h3>

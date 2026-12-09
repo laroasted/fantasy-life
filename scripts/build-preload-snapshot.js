@@ -3,7 +3,7 @@
 //
 // Why this exists: the app is a pure client-rendered SPA (src/index.js does
 // a plain ReactDOM.createRoot(...).render(...), no server rendering). Every
-// visit — including a crawler's, including AdSense's own review crawler —
+// visit — including a search crawler's or a link-preview fetcher's —
 // starts from an empty <div id="root"> and has to wait on a live Supabase
 // fetch (src/App.jsx's loadSeason()) before any real content exists. A
 // returning human on the same device skips that wait via the localStorage
