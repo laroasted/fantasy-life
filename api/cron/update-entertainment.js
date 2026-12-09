@@ -112,10 +112,30 @@ const delay = (ms) => new Promise(r => setTimeout(r, ms));
 // said zero" apart from "we never got an answer".
 const FETCH_TIMEOUT_MS = 8000;
 const FETCH_RETRY_DELAY_MS = 1000;
+
+// Request-rate cap per host. The concurrency limits below bound how many
+// requests are in flight, not how many start per second: with fast TMDB
+// responses, 12 parallel lookups could exceed TMDB's ~40-50 req/s. Each
+// TMDB request (retries included) takes the next 25ms start slot, i.e. at
+// most 40 starts/second. OMDb isn't paced: its free tier is a daily quota.
+var HOST_MIN_GAP_MS = { 'api.themoviedb.org': 25 };
+var nextStartAt = {};
+async function paceHost(url) {
+  var host;
+  try { host = new URL(url).hostname; } catch (e) { return; }
+  var gap = HOST_MIN_GAP_MS[host];
+  if (!gap) return;
+  var now = Date.now();
+  var slot = Math.max(now, nextStartAt[host] || 0);
+  nextStartAt[host] = slot + gap;
+  if (slot > now) await delay(slot - now);
+}
+
 async function fetchWithRetry(url) {
   var lastErr;
   for (var attempt = 0; attempt < 2; attempt++) {
     if (attempt > 0) await delay(FETCH_RETRY_DELAY_MS);
+    await paceHost(url);
     try {
       var res = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
       if (res.status === 429 || res.status >= 500) { lastErr = new Error('HTTP ' + res.status); continue; }

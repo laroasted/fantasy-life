@@ -284,6 +284,7 @@ describe("speed: no fixed pauses, a few picks at a time", () => {
   function installSlowFetch(world, counter) {
     global.fetch = jest.fn(async (url) => {
       counter.calls++;
+      if (url.includes("api.themoviedb.org")) counter.tmdbStarts.push(Date.now());
       counter.inFlight++;
       counter.maxInFlight = Math.max(counter.maxInFlight, counter.inFlight);
       await new Promise((r) => setTimeout(r, LATENCY_MS));
@@ -313,7 +314,7 @@ describe("speed: no fixed pauses, a few picks at a time", () => {
     const world = bigSeed();
     global.__fakeDb = createFakeDb(world.tables);
     global.__scoreEvents = [];
-    const counter = { calls: 0, inFlight: 0, maxInFlight: 0 };
+    const counter = { calls: 0, inFlight: 0, maxInFlight: 0, tmdbStarts: [] };
     installSlowFetch(world, counter);
     cron.setConcurrency(pickConcurrency, filmConcurrency);
     const start = Date.now();
@@ -339,9 +340,13 @@ describe("speed: no fixed pauses, a few picks at a time", () => {
     // waiting alone, before any network time.
     const oldPauseMs = PICKS * 500 + PICKS * FILMS_PER_PICK * 450;
     expect(oldPauseMs).toBe(27600);
-    expect(parallel.elapsed).toBeLessThan(3000);
+    expect(parallel.elapsed).toBeLessThan(5000);
     expect(parallel.elapsed).toBeLessThan(sequential.elapsed);
     expect(parallel.counter.maxInFlight).toBeLessThanOrEqual(4 * 3 * 2);
+    // TMDB requests start at most 40/second (25ms apart; allow 5ms timer
+    // slack), however many lookups are in flight.
+    const starts = parallel.counter.tmdbStarts;
+    for (let i = 1; i < starts.length; i++) expect(starts[i] - starts[i - 1]).toBeGreaterThanOrEqual(20);
     // Same number of TMDB/OMDb calls (OMDb quota unchanged).
     expect(parallel.counter.calls).toBe(sequential.counter.calls);
 
