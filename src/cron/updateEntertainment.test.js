@@ -510,6 +510,9 @@ describe("noise filter, RT by IMDb id, deletions", () => {
     610: { title: "Mystery Film", date: "2026-10-01", fail: true },
     611: { title: "Unknown Release", date: "2026-10-15", revenue: 0, imdb: "tt0000611", noReleaseDates: true },
     612: { title: "Small Movie", date: "2026-07-01", revenue: 50e6, imdb: "tt0000612", types: [2] },
+    // Duplicate TMDB entries for one film, both $0 on TMDB.
+    620: { title: "Foo", date: "2026-05-08", revenue: 0, imdb: null, types: [4] },
+    621: { title: "Foo: Extended", date: "2026-05-15", revenue: 0, imdb: "tt0000621", types: [3] },
   };
   const CAST = { 1001: [601, 602, 603, 604, 605, 606, 607, 608, 609, 610, 611], 1002: [612] };
   // OMDb by IMDb id; title + year only for films without one.
@@ -646,6 +649,30 @@ describe("noise filter, RT by IMDb id, deletions", () => {
     }
     // Gary has stored box office, so it's kept as a real film.
     expect(titlesFor(1).sort()).toEqual(["Big Movie", "Gary"]);
+  });
+
+  describe("duplicate credits keep box office filed under the dropped title", () => {
+    beforeEach(() => { CAST.__saved = CAST[1001]; CAST[1001] = [620, 621]; });
+    afterEach(() => { CAST[1001] = CAST.__saved; delete CAST.__saved; });
+
+    test("borrowed from a sibling pick's row under the other title", async () => {
+      global.__fakeDb.tables.film_entries = global.__fakeDb.tables.film_entries.filter((f) => f.pick_id !== 1);
+      global.__fakeDb.tables.film_entries.push({ id: 30, pick_id: 2, title: "Foo", release_date: "05-08-26", box_office: 40, rotten_tom: 50, score: 20, note: null });
+      await runCron();
+      const rows = global.__fakeDb.tables.film_entries.filter((f) => f.pick_id === 1);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ title: "Foo: Extended", box_office: 40, score: 20 });
+    });
+
+    test("from the pick's own stored row, which is replaced, not counted twice", async () => {
+      global.__fakeDb.tables.film_entries = global.__fakeDb.tables.film_entries.filter((f) => f.pick_id !== 1);
+      global.__fakeDb.tables.film_entries.push({ id: 31, pick_id: 1, title: "Foo", release_date: "05-08-26", box_office: 40, rotten_tom: 50, score: 20, note: null });
+      await runCron();
+      const rows = global.__fakeDb.tables.film_entries.filter((f) => f.pick_id === 1);
+      expect(rows.map((f) => f.title)).toEqual(["Foo: Extended"]);
+      expect(rows[0]).toMatchObject({ box_office: 40, rotten_tom: 50, score: 20 });
+      expect(pick("alice").metric).toBe(20);
+    });
   });
 
   test("a film the commissioner deleted in Settings is not re-imported", async () => {

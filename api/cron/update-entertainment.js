@@ -709,10 +709,14 @@ function dedupeFilms(films) {
       if (isDupe) {
         console.log('    Dedup: "' + film.title + '" looks like duplicate of "' + existing.title + '"');
         dominated = true;
-        if (better(film, existing)) {
-          final[k] = film;
-          console.log('    Keeping "' + film.title + '" over "' + existing.title + '"');
-        }
+        var winner = better(film, existing) ? film : existing;
+        var loser = winner === film ? existing : film;
+        // The kept credit remembers the titles it stands for, so the
+        // handler's stored-row and sibling-pick fallbacks also look under
+        // them: box office filed under the dropped copy's title isn't lost.
+        winner.aliases = (winner.aliases || []).concat([loser.title], loser.aliases || []);
+        final[k] = winner;
+        if (winner === film) console.log('    Keeping "' + film.title + '" over "' + existing.title + '"');
         break;
       }
     }
@@ -793,6 +797,17 @@ async function getRTScore(title, year, imdbId) {
     console.error('    OMDb error for "' + title + '":', err.message);
     return null;
   }
+}
+
+// A pick's stored value for a film: its own title's if positive, else the
+// first positive one under a duplicate title dedup folded into it, else
+// the own title's (0 or undefined).
+function storedValueFor(byTitle, titles) {
+  for (var i = 0; i < titles.length; i++) {
+    var v = byTitle[String(titles[i]).toLowerCase()];
+    if (v > 0) return v;
+  }
+  return byTitle[String(titles[0]).toLowerCase()];
 }
 
 // Picks the box office / RT value to score a film with. `fetched` is
@@ -924,14 +939,19 @@ async function handler(req, res) {
         var rtFetched = pickLookup.filmLookups[filmIdx].rtFetched;
         var filmDetails = pickLookup.filmLookups[filmIdx].details;
         if (boFetched === null || rtFetched === null) fetchFailures++;
-        var boMillions = resolveFilmValue(boFetched, existingBO[film.title.toLowerCase()]);
-        var rtScore = resolveFilmValue(rtFetched, existingRT[film.title.toLowerCase()]);
+        // This credit's own title first, then any duplicate titles dedup
+        // folded into it (dedupeFilms), for every stored/sibling fallback.
+        var filmTitles = [film.title].concat(film.aliases || []);
+        var storedBO = storedValueFor(existingBO, filmTitles);
+        var storedRT = storedValueFor(existingRT, filmTitles);
+        var boMillions = resolveFilmValue(boFetched, storedBO);
+        var rtScore = resolveFilmValue(rtFetched, storedRT);
         if (boFetched === null && boMillions > 0) console.log('    ' + film.title + ': box office lookup failed, keeping stored $' + boMillions.toFixed(1) + 'M');
         if (rtFetched === null && rtScore > 0) console.log('    ' + film.title + ': RT lookup failed, keeping stored ' + rtScore + '%');
  
         // ── RT fallback 1: check this pick's existing DB row ──
         if (rtScore === 0) {
-          var ev = existingRT[film.title.toLowerCase()];
+          var ev = storedRT;
           if (ev > 0) {
             rtScore = ev;
             console.log('    ' + film.title + ': Using existing RT from own DB row (' + rtScore + '%)');
@@ -940,39 +960,43 @@ async function handler(req, res) {
  
         // ── RT fallback 2: check OTHER picks' film_entries for same title ──
         if (rtScore === 0) {
-          try {
-            var { data: siblingRT } = await supabase
-              .from('film_entries')
-              .select('rotten_tom')
-              .ilike('title', film.title)
-              .gt('rotten_tom', 0)
-              .limit(1);
-            if (siblingRT && siblingRT.length > 0) {
-              rtScore = Number(siblingRT[0].rotten_tom);
-              console.log('    ' + film.title + ': Borrowed RT from sibling pick (' + rtScore + '%)');
-            }
-          } catch (e) { /* ignore lookup failures */ }
+          for (var rti = 0; rti < filmTitles.length && rtScore === 0; rti++) {
+            try {
+              var { data: siblingRT } = await supabase
+                .from('film_entries')
+                .select('rotten_tom')
+                .ilike('title', filmTitles[rti])
+                .gt('rotten_tom', 0)
+                .limit(1);
+              if (siblingRT && siblingRT.length > 0) {
+                rtScore = Number(siblingRT[0].rotten_tom);
+                console.log('    ' + film.title + ': Borrowed RT from sibling pick (' + rtScore + '%)');
+              }
+            } catch (e) { /* ignore lookup failures */ }
+          }
         }
  
         // ── BO fallback: check OTHER picks' film_entries for same title ──
         if (boMillions === 0) {
-          try {
-            var { data: siblingBO } = await supabase
-              .from('film_entries')
-              .select('box_office, rotten_tom')
-              .ilike('title', film.title)
-              .gt('box_office', 0)
-              .limit(1);
-            if (siblingBO && siblingBO.length > 0) {
-              boMillions = Number(siblingBO[0].box_office);
-              console.log('    ' + film.title + ': Borrowed BO from sibling pick ($' + boMillions.toFixed(1) + 'M)');
-              // Also grab RT if we still don't have it
-              if (rtScore === 0 && Number(siblingBO[0].rotten_tom) > 0) {
-                rtScore = Number(siblingBO[0].rotten_tom);
-                console.log('    ' + film.title + ': Also borrowed RT from sibling pick (' + rtScore + '%)');
+          for (var boi = 0; boi < filmTitles.length && boMillions === 0; boi++) {
+            try {
+              var { data: siblingBO } = await supabase
+                .from('film_entries')
+                .select('box_office, rotten_tom')
+                .ilike('title', filmTitles[boi])
+                .gt('box_office', 0)
+                .limit(1);
+              if (siblingBO && siblingBO.length > 0) {
+                boMillions = Number(siblingBO[0].box_office);
+                console.log('    ' + film.title + ': Borrowed BO from sibling pick ($' + boMillions.toFixed(1) + 'M)');
+                // Also grab RT if we still don't have it
+                if (rtScore === 0 && Number(siblingBO[0].rotten_tom) > 0) {
+                  rtScore = Number(siblingBO[0].rotten_tom);
+                  console.log('    ' + film.title + ': Also borrowed RT from sibling pick (' + rtScore + '%)');
+                }
               }
-            }
-          } catch (e) { /* ignore lookup failures */ }
+            } catch (e) { /* ignore lookup failures */ }
+          }
         }
  
         // ── Noise check ──
@@ -985,7 +1009,7 @@ async function handler(req, res) {
         // their own; a NON_FILM_PATTERNS title with no box office still
         // does, as it did before.
         var noTheatricalRelease = !!filmDetails && filmDetails.theatrical === false;
-        var hasStoredBO = (existingBO[film.title.toLowerCase()] || 0) > 0;
+        var hasStoredBO = storedBO > 0;
         if (boMillions === 0 && !hasStoredBO && (noTheatricalRelease || film.titleNoise)) {
           console.log('    Filtered out ' + (noTheatricalRelease ? 'credit with no theatrical release' : 'non-theatrical title') + ' and no box office: "' + film.title + '"');
           filteredNoiseTitles.push(film.title.toLowerCase());
@@ -993,14 +1017,19 @@ async function handler(req, res) {
         }
 
         var score = Math.round((boMillions * rtScore / 100) * 100) / 100;
-        filmResults.push({ title: film.title, releaseDate: formatDate(film.releaseDate), bo: Math.round(boMillions * 100) / 100, rt: rtScore, score: score });
+        filmResults.push({ aliases: film.aliases || [], title: film.title, releaseDate: formatDate(film.releaseDate), bo: Math.round(boMillions * 100) / 100, rt: rtScore, score: score });
         console.log('    ' + film.title + ': BO=' + boMillions.toFixed(1) + 'M, RT=' + rtScore + '%, Score=' + score.toFixed(2));
       }
  
       var totalScore = filmResults.reduce(function(sum, f) { return sum + f.score; }, 0);
  
       if (filmResults.length > 0) {
-        var tmdbTitles = filmResults.map(function(f) { return f.title.toLowerCase(); });
+        // Titles TMDB returned this run, including duplicate titles dedup
+        // folded into a kept film: a stored row under one of those is the
+        // same film, so it's replaced rather than kept as "hand-added"
+        // (which would count it twice).
+        var tmdbTitles = [];
+        filmResults.forEach(function(f) { [f.title].concat(f.aliases).forEach(function(t) { tmdbTitles.push(t.toLowerCase()); }); });
         var { data: currentFilms, error: currentFilmsErr } = await supabase.from('film_entries').select('*').eq('pick_id', pick.id).order('id');
         // Fail closed: without the stored rows, the rewrite below would drop
         // locked films and hand-added (non-TMDB) films alike, and this

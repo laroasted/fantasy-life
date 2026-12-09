@@ -696,7 +696,9 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   (it has no box office, so nothing is lost).
 - Title dedup runs after the details call and prefers the copy with box
   office, then the non-noise one, then the theatrical one, then the longer
-  title.
+  title. The kept credit carries the dropped copies' titles (`aliases`), so
+  the stored-row and sibling-pick box office/RT fallbacks look under them
+  too, and a stored row under an alias is replaced, not kept twice.
 - Stored rows whose title was dropped as noise are removed on the next run,
   never a row-locked or field-locked one, never one with box office, and
   never when it would shift a later locked row's position.
