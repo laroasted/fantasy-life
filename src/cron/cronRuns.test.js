@@ -15,7 +15,9 @@ const { withRunLog, getLastSuccessfulRun, __testing } = require("../../api/_lib/
 const {
   detectTrigger,
   extractUnmatched,
+  extractNoneMatched,
   buildSummary,
+  findNewlyNoneMatched,
   shouldAlertConsecutiveFailures,
   findNewlyStaleUnmatched,
   resetMissingTableWarning,
@@ -228,6 +230,50 @@ describe("unmatched extractors", () => {
     expect(extractUnmatched("update-sports", null)).toEqual([]);
     expect(extractUnmatched("update-sports", { results: "nope" })).toEqual([]);
   });
+  test("update-sports: results[league].unmatched pick strings", () => {
+    const body = { results: { NBA: { status: "updated", unmatched: ["CHI Bulls"] }, MLS: { status: "skipped", reason: "no matches", unmatched: ["Austin FC"], noneMatched: true } } };
+    expect(extractUnmatched("update-sports", body)).toEqual([
+      { category: "NBA", member_id: null, pick: "CHI Bulls" },
+      { category: "MLS", member_id: null, pick: "Austin FC" },
+    ]);
+  });
+  test("generic { member, pick } entries, with a category override (college, stocks, early returns)", () => {
+    expect(extractUnmatched("update-college", { results: { NCAAF: { unmatched: [{ member: "amy", pick: "Texass" }] } } }))
+      .toEqual([{ category: "NCAAF", member_id: "amy", pick: "Texass" }]);
+    expect(extractUnmatched("update-stocks", { rankings: [], results: { Stock: { unmatched: [{ member: "bo", pick: "ZZZZ" }] } } }))
+      .toEqual([{ category: "Stock", member_id: "bo", pick: "ZZZZ" }]);
+    expect(extractUnmatched("update-country", { results: { gdp: { status: "skipped", category: "Country", noneMatched: true, unmatched: [{ member: "cal", pick: "India", category: "Country" }] } } }))
+      .toEqual([{ category: "Country", member_id: "cal", pick: "India" }]);
+  });
+  test("update-events: an early-return skip still reports its unmatched picks, deduped against rankings", () => {
+    const body = { results: {
+      Tennis: { status: "skipped", reason: "no pick matched the rankings", noneMatched: true, unmatched: [{ member: "a", pick: "Rafa" }, { member: "b", pick: "Novak" }] },
+      Golf: { status: "updated", unmatched: [], rankings: [{ member: "c", pick: "Tiger", espnMatch: "Not found" }] },
+    } };
+    expect(extractUnmatched("update-events", body)).toEqual([
+      { category: "Tennis", member_id: "a", pick: "Rafa" },
+      { category: "Tennis", member_id: "b", pick: "Novak" },
+      { category: "Golf", member_id: "c", pick: "Tiger" },
+    ]);
+    const dup = { results: { Golf: { unmatched: [{ member: "c", pick: "Tiger" }], rankings: [{ member: "c", pick: "Tiger", espnMatch: "Not found" }] } } };
+    expect(extractUnmatched("update-events", dup)).toHaveLength(1);
+  });
+  test("update-events: a 'no data from any source' skip is an outage with every pick reported", () => {
+    const body = { results: { F1: { status: "skipped", reason: "no data from any source", noneMatched: true, unmatched: [{ member: "a", pick: "Max Verstappen" }] } } };
+    expect(extractNoneMatched(body)).toEqual(["F1"]);
+    expect(extractUnmatched("update-events", body)).toEqual([{ category: "F1", member_id: "a", pick: "Max Verstappen" }]);
+  });
+  test("none-matched categories land in the summary", () => {
+    const body = { message: "m", results: {
+      Tennis: { status: "skipped", noneMatched: true, unmatched: [] },
+      gdp: { status: "skipped", category: "Country", noneMatched: true },
+      F1: { status: "updated", noneMatched: false },
+    } };
+    expect(extractNoneMatched(body)).toEqual(["Tennis", "Country"]);
+    expect(buildSummary(body).none_matched).toEqual(["Tennis", "Country"]);
+    expect(buildSummary({ message: "m", results: { F1: { status: "updated" } } }).none_matched).toBeUndefined();
+    expect(extractNoneMatched(null)).toEqual([]);
+  });
   test("summary is capped", () => {
     const results = {};
     for (let i = 0; i < 500; i++) results["cat" + i] = { status: "updated", reason: "x".repeat(20) };
@@ -285,6 +331,22 @@ describe("unmatched-for-3-days alert dedupe", () => {
   });
 });
 
+describe("nothing-matched alert dedupe", () => {
+  const nm = (ok, offsetDays, cats) => ({ ...run(ok, offsetDays), summary: cats ? { none_matched: cats } : {} });
+  test("fires on the first run with no match in a category", () => {
+    expect(findNewlyNoneMatched([nm(true, 1, ["Tennis"]), nm(true, 0)])).toEqual(["Tennis"]);
+    expect(findNewlyNoneMatched([nm(true, 0, ["Tennis"])])).toEqual(["Tennis"]);
+  });
+  test("doesn't repeat while the outage lasts; failed runs in between don't re-arm it", () => {
+    expect(findNewlyNoneMatched([nm(true, 2, ["Tennis"]), nm(true, 1, ["Tennis"])])).toEqual([]);
+    expect(findNewlyNoneMatched([nm(true, 2, ["Tennis"]), nm(false, 1), nm(true, 0, ["Tennis"])])).toEqual([]);
+  });
+  test("a new category alerts on its own; nothing when the current run failed", () => {
+    expect(findNewlyNoneMatched([nm(true, 1, ["Tennis", "Golf"]), nm(true, 0, ["Tennis"])])).toEqual(["Golf"]);
+    expect(findNewlyNoneMatched([nm(false, 1, ["Tennis"]), nm(true, 0)])).toEqual([]);
+  });
+});
+
 describe("alerts end to end", () => {
   test("second failure in a row pushes each commissioner once", async () => {
     const history = [
@@ -304,6 +366,34 @@ describe("alerts end to end", () => {
     expect(sendPushToMember).toHaveBeenCalledTimes(1);
     expect(sendPushToMember.mock.calls[0][1]).toBe("duke");
     expect(sendPushToMember.mock.calls[0][2].title).toMatch(/update-sports failed twice/);
+  });
+});
+
+describe("alerts end to end: nothing matched", () => {
+  const tennisPicks = [{ category: "Tennis", member_id: "a", pick: "Rafa" }];
+  test("pushes a source-outage alert, and no 'check spelling' alert for that category", async () => {
+    // Current run: nothing matched in Tennis, for the 3rd day running
+    // (which would otherwise also trip the 3-day unmatched alert).
+    global.__fakeDb = createFakeDb((state) => {
+      if (state.table === "cron_runs" && state.op === "select") return { data: [
+        { ok: true, started_at: at(3), unmatched: tennisPicks, summary: { none_matched: ["Tennis"] } },
+        { ok: true, started_at: at(2), unmatched: tennisPicks, summary: {} },
+        { ok: true, started_at: at(0), unmatched: tennisPicks, summary: {} },
+      ], error: null };
+      if (state.table === "profiles" && state.filters.some((f) => f[0] === "in")) return { data: [{ member_id: "duke" }], error: null };
+      if (state.table === "commissioner_emails") return { data: [], error: null };
+      return { data: [], error: null };
+    });
+    const wrapped = withRunLog("update-events", async (req, res) => res.status(200).json({
+      results: { Tennis: { status: "skipped", noneMatched: true, unmatched: [{ member: "a", pick: "Rafa" }] } },
+    }));
+    await wrapped(authedReq(), makeRes());
+    const titles = sendPushToMember.mock.calls.map((c) => c[2].title);
+    expect(titles).toEqual(["No Tennis pick matched (update-events)"]);
+    expect(sendPushToMember.mock.calls[0][2].body).toMatch(/probably down or changed, not misspelled/);
+    const inserted = global.__fakeDb.calls.find((c) => c.table === "cron_runs" && c.op === "insert").payload;
+    expect(inserted.summary.none_matched).toEqual(["Tennis"]);
+    expect(inserted.unmatched).toEqual(tennisPicks);
   });
 });
 

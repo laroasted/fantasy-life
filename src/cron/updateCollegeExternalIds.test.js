@@ -143,3 +143,35 @@ test('phase26 not applied: same results as before, nothing recorded', async () =
   expect(row(res, 'b').espnMatch).toBe('Miami Hurricanes');
   expect(pickOf('a').external_id).toBeUndefined();
 });
+
+describe('unmatched reporting (roadmap 6b-2)', () => {
+  const { extractUnmatched, extractNoneMatched } = require('../../api/_lib/cronRuns').__testing;
+
+  test('a pick in no team list is unmatched; unranked and id-resolved picks are not', async () => {
+    global.__fakeDb = createFakeDb(seed([
+      { member_id: 'a', pick: 'Texas' }, // unranked but a real team
+      { member_id: 'b', pick: 'Texass Longhornz' }, // misspelled
+      { member_id: 'c', pick: 'Miami', external_id: '193', external_source: 'espn_team' },
+    ]));
+    const res = await runCron();
+    expect(res.body.results.NCAAF.unmatched).toEqual([{ member: 'b', pick: 'Texass Longhornz' }]);
+    expect(res.body.results.NCAAF.noneMatched).toBe(false);
+    expect(extractUnmatched('update-college', res.body)).toEqual([{ category: 'NCAAF', member_id: 'b', pick: 'Texass Longhornz' }]);
+  });
+
+  test('every pick missing from the team list → noneMatched (list came back wrong)', async () => {
+    global.__fakeDb = createFakeDb(seed([{ member_id: 'a', pick: 'Nowhere U' }, { member_id: 'b', pick: 'Fake State' }]));
+    const res = await runCron();
+    expect(res.body.results.NCAAF.noneMatched).toBe(true);
+    expect(extractNoneMatched(res.body)).toEqual(['NCAAF']);
+  });
+
+  test('team list unavailable → nothing reported (unknown, not unmatched)', async () => {
+    global.__fakeDb = createFakeDb(seed([{ member_id: 'a', pick: 'Nowhere U' }]));
+    const base = global.fetch;
+    global.fetch = jest.fn(async (url) => (url.includes('/teams?') ? { ok: false, status: 503, json: async () => ({}) } : base(url)));
+    const res = await runCron();
+    expect(res.body.results.NCAAF.unmatched).toEqual([]);
+    expect(res.body.results.NCAAF.noneMatched).toBe(false);
+  });
+});

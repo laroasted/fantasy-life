@@ -82,8 +82,13 @@ async function fetchPrice(ticker, sinceUnix) {
     var url = 'https://query1.finance.yahoo.com/v8/finance/chart/' + yahooTicker
       + '?period1=' + period1 + '&period2=' + period2 + '&interval=1mo&events=split';
     var res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+    // 404 is Yahoo's answer for an unknown symbol ("No data found, symbol
+    // may be delisted"): a pick problem, reported as unmatched. Any other
+    // failure is transient and just preserves the stored score.
+    if (res.status === 404) { console.error('Yahoo Finance has no symbol ' + ticker); return { notFound: true }; }
     if (!res.ok) { console.error('Yahoo Finance HTTP ' + res.status + ' for ' + ticker); return null; }
     var data = await res.json();
+    if (data?.chart?.error?.code === 'Not Found') { console.error('Yahoo Finance has no symbol ' + ticker); return { notFound: true }; }
     var result = data?.chart?.result?.[0];
     var meta = result?.meta;
     if (!meta) { console.error('No meta data for ' + ticker); return null; }
@@ -129,6 +134,9 @@ module.exports = async function handler(req, res) {
   });
 
   var priceResults = [];
+  // Tickers Yahoo doesn't know (see fetchPrice). Reported in results.Stock
+  // for Settings → Health and the cron_runs alerts (api/_lib/cronRuns.js).
+  var unmatchedPicks = [];
 
   for (var pick of picks) {
     var ticker = pick.pick;
@@ -139,6 +147,7 @@ module.exports = async function handler(req, res) {
     var splitCheckSince = splitAdjustedThroughByPickId[pick.id] || draftDateUnix;
     var fetched = await fetchPrice(ticker, splitCheckSince);
     if (fetched === null) { console.warn('  ' + ticker + ': Failed to fetch — preserving existing'); continue; }
+    if (fetched.notFound) { console.warn('  ' + ticker + ': unknown ticker — preserving existing'); unmatchedPicks.push({ member: pick.member_id, pick: ticker }); continue; }
     var closePrice = fetched.price;
 
     // Rebase openPrice for every split since the last check, oldest first,
@@ -162,7 +171,13 @@ module.exports = async function handler(req, res) {
     console.log('  ' + ticker + ': $' + openPrice.toFixed(2) + ' → $' + closePrice.toFixed(2) + ' (' + (pctChange >= 0 ? '+' : '') + pctChange.toFixed(2) + '%)');
   }
  
-  if (priceResults.length === 0) return res.status(200).json({ message: 'No prices fetched, existing scores preserved' });
+  if (priceResults.length === 0) {
+    return res.status(200).json({
+      message: 'No prices fetched, existing scores preserved',
+      results: { Stock: { status: 'skipped', reason: 'no prices fetched', total: picks.length, unmatched: unmatchedPicks,
+        noneMatched: unmatchedPicks.length > 0 && unmatchedPicks.length === picks.length } },
+    });
+  }
  
   // Sort descending by pctChange, then apply tiebreaker
   priceResults.sort(function(a, b) { return b.pctChange - a.pctChange; });
@@ -260,8 +275,11 @@ module.exports = async function handler(req, res) {
   await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);
 
   console.log('\n✅ Updated ' + updated + '/' + priceResults.length + ' stock scores');
-  return res.status(200).json({ message: 'Updated ' + updated + '/' + priceResults.length + ' stock scores', season: seasonYear, timestamp: new Date().toISOString(), rankings: rankings });
+  return res.status(200).json({ message: 'Updated ' + updated + '/' + priceResults.length + ' stock scores', season: seasonYear, timestamp: new Date().toISOString(), rankings: rankings,
+    results: { Stock: { status: 'updated', updated: updated, total: picks.length, unmatched: unmatchedPicks } } });
 };
+
+module.exports.fetchPrice = fetchPrice;
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.

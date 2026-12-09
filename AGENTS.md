@@ -611,18 +611,31 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   sent unchanged, after the row is written; logging is try/caught and
   capped at 8s, and a missing table just logs one console line. Rows older
   than 90 days are pruned per job on insert.
-- `unmatched` comes from per-job extractors in `cronRuns.js` that read the
-  cron's existing response: sports (`results[league].unmatched`, pick only,
-  no member id), events (`espnMatch: 'Not found'`), country (GDP
-  `'No data'`), entertainment (`status: 'not found on TMDB'`, which the cron
-  currently strips from its final rankings, so nothing shows until that
-  field is kept). College, stocks and billboard don't report unmatched
-  picks in their body yet.
+- `unmatched` comes from the cron's own response. Common shape (read by
+  `genericUnmatched()` for every job): `results[key].unmatched`, a list of
+  pick strings (sports, no member id) or `{ member, pick, category? }`
+  objects (college: not in ESPN's full team list; stocks: Yahoo 404s the
+  ticker; events/country early-return skips). Plus job-specific readers of
+  ranking rows: events (`espnMatch: 'Not found'`), country (GDP
+  `'No data'`), entertainment (`status: 'not found on TMDB'`; keep `status`
+  on its rankings). Billboard reports none on purpose: a Musician pick with
+  no chart weeks is usually an artist who didn't chart, and chart rows carry
+  no id to tell that apart from a bad name.
+- `results[key].noneMatched: true` (with `category` when the key isn't the
+  category, e.g. country's `gdp`) means every pick in that category failed
+  at once, including a skip because the source returned no data at all
+  (sports "no ESPN data", events "no data from any source"), which almost
+  always means the source is down or changed shape,
+  not misspellings. It's stored as `summary.none_matched`, shown on the
+  job's Health row ("Nothing matched"), and kept out of the per-pick
+  unmatched list (`spellingUnmatched()` in `src/utils/cronHealth.js`).
 - Alerts (sent to commissioners' claimed member ids via `sendPushToMember()`,
   found from `profiles.role` plus `commissioner_emails`): a job's last 2 runs
-  both failed, or a pick stayed unmatched across successful runs spanning
-  3+ days. Deduped statelessly: each fires only on the run where the
-  condition first becomes true (`shouldAlertConsecutiveFailures`,
+  both failed; a category newly has no pick matched (source-outage wording);
+  or a pick stayed unmatched across successful runs spanning 3+ days
+  (skipped for a category whose current run matched nothing). Deduped
+  statelessly: each fires only on the run where the condition first becomes
+  true (`shouldAlertConsecutiveFailures`, `findNewlyNoneMatched`,
   `findNewlyStaleUnmatched`).
 - **Last successful run of job X:** `getLastSuccessfulRun(supabase, 'X')` in
   `api/_lib/cronRuns.js`, i.e. `select started_at from cron_runs where

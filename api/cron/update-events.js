@@ -914,7 +914,14 @@ module.exports = async function handler(req, res) {
     if (league === 'Tennis') espnData = await fetchTennisRankings();
     else if (league === 'Golf') espnData = await fetchGolfRankings();
     else if (league === 'F1') espnData = await fetchF1Standings(seasonYear);
-    if (!espnData || espnData.length === 0) { results[league] = { status: 'skipped', reason: 'no data from any source' }; continue; }
+    // No rankings at all is a source outage: report every pick and flag it
+    // (noneMatched) so Health and the cron_runs alert see it, rather than a
+    // quiet 200 that looks healthy.
+    if (!espnData || espnData.length === 0) {
+      results[league] = { status: 'skipped', reason: 'no data from any source', noneMatched: true,
+        unmatched: picks.map(function(p) { return { member: p.member_id, pick: p.pick }; }) };
+      continue;
+    }
  
     console.log(' ' + league + ': Found ' + espnData.length + ' athletes/drivers');
  
@@ -939,12 +946,18 @@ module.exports = async function handler(req, res) {
       matched.push({ ...pick, espnName: athlete ? athlete.name : null, metric: metric, record: record });
     }
 
+    // Unmatched picks are reported even when the league is skipped below,
+    // so Settings → Health and the cron_runs alerts see them
+    // (api/_lib/cronRuns.js). noneMatched flags "every pick failed at
+    // once", which usually means the source is down, not misspellings.
+    var unmatchedPicks = matched.filter(function(m) { return !m.espnName; }).map(function(m) { return { member: m.member_id, pick: m.pick }; });
+    var noneMatched = unmatchedPicks.length === matched.length;
     var totalMetric = matched.reduce(function(sum, m) { return sum + m.metric; }, 0);
-    if (totalMetric === 0) { results[league] = { status: 'skipped', reason: 'all metrics zero' }; continue; }
+    if (totalMetric === 0) { results[league] = { status: 'skipped', reason: noneMatched ? 'no pick matched the rankings' : 'all metrics zero', unmatched: unmatchedPicks, noneMatched: noneMatched }; continue; }
     // Nobody matched (e.g. a bad ESPN response): don't rescore everyone as
     // tied. For Golf, unmatched picks no longer read 0, so the check above
     // wouldn't catch this on its own.
-    if (matched.every(function(m) { return !m.espnName; })) { results[league] = { status: 'skipped', reason: 'no pick matched the rankings' }; continue; }
+    if (noneMatched) { results[league] = { status: 'skipped', reason: 'no pick matched the rankings', unmatched: unmatchedPicks, noneMatched: true }; continue; }
 
     if (config.sortDirection === 'asc') matched.sort(function(a, b) { return a.metric - b.metric; });
     else matched.sort(function(a, b) { return b.metric - a.metric; });

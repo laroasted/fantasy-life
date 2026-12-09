@@ -7,7 +7,7 @@ import { theme, cardStyle, inputStyle, buttonStyle, space, type as typeScale } f
 import { track, EVENTS } from "../utils/analytics";
 import { PAYWALL_TOLL_AMOUNT, PAYWALL_TOLL_CURRENCY } from "../constants/paywall";
 import { storageGet, storageSet, STORAGE_KEYS, fetchCronHealth } from "../utils/storage";
-import { CRON_JOBS, jobStaleness, unmatchedOwner } from "../utils/cronHealth";
+import { CRON_JOBS, jobStaleness, unmatchedOwner, noneMatchedCategories, spellingUnmatched } from "../utils/cronHealth";
 import { sendTestPush } from "../utils/push";
 import ScrollFadeEdges from "./ScrollFadeEdges";
 import StatusCard from "./StatusCard";
@@ -1118,13 +1118,15 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
    var entry = health.byJob[j.job] || {};
    var last = entry.last, lastOk = entry.lastOk;
    var staleness = jobStaleness(j.schedule, lastOk && lastOk.started_at, now);
-   (lastOk && Array.isArray(lastOk.unmatched) ? lastOk.unmatched : []).forEach(function (u) {
+   spellingUnmatched(lastOk).forEach(function (u) {
     unmatched.push({ job: j.job, item: u });
    });
+   var noneMatched = noneMatchedCategories(last);
    var badge, badgeColor;
    if (!last) { badge = "No runs yet"; badgeColor = theme.dim; }
    else if (!last.ok) { badge = staleness === "stale" ? "Failed · stale" : "Failed"; badgeColor = theme.red; }
    else if (staleness === "stale") { badge = "Stale"; badgeColor = theme.yel; }
+   else if (noneMatched.length > 0) { badge = "Nothing matched"; badgeColor = theme.yel; }
    else { badge = "OK"; badgeColor = theme.grn; }
    return (
     <div key={j.job} style={{ padding: `${space.sm}px ${space.md}px`, borderRadius: 8, background: "rgba(51,65,85,0.2)",
@@ -1141,6 +1143,12 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
      {last && !last.ok && last.error && (
       <div style={{ color: "#fca5a5", marginTop: 2, wordBreak: "break-word" }}>{last.error}</div>
      )}
+     {noneMatched.length > 0 && (
+      <div style={{ color: theme.yel, marginTop: 2, wordBreak: "break-word" }}>
+       No {noneMatched.join(", ")} pick matched on the last run. When every pick fails at once the data
+       source is usually down or changed, not misspelled; those picks weren't rescored from it.
+      </div>
+     )}
     </div>
    );
   });
@@ -1155,8 +1163,9 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
      <h3 style={{ margin: `0 0 ${space.xs}px`, fontSize: 16 }}>Unmatched picks</h3>
      <p style={{ color: theme.dim, fontSize: typeScale.sm, margin: `0 0 ${space.md}px` }}>
       Picks the latest successful run couldn't find in its data source, so they aren't being
-      scored. Usually a spelling or name mismatch; fix the pick in Swap Picks. Only Pro sports,
-      Tennis/Golf/F1 and Country report this so far.
+      scored. Usually a spelling or name mismatch; fix the pick in Swap Picks. Musician doesn't
+      report this (an artist with no chart weeks may just not have charted), and a category where
+      no pick matched at all is shown on its job above instead.
      </p>
      {unmatched.length === 0 ? (
       <p style={{ color: theme.dim, fontSize: 13, margin: 0 }}>None.</p>

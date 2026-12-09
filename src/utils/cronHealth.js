@@ -68,3 +68,20 @@ export function unmatchedOwner(item, members, categories) {
  });
  return row ? row.owner : null;
 }
+
+// Categories where a run reported that no pick matched at all
+// (summary.none_matched, written by api/_lib/cronRuns.js). Every pick
+// failing at once points at the data source, not at spelling.
+export function noneMatchedCategories(run) {
+ var list = run && run.ok && run.summary && Array.isArray(run.summary.none_matched) ? run.summary.none_matched : [];
+ return list.map(String);
+}
+
+// Unmatched picks worth checking for spelling: everything the latest
+// successful run reported, minus categories where nothing matched (those
+// are shown as a source problem on the job's row instead).
+export function spellingUnmatched(lastOk) {
+ var items = lastOk && Array.isArray(lastOk.unmatched) ? lastOk.unmatched : [];
+ var outage = noneMatchedCategories(lastOk).map(function (c) { return c.toLowerCase(); });
+ return items.filter(function (u) { return outage.indexOf(String(u.category || "").toLowerCase()) === -1; });
+}

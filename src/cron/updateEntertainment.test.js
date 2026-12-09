@@ -468,3 +468,24 @@ describe("speed: no fixed pauses, a few picks at a time", () => {
     await expect(cron.mapWithConcurrency([], 4, async () => 1)).resolves.toEqual([]);
   });
 });
+
+describe("unmatched reporting (roadmap 6b-2)", () => {
+  test("each ranking row keeps its status, so cron_runs can see 'not found on TMDB'", async () => {
+    installFetch((url) => (url.includes("/search/person") && url.includes("Star%20Two") ? jsonResponse(200, { results: [] }) : null));
+    const res = await runCron();
+    const rows = res.body.results.Actor.rankings;
+    expect(rows.find((r) => r.pick === "Star Two").status).toBe("not found on TMDB");
+    expect(rows.find((r) => r.pick === "Star One").status).toBeUndefined();
+    expect(res.body.results.Actor.noneMatched).toBe(false);
+    const { extractUnmatched } = require("../../api/_lib/cronRuns").__testing;
+    expect(extractUnmatched("update-entertainment", res.body)).toEqual([{ category: "Actor", member_id: "bob", pick: "Star Two" }]);
+  });
+
+  test("every pick not found at once is flagged as noneMatched (TMDB down), scores kept", async () => {
+    installFetch((url) => (url.includes("/search/person") ? jsonResponse(200, { results: [] }) : null));
+    const res = await runCron();
+    expect(res.body.results.Actor.noneMatched).toBe(true);
+    expect(pick("alice").base).toBe(2);
+    expect(pick("bob").base).toBe(1);
+  });
+});
