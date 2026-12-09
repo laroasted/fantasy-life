@@ -21,6 +21,7 @@ import { track, timeEvent, EVENTS } from "../utils/analytics";
 import { Avatar, Skeleton } from "./Badges";
 import StatusCard from "./StatusCard";
 import { newSeasonWindow } from "../utils/seasonDates";
+import { externalRefFromCandidate, buildPickRows, insertPickRowsWithFallback } from "../utils/draftPicks";
 
 const TIMER_DURATION = 120;
 
@@ -547,7 +548,11 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
   // (phase19_draft_pick_rpcs.sql) is what guards against a DIFFERENT
   // client racing this one, which this ref can't see at all.
   const makingPickRef = useRef(false);
-  const makePick = async (catId, selection, isCustom) => {
+  // externalRef: { externalId, externalSource } from a confirmed
+  // draft-lookup suggestion, or null. Recorded in that pick's
+  // pick_history entry and written to picks.external_id/external_source
+  // at finalize (roadmap 6a, phase26_pick_external_ids.sql).
+  const makePick = async (catId, selection, isCustom, externalRef = null) => {
     if (!member || makingPickRef.current) return;
     if (liveSession && !canPick) return;
     makingPickRef.current = true;
@@ -585,7 +590,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
         // race). The RPC returns the full updated row directly, so this
         // client's own screen updates from that without waiting for a
         // second round-trip through Realtime.
-        const { row, code } = await submitDraftPick(expectedPick, catId, selection, isCustom);
+        const { row, code } = await submitDraftPick(expectedPick, catId, selection, isCustom, externalRef);
         if (row) {
           setLiveSession(row);
           notifyTurn();
@@ -617,7 +622,11 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
         }
       } else {
         setPicks((p) => ({ ...p, [key]: selection }));
-        setPickHistory((h) => [...h, { pick: currentPick, memberId: member.id, categoryId: catId, selection }]);
+        setPickHistory((h) => [...h, {
+          pick: currentPick, memberId: member.id, categoryId: catId, selection,
+          externalId: externalRef ? externalRef.externalId : null,
+          externalSource: externalRef ? externalRef.externalSource : null,
+        }]);
         setCurrentPick((c) => c + 1);
         setTimer(TIMER_DURATION); setTimerActive(true);
       }
@@ -818,26 +827,22 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
       if (seasonErr) throw new Error("Failed to create season: " + seasonErr.message);
 
       // ── 5. Insert all picks (one row per member per category) ──
-      const pickRows = [];
-      CATEGORY_ORDER.forEach((catKey) => {
-        const catId = CATEGORY_KEY_TO_ID[catKey];
-        effective.draftOrder.forEach((m) => {
-          const selection = effective.picks[m.id + "-" + catId] || "—";
-          pickRows.push({
-            season_year: yearNum,
-            member_id: m.id,
-            category: catKey,
-            pick: selection,
-            base: 0,
-            bonus: 0,
-            // Do NOT include total — it's a generated column
-          });
-        });
+      // external_id/external_source come from pick_history (null unless
+      // the pick was a confirmed lookup suggestion). If phase26 hasn't
+      // added those columns yet, the insert is retried without them.
+      const pickRows = buildPickRows({
+        yearNum,
+        draftOrder: effective.draftOrder,
+        picks: effective.picks,
+        pickHistory: effective.pickHistory,
+        categoryOrder: CATEGORY_ORDER,
+        categoryKeyToId: CATEGORY_KEY_TO_ID,
       });
 
-      const { error: pickErr } = await supabase
-        .from("picks")
-        .insert(pickRows);
+      const { error: pickErr } = await insertPickRowsWithFallback(
+        (rows) => supabase.from("picks").insert(rows),
+        pickRows
+      );
 
       if (pickErr) throw new Error("Failed to insert picks: " + pickErr.message);
 
@@ -1334,7 +1339,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
                                     </div>
                                   )}
                                   {customSuggestions.map((s) => (
-                                    <button key={s.id} onClick={() => makePick(selectedCategory.id, s.label, false)}
+                                    <button key={s.id} onClick={() => makePick(selectedCategory.id, s.label, false, externalRefFromCandidate(s))}
                                       style={{ ...buttonStyle(theme.srf), border: `1px solid ${theme.bdr}`,
                                         textAlign: "left", padding: `${space.sm}px ${space.sm}px`,
                                         display: "flex", alignItems: "center", gap: space.sm }}>

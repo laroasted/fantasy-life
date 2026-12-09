@@ -55,6 +55,12 @@
       "schedule": "0 9 * * *",
       "path": "/api/cron/update-projections",
       "requestMethod": "GET"
+    },
+    "weekly-digest": {
+      "schedule": "43 7 * * 1",
+      "timezone": "America/New_York",
+      "path": "/api/push?action=weekly-digest",
+      "requestMethod": "POST"
     }
   }
 }

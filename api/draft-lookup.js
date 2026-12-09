@@ -50,6 +50,14 @@
  * a draft-time autocomplete, and their curated dropdowns already cover
  * the realistic field well enough that Custom is rarely reached for them.
  *
+ * EXTERNAL IDS (roadmap 6a): every candidate carries `id` + `source`
+ * (tmdb_person | musicbrainz_artist | ticker | espn_team). When a
+ * suggestion is confirmed, DraftTool.jsx carries both through
+ * submit_draft_pick into picks.external_id/external_source at finalize
+ * (supabase/phase26_pick_external_ids.sql), so a later cron can use the
+ * exact entity instead of re-matching the name. espn_team ids are only
+ * unique within one ESPN league; the pick's own category says which.
+ *
  * No auth, no DB access, nothing written — purely a read-through proxy so
  * TMDB_API_KEY stays server-side and these three.js APIs can be called
  * from the browser without CORS/key-exposure problems. Every lookup
@@ -78,6 +86,7 @@ async function lookupActor(query) {
     return (data.results || []).slice(0, 6).map(function (p) {
       return {
         id: String(p.id),
+        source: 'tmdb_person',
         label: p.name,
         sublabel: (p.known_for || []).map(function (k) { return k.title || k.name; }).filter(Boolean).slice(0, 2).join(', ') || null,
         photoUrl: p.profile_path ? 'https://image.tmdb.org/t/p/w92' + p.profile_path : null,
@@ -98,6 +107,7 @@ async function lookupMusician(query) {
     return (data.artists || []).map(function (a) {
       return {
         id: a.id,
+        source: 'musicbrainz_artist',
         label: a.name,
         sublabel: a.disambiguation || a.type || null,
         photoUrl: null,
@@ -120,7 +130,8 @@ async function lookupStock(query) {
       .slice(0, 6)
       .map(function (q) {
         return {
-          id: q.symbol,
+          id: q.symbol.toUpperCase(),
+          source: 'ticker',
           label: q.symbol.toUpperCase(),
           sublabel: q.longname || q.shortname || q.exchange || null,
           photoUrl: null,
@@ -163,6 +174,7 @@ async function lookupTeam(query, sport) {
       .map(function (t) {
         return {
           id: String(t.id),
+          source: 'espn_team',
           label: t.displayName,
           sublabel: t.abbreviation || null,
           photoUrl: null,

@@ -8,7 +8,10 @@ const schedule = (job) => CRON_JOBS.find((j) => j.job === job).schedule;
 test("CRON_JOBS matches vercel.json's schedules", () => {
   const toCron = (s) =>
     [s.minute, s.hour, s.dayOfMonth != null ? s.dayOfMonth : "*", "*", s.daysOfWeek ? (s.daysOfWeek.length === 5 ? "1-5" : s.daysOfWeek.join(",")) : "*"].join(" ");
-  expect(CRON_JOBS.map((j) => j.job).sort()).toEqual(Object.keys(vercel.schedules).sort());
+  // Only the api/cron/* data jobs are wrapped by withRunLog(); schedules
+  // that hit another route (weekly-digest → api/push.js) aren't logged.
+  const cronSchedules = Object.keys(vercel.schedules).filter((k) => vercel.schedules[k].path.startsWith("/api/cron/"));
+  expect(CRON_JOBS.map((j) => j.job).sort()).toEqual(cronSchedules.sort());
   CRON_JOBS.forEach((j) => expect(toCron(j.schedule)).toBe(vercel.schedules[j.job].schedule));
 });
 

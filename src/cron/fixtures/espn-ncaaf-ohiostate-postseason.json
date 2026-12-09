@@ -1,0 +1,167 @@
+{
+ "team": {
+  "id": "194"
+ },
+ "events": [
+  {
+   "id": "900",
+   "date": "2026-12-20T20:00Z",
+   "name": "Tennessee Volunteers at Ohio State Buckeyes",
+   "shortName": "TENN @ OSU",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "College Football Playoff First Round Game"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "194",
+       "team": {
+        "id": "194",
+        "displayName": "Ohio State Buckeyes"
+       },
+       "winner": true
+      },
+      {
+       "id": "2633",
+       "team": {
+        "id": "2633",
+        "displayName": "Tennessee Volunteers"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "901",
+   "date": "2027-01-01T01:00Z",
+   "name": "Ohio State Buckeyes vs. Oregon Ducks",
+   "shortName": "OSU VS ORE",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "College Football Playoff Quarterfinal at the Rose Bowl Presented by Prudential"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "194",
+       "team": {
+        "id": "194",
+        "displayName": "Ohio State Buckeyes"
+       },
+       "winner": true
+      },
+      {
+       "id": "2483",
+       "team": {
+        "id": "2483",
+        "displayName": "Oregon Ducks"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "902",
+   "date": "2027-01-10T00:30Z",
+   "name": "Ohio State Buckeyes vs. Texas Longhorns",
+   "shortName": "OSU VS TEX",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "College Football Playoff Semifinal at the Goodyear Cotton Bowl Classic"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "194",
+       "team": {
+        "id": "194",
+        "displayName": "Ohio State Buckeyes"
+       },
+       "winner": true
+      },
+      {
+       "id": "251",
+       "team": {
+        "id": "251",
+        "displayName": "Texas Longhorns"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "903",
+   "date": "2027-01-20T00:30Z",
+   "name": "Ohio State Buckeyes vs. Notre Dame Fighting Irish",
+   "shortName": "OSU VS ND",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "College Football Playoff National Championship Presented by AT&T"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "194",
+       "team": {
+        "id": "194",
+        "displayName": "Ohio State Buckeyes"
+       },
+       "winner": true
+      },
+      {
+       "id": "87",
+       "team": {
+        "id": "87",
+        "displayName": "Notre Dame Fighting Irish"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

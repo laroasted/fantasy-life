@@ -486,6 +486,34 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   counts so "no active subscription for this member" is distinguishable
   from a real send failure.
 
+- **Monday weekly digest** (`api/_lib/weeklyDigest.js`, dispatched as
+  `?action=weekly-digest` in `api/push.js`, same `CRON_SECRET` gate as
+  `?action=test`; still no new Serverless Function). vercel.json's
+  `weekly-digest` schedule POSTs `/api/push?action=weekly-digest` at 7:43am
+  `America/New_York` every Monday (Hobby's 15-minute jitter lands it before
+  ~8am Eastern; `timezone` follows DST). One `sendPushToMember()` push per
+  *claimed* member (distinct `push_subscriptions.member_id`), deep-linked to
+  `/?tab=scoreboard`: their overall rank of N (+ up/down vs. a week ago) and
+  points this week, the league's biggest mover (largest |weekly delta|),
+  and up to two `calendar_events` this week
+  (Mon–Sun, Eastern). Unclaimed subscribers get nothing. Standings mirror
+  `Scoreboard.jsx`'s `overallStandings` (sum of `total` over
+  `CATEGORY_ORDER`, competition ranks via a copied `withRanks()`; keep them
+  in sync): "now" from live `picks`, "a week ago" from the `score_history`
+  baseline date `biggest_score_movers` uses (latest snapshot on/before
+  latest-7, else the earliest). Every weekly number (your points, the
+  mover, the no-movement skip) is live `picks` minus that baseline; the RPC
+  itself isn't called, since its latest snapshot (08:00 UTC) predates
+  Monday's `update-events` run and could disagree with live totals. A paywalled member gets no numbers of their own, and a
+  paywalled mover is named without a delta. Skips (returns `skipped`, sends
+  nothing): `no_active_season`, `offseason` (Eastern date outside
+  `fy_start..fy_end`), `no_history` (fewer than two snapshot dates),
+  `no_movement` (every weekly delta is 0, e.g. post-Oscars), and
+  `no_subscription`. Manual test: POST with the `CRON_SECRET` bearer and an
+  optional JSON body `{ "memberId": "adam", "dryRun": true }` (`dryRun`
+  returns the would-be `digests` without sending). Not deduplicated: a
+  duplicate schedule delivery would send a second copy that Monday.
+
 ## Draft-time pick lookup (autocomplete / "did you mean")
 
 - Fixes a real gap: the categories with no closed option list (Actor,
@@ -543,6 +571,17 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   as before (Enter, or the Pick button with no suggestion chosen) for
   whenever there's genuinely no good match — this is additive, not a
   replacement for that escape hatch.
+- **External IDs (roadmap 6a, `supabase/phase26_pick_external_ids.sql`):**
+  each lookup candidate also carries `id` + `source` (`tmdb_person`,
+  `musicbrainz_artist`, `ticker`, `espn_team`). A confirmed suggestion
+  passes them through `submit_draft_pick`'s two optional trailing params
+  into that pick's `pick_history` entry, and `handleFinalize` writes them
+  to `picks.external_id`/`external_source` (null for curated dropdown and
+  raw typed picks). Plumbing lives in `src/utils/draftPicks.js`; both the
+  RPC call and the finalize insert fall back to the pre-phase26 shape if
+  the SQL hasn't been run. No cron reads these yet (6b). The id is
+  member-supplied, so a cron using it should still sanity-check the
+  resolved entity against `pick`.
 
 ## Cron run log, Health panel, failure alerts
 

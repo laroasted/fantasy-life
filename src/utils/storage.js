@@ -4,6 +4,7 @@
 // localStorage is still used for draft tool saves and archived seasons.
 
 import { createClient } from '@supabase/supabase-js';
+import { callSubmitDraftPick } from './draftPicks';
 import { shapeSeasonPayload } from './seasonPayload';
 
 // ── Supabase client (read-only via anon key) ──
@@ -799,15 +800,17 @@ export function subscribeDraftSession(onChange, onReconnect) {
 * response — see this function's own call sites for the idempotent-retry
 * handling that distinguishes "someone beat me" from "that was actually
 * my own write and I just didn't hear back").
+*
+* `externalRef` ({ externalId, externalSource }, optional) is the entity a
+* confirmed draft-lookup suggestion resolved to. See callSubmitDraftPick()
+* in draftPicks.js for how it falls back when phase26 isn't applied yet.
 */
-export async function submitDraftPick(expectedPick, categoryId, selection, isCustom) {
+export async function submitDraftPick(expectedPick, categoryId, selection, isCustom, externalRef) {
  try {
- const { data, error } = await supabase.rpc('submit_draft_pick', {
- p_expected_pick: expectedPick,
- p_category_id: categoryId,
- p_selection: selection,
- p_is_custom: !!isCustom,
- });
+ const { data, error } = await callSubmitDraftPick(
+ (name, args) => supabase.rpc(name, args),
+ { expectedPick, categoryId, selection, isCustom, externalRef }
+ );
  if (error) return { row: null, code: error.message };
  return { row: data, code: null };
  } catch (err) {

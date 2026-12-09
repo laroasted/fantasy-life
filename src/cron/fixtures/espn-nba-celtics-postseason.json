@@ -1,0 +1,368 @@
+{
+ "team": {
+  "id": "2",
+  "displayName": "Boston Celtics"
+ },
+ "events": [
+  {
+   "id": "401000",
+   "date": "2026-04-19T23:00Z",
+   "name": "Miami Heat at Boston Celtics",
+   "shortName": "MIA @ BOS",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "East First Round - Game 1"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "2",
+       "team": {
+        "id": "2",
+        "displayName": "Boston Celtics"
+       },
+       "winner": true
+      },
+      {
+       "id": "14",
+       "team": {
+        "id": "14",
+        "displayName": "Miami Heat"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "401001",
+   "date": "2026-04-21T23:00Z",
+   "name": "Miami Heat at Boston Celtics",
+   "shortName": "MIA @ BOS",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "East First Round - Game 2"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "2",
+       "team": {
+        "id": "2",
+        "displayName": "Boston Celtics"
+       },
+       "winner": true
+      },
+      {
+       "id": "14",
+       "team": {
+        "id": "14",
+        "displayName": "Miami Heat"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "401002",
+   "date": "2026-04-23T23:00Z",
+   "name": "Miami Heat at Boston Celtics",
+   "shortName": "MIA @ BOS",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "East First Round - Game 3"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "2",
+       "team": {
+        "id": "2",
+        "displayName": "Boston Celtics"
+       },
+       "winner": false
+      },
+      {
+       "id": "14",
+       "team": {
+        "id": "14",
+        "displayName": "Miami Heat"
+       },
+       "winner": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "401003",
+   "date": "2026-04-25T23:00Z",
+   "name": "Miami Heat at Boston Celtics",
+   "shortName": "MIA @ BOS",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "East First Round - Game 4"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "2",
+       "team": {
+        "id": "2",
+        "displayName": "Boston Celtics"
+       },
+       "winner": true
+      },
+      {
+       "id": "14",
+       "team": {
+        "id": "14",
+        "displayName": "Miami Heat"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "401004",
+   "date": "2026-04-27T23:00Z",
+   "name": "Miami Heat at Boston Celtics",
+   "shortName": "MIA @ BOS",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "East First Round - Game 5"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "2",
+       "team": {
+        "id": "2",
+        "displayName": "Boston Celtics"
+       },
+       "winner": true
+      },
+      {
+       "id": "14",
+       "team": {
+        "id": "14",
+        "displayName": "Miami Heat"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "401100",
+   "date": "2026-05-5T23:30Z",
+   "name": "New York Knicks at Boston Celtics",
+   "shortName": "NY @ BOS",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "East Semifinals - Game 1"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "2",
+       "team": {
+        "id": "2",
+        "displayName": "Boston Celtics"
+       },
+       "winner": true
+      },
+      {
+       "id": "18",
+       "team": {
+        "id": "18",
+        "displayName": "New York Knicks"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "401101",
+   "date": "2026-05-7T23:30Z",
+   "name": "New York Knicks at Boston Celtics",
+   "shortName": "NY @ BOS",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "East Semifinals - Game 2"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "2",
+       "team": {
+        "id": "2",
+        "displayName": "Boston Celtics"
+       },
+       "winner": false
+      },
+      {
+       "id": "18",
+       "team": {
+        "id": "18",
+        "displayName": "New York Knicks"
+       },
+       "winner": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "401102",
+   "date": "2026-05-9T23:30Z",
+   "name": "New York Knicks at Boston Celtics",
+   "shortName": "NY @ BOS",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "East Semifinals - Game 3"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "2",
+       "team": {
+        "id": "2",
+        "displayName": "Boston Celtics"
+       },
+       "winner": true
+      },
+      {
+       "id": "18",
+       "team": {
+        "id": "18",
+        "displayName": "New York Knicks"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "401103",
+   "date": "2026-05-11T23:30Z",
+   "name": "New York Knicks at Boston Celtics",
+   "shortName": "NY @ BOS",
+   "competitions": [
+    {
+     "notes": [
+      {
+       "type": "event",
+       "headline": "East Semifinals - Game 4"
+      }
+     ],
+     "status": {
+      "type": {
+       "completed": true,
+       "name": "STATUS_FINAL"
+      }
+     },
+     "competitors": [
+      {
+       "id": "2",
+       "team": {
+        "id": "2",
+        "displayName": "Boston Celtics"
+       },
+       "winner": true
+      },
+      {
+       "id": "18",
+       "team": {
+        "id": "18",
+        "displayName": "New York Knicks"
+       },
+       "winner": false
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
