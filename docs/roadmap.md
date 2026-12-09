@@ -8,11 +8,11 @@ its status. Confidence levels are given where a claim is an estimate.
 | # | Item | Area | Status |
 |---|------|------|--------|
 | 1 | Reload the scoreboard after resume / realtime reconnect | Reliability | ✅ Done (#112) |
-| 2 | Entertainment cron: fail safe, add timeouts, then speed up; cap OMDb use from manual Refresh | Reliability + perf | 2a/2b ✅ (#113) · 2c ✅ (#120) · 2d in progress |
+| 2 | Entertainment cron: fail safe, add timeouts, then speed up; cap OMDb use from manual Refresh | Reliability + perf | ✅ Done (#113, #120, #124) |
 | 3 | Cron run log + commissioner Health panel + failure alerts | Automation | ✅ Done (#121) · run phase28 SQL |
 | 4 | Load archived seasons on demand | Perf | ✅ Done (#118) |
 | 5 | CI that runs tests, plus scoring-engine tests | Reliability | ✅ Done (#116) |
-| 6 | Store external IDs on picks (stop re-matching by name) | Correctness | 6a ✅ (#117) · run phase26 SQL · 6b in progress |
+| 6 | Store external IDs on picks (stop re-matching by name) | Correctness | ✅ Done (#117, #125, #126) · run phase26 SQL |
 | 7 | One-round-trip season query | Perf | ✅ Done (#114) · run phase27 SQL |
 | 8 | Monday morning digest push | Product | ✅ Done (#115) · first send Mon Dec 14 |
 | — | Backlog: smaller perf items, cleanup, product ideas | Mixed | Backlog |
@@ -20,9 +20,7 @@ its status. Confidence levels are given where a claim is an estimate.
 Each item is built in its own Claude Code session and PR. Migrations:
 phase26 (6a), phase27 (7) and phase28 (3) have merged and must be run by
 hand in the Supabase SQL editor; each file is idempotent and the code
-works without it. phase29 is reserved for 6b if it needs one. 2d and 6b
-waited for 3 (2d reads last-run times from `cron_runs`; 6b touches every
-scoring cron) and run in parallel now: 2d stays in `api/refresh-all.js`.
+works without it. phase29 is unused.
 
 **SQL to run, in any order:** `supabase/phase26_pick_external_ids.sql`,
 `supabase/phase27_season_payload_rpc.sql`, `supabase/phase28_cron_runs.sql`.
@@ -244,7 +242,15 @@ must fit under the 12-function cap (see item 3).
   `clientsClaim()` fired `controllerchange`, which reloaded the page.
   Fixed in #122 (reload only when an existing worker is replaced).
 - Cache OMDb results for films released more than ~60 days ago (deferred
-  from 2d so it wouldn't collide with 6b in `update-entertainment.js`).
+  from 2d). 2d's cooldown limits Refresh to one *successful* entertainment
+  run per 24h; a failed run sets no cooldown, so repeated Refreshes after
+  failures can still spend OMDb calls. The cache would close that gap.
+- Billboard reports no unmatched picks: a pick that didn't chart looks
+  the same as a misspelled one. Musician and Stock don't use stored ids
+  (chart rows have no MusicBrainz id; a Stock id is its ticker).
+- `refreshCooldowns.js` recognizes no-data cron runs by message text
+  (`NO_DATA_MESSAGES`, test-guarded). Returning non-200 for those runs
+  would remove the coupling.
 - `snapshot-scores` reruns on every manual Refresh, so a day's trend point
   reflects the last refresh of that day rather than a fixed time. Consider
   only snapshotting from the scheduled run.
