@@ -402,10 +402,14 @@ module.exports = async function handler(req, res) {
   // well under a second during the offseason, same cost class as the base
   // AP-rankings fetch already does unconditionally above.
   var bonusByPickId = {};
+  // Picks not in the league's full team list at all: a name problem (an
+  // unranked team is still in this list). Only known when the list loaded.
+  var unmatchedPicks = [];
   var fullTeams = await fetchESPNTeams(config.sport, config.league);
   if (fullTeams) {
    for (var m of matched) {
     var teamMatch = matchTeam(m.pick, fullTeams);
+    if (!teamMatch) { unmatchedPicks.push({ member: m.member_id, pick: m.pick }); console.warn(' ' + league + ': could not match "' + m.pick + '" to any team'); }
     if (!teamMatch || !teamMatch.id) continue;
     var games = await fetchTeamPostseasonGames(config.sport, config.league, teamMatch.id, seasonYear);
     var result = league === 'NCAAF' ? computeNCAAFTier(games) : computeNCAABTier(games);
@@ -495,7 +499,11 @@ module.exports = async function handler(req, res) {
   }
 
   console.log(' ' + league + ': Updated ' + updated + '/' + matched.length + ' picks');
-  results[league] = { status: baseFrozen ? 'bonus_only' : 'updated', updated: updated, total: picks.length, rankings: rankings };
+  // unmatched/noneMatched feed Settings → Health and the cron_runs alerts
+  // (api/_lib/cronRuns.js); every pick missing at once means the team list
+  // came back wrong, not that every name is misspelled.
+  results[league] = { status: baseFrozen ? 'bonus_only' : 'updated', updated: updated, total: picks.length, rankings: rankings,
+   unmatched: unmatchedPicks, noneMatched: !!fullTeams && unmatchedPicks.length > 0 && unmatchedPicks.length === picks.length };
  }
 
  await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);

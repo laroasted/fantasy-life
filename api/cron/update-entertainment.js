@@ -1001,7 +1001,8 @@ async function handler(req, res) {
     // Sort descending by totalScore, then apply tiebreaker
     if (filmReadFailed) {
       console.error('  ' + category + ': a film read failed, so this ranking is incomplete; skipping base/bonus writes for ' + category + ' this run');
-      results[category] = { status: 'skipped', reason: 'film read failed for at least one pick; base/bonus not updated this run' };
+      results[category] = { status: 'skipped', reason: 'film read failed for at least one pick; base/bonus not updated this run',
+        unmatched: rankings.filter(function(r) { return r.status === 'not found on TMDB'; }).map(function(r) { return { member: r.member, pick: r.pick }; }) };
       continue;
     }
 
@@ -1099,7 +1100,12 @@ async function handler(req, res) {
     }
 
     console.log('  ' + category + ': Updated ' + updated + '/' + picks.length + ' picks\n');
-    results[category] = { status: 'updated', updated: updated, total: picks.length, fetchFailures: fetchFailures, rankings: rankings.map(function(r) { return { rank: r.rank, member: r.member, pick: r.pick, totalScore: r.totalScore, filmCount: r.filmCount, base: r.base, bonusDetected: r.bonusDetected, films: r.films }; }) };
+    // `status` is kept on each row: cron_runs' extractor reads 'not found on
+    // TMDB' from it (api/_lib/cronRuns.js). noneMatched: every pick failed
+    // the TMDB person search at once, which means TMDB was unreachable or
+    // changed, not that every name is wrong.
+    var notFoundCount = rankings.filter(function(r) { return r.status === 'not found on TMDB'; }).length;
+    results[category] = { status: 'updated', updated: updated, total: picks.length, fetchFailures: fetchFailures, noneMatched: notFoundCount > 0 && notFoundCount === picks.length, rankings: rankings.map(function(r) { return { rank: r.rank, member: r.member, pick: r.pick, totalScore: r.totalScore, filmCount: r.filmCount, base: r.base, bonusDetected: r.bonusDetected, films: r.films, status: r.status }; }) };
   }
 
   results.priorSeasonOscars = await settlePriorSeasonOscars(supabase, seasonYear, memberNameById, scoreEvents);

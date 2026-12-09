@@ -65,10 +65,15 @@ function truncate(str, max) {
 }
 
 // ── Unmatched-pick extractors ──
-// Read only what each cron's response ALREADY says; nothing here changes a
-// cron. Jobs not listed here don't report unmatched picks in their body
-// yet (college, stocks, billboard), or have nothing to match (snapshot,
-// projections).
+// Read only what each cron's response says. The common shape, used by
+// every cron that reports unmatched picks: results[key].unmatched is a list
+// of pick strings (update-sports, no member id) or { member, pick,
+// category? } objects; `category` defaults to the results key. A few crons
+// also mark unmatched rows inside their rankings, read by the job-specific
+// extractors below. Billboard reports nothing: a Musician pick with no
+// chart weeks is usually an artist who didn't chart, not a bad name, and
+// chart rows carry no id to tell the two apart. Snapshot and projections
+// have nothing to match.
 function eachResult(body, fn) {
   const results = body && body.results;
   if (!results || typeof results !== 'object') return;
@@ -78,17 +83,21 @@ function eachResult(body, fn) {
   });
 }
 
-const UNMATCHED_EXTRACTORS = {
-  // results[league].unmatched is a list of pick strings (no member id).
-  'update-sports': (body) => {
-    const out = [];
-    eachResult(body, (category, r) => {
-      (Array.isArray(r.unmatched) ? r.unmatched : []).forEach((pick) => {
-        out.push({ category, member_id: null, pick: String(pick) });
-      });
+function genericUnmatched(body) {
+  const out = [];
+  eachResult(body, (key, r) => {
+    (Array.isArray(r.unmatched) ? r.unmatched : []).forEach((u) => {
+      if (u && typeof u === 'object') {
+        out.push({ category: String(u.category || r.category || key), member_id: u.member || u.member_id || null, pick: String(u.pick == null ? '' : u.pick) });
+      } else if (u != null) {
+        out.push({ category: String(r.category || key), member_id: null, pick: String(u) });
+      }
     });
-    return out;
-  },
+  });
+  return out;
+}
+
+const UNMATCHED_EXTRACTORS = {
   // Tennis/Golf/F1 rankings rows carry espnMatch: 'Not found'.
   'update-events': (body) => {
     const out = [];
@@ -110,9 +119,7 @@ const UNMATCHED_EXTRACTORS = {
       .filter((row) => row && row.gdpGrowth === 'No data')
       .map((row) => ({ category: 'Country', member_id: row.member || null, pick: String(row.country) }));
   },
-  // Actor/Actress rankings rows carry status: 'not found on TMDB'. The
-  // cron currently strips `status` from its final rankings, so this only
-  // starts finding anything once that field is kept (follow-up).
+  // Actor/Actress rankings rows carry status: 'not found on TMDB'.
   'update-entertainment': (body) => {
     const out = [];
     eachResult(body, (category, r) => {
@@ -127,13 +134,40 @@ const UNMATCHED_EXTRACTORS = {
 };
 
 function extractUnmatched(job, body) {
-  const extractor = UNMATCHED_EXTRACTORS[job];
-  if (!extractor || !body) return [];
+  if (!body) return [];
   try {
-    return extractor(body).filter((u) => u.pick).slice(0, MAX_UNMATCHED);
+    const extractor = UNMATCHED_EXTRACTORS[job];
+    const all = genericUnmatched(body).concat(extractor ? extractor(body) : []);
+    const seen = new Set();
+    return all.filter((u) => {
+      if (!u.pick) return false;
+      const key = unmatchedKey(u) + '|' + (u.member_id || '');
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).slice(0, MAX_UNMATCHED);
   } catch (e) {
     return [];
   }
+}
+
+// Categories where a cron says no pick matched at all (results[key]
+// .noneMatched). Every pick failing at once almost always means the data
+// source is down or changed shape, not twelve misspellings, so these get
+// their own alert and Health note instead of per-pick "check spelling".
+function extractNoneMatched(body) {
+  const out = [];
+  try {
+    eachResult(body, (key, r) => {
+      if (r.noneMatched === true) {
+        const category = String(r.category || key);
+        if (out.indexOf(category) === -1) out.push(category);
+      }
+    });
+  } catch (e) {
+    return [];
+  }
+  return out;
 }
 
 // A few scalar fields from the response, plus per-category status, never
@@ -157,6 +191,8 @@ function buildSummary(body) {
     });
     summary.results = results;
   }
+  const noneMatched = extractNoneMatched(body);
+  if (noneMatched.length > 0) summary.none_matched = noneMatched;
   if (JSON.stringify(summary).length > MAX_SUMMARY_CHARS) delete summary.results;
   if (summary.message) summary.message = truncate(summary.message, 300);
   if (summary.detail) summary.detail = truncate(summary.detail, 300);
@@ -203,6 +239,20 @@ function findNewlyStaleUnmatched(runs, thresholdMs = UNMATCHED_ALERT_MS) {
     if (span >= thresholdMs && prevSpan < thresholdMs) out.push(u);
   });
   return out;
+}
+
+function noneMatchedOf(run) {
+  const list = run && run.summary && Array.isArray(run.summary.none_matched) ? run.summary.none_matched : [];
+  return list.map(String);
+}
+
+// Categories that newly have "no pick matched" in the current run: present
+// now, absent from the previous successful run. Alerts once per outage.
+function findNewlyNoneMatched(runs) {
+  if (!Array.isArray(runs) || runs.length === 0 || !runs[0].ok) return [];
+  const prevOk = runs.slice(1).find((r) => r.ok);
+  const before = new Set(noneMatchedOf(prevOk).map((c) => c.toLowerCase()));
+  return noneMatchedOf(runs[0]).filter((c) => !before.has(c.toLowerCase()));
 }
 
 // Member ids of everyone who's a commissioner: profiles.role, plus the
@@ -256,7 +306,7 @@ async function notifyCommissioners(supabase, payload) {
 async function checkAlerts(supabase, job) {
   const { data: runs, error } = await supabase
     .from('cron_runs')
-    .select('id, ok, started_at, unmatched, http_status, error')
+    .select('id, ok, started_at, unmatched, http_status, error, summary')
     .eq('job', job)
     .order('started_at', { ascending: false })
     .limit(HISTORY_LIMIT);
@@ -272,7 +322,19 @@ async function checkAlerts(supabase, job) {
     });
   }
 
-  const stale = findNewlyStaleUnmatched(runs);
+  const noneMatched = findNewlyNoneMatched(runs);
+  if (noneMatched.length > 0) {
+    await notifyCommissioners(supabase, {
+      title: 'No ' + noneMatched.join(', ') + ' pick matched (' + job + ')',
+      body: 'Every pick failed at once, so the data source is probably down or changed, not misspelled. Those picks were not rescored from it this run. See Settings → Health.',
+      url: HEALTH_URL,
+    });
+  }
+
+  // Picks in a category where nothing matched are covered by the alert
+  // above; a "check spelling" alert for all of them would point the wrong way.
+  const outage = new Set(noneMatchedOf(runs[0]).map((c) => c.toLowerCase()));
+  const stale = findNewlyStaleUnmatched(runs).filter((u) => !outage.has(String(u.category || '').toLowerCase()));
   if (stale.length > 0) {
     const names = stale.map((u) => u.pick + ' (' + u.category + ')');
     await notifyCommissioners(supabase, {
@@ -436,7 +498,9 @@ module.exports = {
     detectTrigger,
     isMissingTableError,
     extractUnmatched,
+    extractNoneMatched,
     buildSummary,
+    findNewlyNoneMatched,
     shouldAlertConsecutiveFailures,
     findNewlyStaleUnmatched,
     getCommissionerMemberIds,

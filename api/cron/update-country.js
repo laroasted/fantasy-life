@@ -464,7 +464,13 @@ module.exports = async function handler(req, res) {
     };
   } else {
     console.log('No GDP data matched any picks — check gdp_forecasts ISO codes');
-    results.gdp = { status: 'skipped', reason: 'no matching GDP data' };
+    // Every pick lacked data: usually the IMF source or its cache, not
+    // twelve bad country names. Reported so Health and the cron_runs
+    // alerts see it (api/_lib/cronRuns.js) instead of showing "None".
+    results.gdp = {
+      status: 'skipped', reason: 'no matching GDP data', category: 'Country', noneMatched: true,
+      unmatched: gdpResults.map(function(r) { return { member: r.member_id, pick: r.pick, category: 'Country' }; }),
+    };
   }
  
   // ════════════════════════════════════════════════════════════════════

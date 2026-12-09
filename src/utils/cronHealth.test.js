@@ -1,4 +1,4 @@
-import { CRON_JOBS, previousExpectedSlot, jobStaleness, unmatchedOwner } from "./cronHealth";
+import { CRON_JOBS, previousExpectedSlot, jobStaleness, unmatchedOwner, noneMatchedCategories, spellingUnmatched } from "./cronHealth";
 
 const vercel = require("../../vercel.json");
 
@@ -65,5 +65,27 @@ describe("unmatchedOwner", () => {
   test("falls back to the scoreboard row for pick-only reports", () => {
     expect(unmatchedOwner({ category: "NFL", member_id: null, pick: " new york jets " }, members, categories)).toBe("Bea");
     expect(unmatchedOwner({ category: "NFL", member_id: null, pick: "Nope" }, members, categories)).toBeNull();
+  });
+});
+
+describe("nothing-matched categories", () => {
+  const lastOk = {
+    ok: true,
+    summary: { none_matched: ["Tennis"] },
+    unmatched: [
+      { category: "Tennis", member_id: "a", pick: "Rafa" },
+      { category: "Golf", member_id: "b", pick: "Tigre Woods" },
+    ],
+  };
+  test("reads summary.none_matched from a successful run only", () => {
+    expect(noneMatchedCategories(lastOk)).toEqual(["Tennis"]);
+    expect(noneMatchedCategories({ ...lastOk, ok: false })).toEqual([]);
+    expect(noneMatchedCategories(null)).toEqual([]);
+    expect(noneMatchedCategories({ ok: true, summary: null })).toEqual([]);
+  });
+  test("spelling list leaves out categories where nothing matched", () => {
+    expect(spellingUnmatched(lastOk)).toEqual([{ category: "Golf", member_id: "b", pick: "Tigre Woods" }]);
+    expect(spellingUnmatched({ ok: true, unmatched: lastOk.unmatched })).toHaveLength(2);
+    expect(spellingUnmatched(null)).toEqual([]);
   });
 });
