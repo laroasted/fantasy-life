@@ -52,6 +52,20 @@
  * every request that merely reads it as stale — proceeds to run the jobs;
  * everyone else gets told a refresh ran recently and skips straight to
  * re-reading whatever's already there.
+ *
+ * Per-job cooldowns (roadmap 2d, api/_lib/refreshCooldowns.js): on top of
+ * that global slot, each data job has its own minimum interval since its
+ * last successful run in the cron_runs log (sports/college/stocks/events
+ * 10 min, entertainment/billboard 24h, country 7 days). Scheduled runs
+ * count, not just earlier Refreshes. A job still inside its interval is
+ * left out of this Refresh and listed in jobs[] with skipped: true, its
+ * reason and next_eligible_at. If the log can't be read (no phase28 table,
+ * an error, a slow read), every job runs as before.
+ *
+ * snapshot-scores has no interval of its own: it runs whenever at least
+ * one data job ran (it must follow any score change, see below), and is
+ * skipped when none did, since this Refresh changed nothing for it to
+ * record; the daily scheduled snapshot still runs regardless.
  */
 
 const { createClient } = require('@supabase/supabase-js');
@@ -72,19 +86,29 @@ const updateBillboard = require('./cron/update-billboard');
 const updateEvents = require('./cron/update-events');
 const updateCountry = require('./cron/update-country');
 const snapshotScores = require('./cron/snapshot-scores');
+const { checkJobCooldowns } = require('./_lib/refreshCooldowns');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const CRON_SECRET = process.env.CRON_SECRET;
 const COOLDOWN_MS = 2 * 60 * 1000;
 
+function getSupabase() {
+  if (!SUPABASE_SERVICE_KEY) return null;
+  try {
+    return createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+  } catch (e) {
+    console.error('refresh-all: could not create Supabase client:', e.message);
+    return null;
+  }
+}
+
 // Fails OPEN (lets the refresh proceed) on any cooldown-check problem —
 // missing key, network error, whatever — rather than ever letting a
 // Supabase hiccup silently and permanently disable the Refresh button.
-async function claimRefreshSlot() {
-  if (!SUPABASE_SERVICE_KEY) return { claimed: true };
+async function claimRefreshSlot(supabase) {
+  if (!supabase) return { claimed: true };
   try {
-    var supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
     var thresholdIso = new Date(Date.now() - COOLDOWN_MS).toISOString();
     var { data, error } = await supabase
       .from('seasons')
@@ -121,20 +145,32 @@ async function runJob(name, jobHandler) {
   }
 }
 
+// [name in this response, cron_runs job name, handler]
 const DATA_JOBS = [
-  ['sports', updateSports],
-  ['college', updateCollege],
-  ['stocks', updateStocks],
-  ['entertainment', updateEntertainment],
-  ['billboard', updateBillboard],
-  ['events', updateEvents],
-  ['country', updateCountry],
+  ['sports', 'update-sports', updateSports],
+  ['college', 'update-college', updateCollege],
+  ['stocks', 'update-stocks', updateStocks],
+  ['entertainment', 'update-entertainment', updateEntertainment],
+  ['billboard', 'update-billboard', updateBillboard],
+  ['events', 'update-events', updateEvents],
+  ['country', 'update-country', updateCountry],
 ];
+
+// ok: true so a skipped job never reads as a failure (success stays true,
+// and an older cached frontend that only counts `ok` doesn't report one).
+function skippedJob(name, decision) {
+  var out = { name: name, ok: true, skipped: true, reason: decision.reason };
+  ['last_run_at', 'last_run_trigger', 'min_interval_minutes', 'next_eligible_at'].forEach(function (k) {
+    if (decision[k] !== undefined) out[k] = decision[k];
+  });
+  return out;
+}
 
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed, use POST' });
 
-  var slot = await claimRefreshSlot();
+  var supabase = getSupabase();
+  var slot = await claimRefreshSlot(supabase);
   if (!slot.claimed) {
     return res.status(200).json({
       success: true,
@@ -151,18 +187,34 @@ module.exports = async function handler(req, res) {
   // table's state at the moment it runs, so it has to come strictly after
   // a score update, or it risks snapshotting stale pre-update numbers (see
   // that file's own header comment).
+  var decisions = await checkJobCooldowns(supabase, DATA_JOBS.map(function (job) { return job[1]; }));
   var dataResults = await Promise.all(
-    DATA_JOBS.map(function (job) { return runJob(job[0], job[1]); })
+    DATA_JOBS.map(function (job) {
+      var decision = decisions[job[1]] || { run: true };
+      return decision.run ? runJob(job[0], job[2]) : Promise.resolve(skippedJob(job[0], decision));
+    })
   );
-  var snapshotResult = await runJob('snapshot-scores', snapshotScores);
+  var ranAny = dataResults.some(function (j) { return !j.skipped; });
+  var snapshotResult = ranAny
+    ? await runJob('snapshot-scores', snapshotScores)
+    : skippedJob('snapshot-scores', { reason: 'no_data_jobs_ran' });
 
   var jobs = dataResults.concat([snapshotResult]);
   var allOk = jobs.every(function (j) { return j.ok; });
+  var skippedCount = jobs.filter(function (j) { return j.skipped; }).length;
+  var message = !allOk
+    ? 'Some jobs failed — see jobs[] for details'
+    : skippedCount === 0
+      ? 'All jobs completed'
+      : ranAny
+        ? 'Jobs completed; ' + skippedCount + ' skipped (ran recently)'
+        : 'Every job ran recently — nothing to refresh yet';
 
   return res.status(200).json({
     success: allOk,
     skipped: false,
-    message: allOk ? 'All jobs completed' : 'Some jobs failed — see jobs[] for details',
+    jobs_skipped: skippedCount,
+    message: message,
     timestamp: new Date().toISOString(),
     jobs: jobs,
   });
