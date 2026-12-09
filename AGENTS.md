@@ -618,7 +618,13 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   ticker; events/country early-return skips). Plus job-specific readers of
   ranking rows: events (`espnMatch: 'Not found'`), country (GDP
   `'No data'`), entertainment (`status: 'not found on TMDB'`; keep `status`
-  on its rankings). Billboard reports none on purpose: a Musician pick with
+  on its rankings). Tennis/Golf picks missing from ESPN's rankings list
+  (ATP JSON stops at 150, the golf page at 200) are checked against ESPN's
+  player search (`api/_lib/athleteSearch.js`): a real player ranked below
+  the list keeps the last-place metric but gets `status:
+  'below_ranking_list'`, record "Outside ESPN top N", and is not unmatched.
+  Only a name the search can't find (or a failed search) stays unmatched.
+  Billboard reports none on purpose: a Musician pick with
   no chart weeks is usually an artist who didn't chart, and chart rows carry
   no id to tell that apart from a bad name.
 - `results[key].noneMatched: true` (with `category` when the key isn't the
