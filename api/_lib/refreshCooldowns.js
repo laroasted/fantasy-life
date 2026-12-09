@@ -7,12 +7,18 @@
 // and Country data that only changes weekly or monthly.
 //
 // Rules:
-// - A job is skipped when its last SUCCESSFUL run, from the cron_runs log
-//   (getLastSuccessfulRun, api/_lib/cronRuns.js), started less than its
-//   interval ago. Scheduled runs count as well as manual ones: the data is
-//   just as fresh either way, and getLastSuccessfulRun doesn't filter on
-//   trigger. A failed run doesn't count, so a job that broke last time is
+// - A job is skipped when its last SUCCESSFUL run that actually got data,
+//   from the cron_runs log, started less than its interval ago. Scheduled
+//   runs count as well as manual ones: the data is just as fresh either
+//   way. A failed run doesn't count, so a job that broke last time is
 //   retried on the next Refresh.
+// - "Actually got data": a few crons return HTTP 200 (so cron_runs.ok is
+//   true) when their upstream source gave them nothing and they changed no
+//   scores (NO_DATA_MESSAGES below). Counting those would, for example,
+//   keep Country off Refresh for a week after one IMF outage. This is the
+//   same query as getLastSuccessfulRun (api/_lib/cronRuns.js) plus
+//   `summary`, looking past those no-data rows; it lives here rather than
+//   in cronRuns.js so that shared file stays untouched.
 // - Fail open. No Supabase key, no cron_runs table yet (phase28 not
 //   applied), a read error, no row at all, or a read slower than
 //   LOOKUP_BUDGET_MS: the job runs, same as before this file existed.
@@ -36,6 +42,35 @@ const JOB_MIN_INTERVAL_MS = {
   // GDP forecasts and Olympic medal counts move monthly at most.
   'update-country': 7 * DAY,
 };
+
+// summary.message prefixes of HTTP-200 responses where the cron fetched
+// nothing and wrote no scores. Keep in sync with the crons' own messages.
+const NO_DATA_MESSAGES = {
+  'update-country': /^IMF live fetch failed and no cached gdp_forecasts/,
+  'update-stocks': /^No prices fetched/,
+  'update-billboard': /^No chart data cached yet/,
+};
+const RECENT_RUNS_LIMIT = 10;
+
+function isNoDataRun(job, row) {
+  const pattern = NO_DATA_MESSAGES[job];
+  const message = row && row.summary && row.summary.message;
+  return !!(pattern && typeof message === 'string' && pattern.test(message));
+}
+
+// Newest successful run of `job` that wasn't a no-data run, or null (no
+// rows, no table, a read error: all mean "run it").
+async function getLastFreshDataRun(supabase, job) {
+  const { data, error } = await supabase
+    .from('cron_runs')
+    .select('started_at, finished_at, trigger, summary')
+    .eq('job', job)
+    .eq('ok', true)
+    .order('started_at', { ascending: false })
+    .limit(RECENT_RUNS_LIMIT);
+  if (error || !Array.isArray(data)) return null;
+  return data.find((row) => !isNoDataRun(job, row)) || null;
+}
 
 // All lookups run in parallel; this caps the total wait before Refresh
 // gives up on the log and runs everything.
@@ -74,7 +109,7 @@ async function checkJobCooldowns(supabase, jobs, options = {}) {
   const now = options.now != null ? options.now : Date.now();
   const budgetMs = options.budgetMs || LOOKUP_BUDGET_MS;
   const intervals = options.intervals || JOB_MIN_INTERVAL_MS;
-  const getLastSuccessfulRun = options.getLastSuccessfulRun || require('./cronRuns').getLastSuccessfulRun;
+  const getLastRun = options.getLastRun || getLastFreshDataRun;
 
   const decisions = {};
   jobs.forEach((job) => { decisions[job] = { run: true }; });
@@ -83,7 +118,7 @@ async function checkJobCooldowns(supabase, jobs, options = {}) {
   const lookups = jobs.map(async (job) => {
     if (!intervals[job]) return;
     try {
-      const lastRun = await getLastSuccessfulRun(supabase, job);
+      const lastRun = await getLastRun(supabase, job);
       decisions[job] = decideCooldown(job, lastRun, now, intervals);
     } catch (e) {
       console.error('refresh-all: cooldown lookup for ' + job + ' failed, running it:', e.message);
@@ -105,6 +140,9 @@ async function checkJobCooldowns(supabase, jobs, options = {}) {
 module.exports = {
   JOB_MIN_INTERVAL_MS,
   LOOKUP_BUDGET_MS,
+  NO_DATA_MESSAGES,
   decideCooldown,
+  isNoDataRun,
+  getLastFreshDataRun,
   checkJobCooldowns,
 };

@@ -7,6 +7,8 @@
 const {
   JOB_MIN_INTERVAL_MS,
   decideCooldown,
+  isNoDataRun,
+  getLastFreshDataRun,
   checkJobCooldowns,
 } = require("../../api/_lib/refreshCooldowns");
 
@@ -68,9 +70,9 @@ describe("checkJobCooldowns (fail open)", () => {
     expect(d).toEqual({ "update-sports": { run: true }, "update-country": { run: true } });
   });
 
-  test("uses getLastSuccessfulRun per job", async () => {
+  test("looks up each job's last run", async () => {
     const lookup = jest.fn(async (db, job) => (job === "update-country" ? { started_at: ago(60 * MIN) } : null));
-    const d = await checkJobCooldowns({}, jobs, { now: NOW, getLastSuccessfulRun: lookup });
+    const d = await checkJobCooldowns({}, jobs, { now: NOW, getLastRun: lookup });
     expect(lookup).toHaveBeenCalledTimes(2);
     expect(d["update-sports"]).toEqual({ run: true });
     expect(d["update-country"].run).toBe(false);
@@ -82,7 +84,7 @@ describe("checkJobCooldowns (fail open)", () => {
       if (job === "update-sports") throw new Error("boom");
       return { started_at: ago(MIN) };
     };
-    const d = await checkJobCooldowns({}, jobs, { now: NOW, getLastSuccessfulRun: lookup });
+    const d = await checkJobCooldowns({}, jobs, { now: NOW, getLastRun: lookup });
     expect(d["update-sports"]).toEqual({ run: true });
     expect(d["update-country"].run).toBe(false);
     spy.mockRestore();
@@ -92,13 +94,13 @@ describe("checkJobCooldowns (fail open)", () => {
     const spy = jest.spyOn(console, "warn").mockImplementation(() => {});
     const lookup = (db, job) =>
       job === "update-sports" ? new Promise(() => {}) : Promise.resolve({ started_at: ago(MIN) });
-    const d = await checkJobCooldowns({}, jobs, { now: NOW, budgetMs: 20, getLastSuccessfulRun: lookup });
+    const d = await checkJobCooldowns({}, jobs, { now: NOW, budgetMs: 20, getLastRun: lookup });
     expect(d).toEqual({ "update-sports": { run: true }, "update-country": { run: true } });
     spy.mockRestore();
   });
 
-  test("missing cron_runs table (real getLastSuccessfulRun) runs everything", async () => {
-    // getLastSuccessfulRun turns a query error into null.
+  test("missing cron_runs table (real lookup) runs everything", async () => {
+    // getLastFreshDataRun turns a query error into null.
     const q = {
       select: () => q, eq: () => q, order: () => q, limit: () => q,
       then: (resolve) => resolve({ data: null, error: { code: "42P01", message: 'relation "cron_runs" does not exist' } }),
@@ -106,6 +108,35 @@ describe("checkJobCooldowns (fail open)", () => {
     const supabase = { from: () => q };
     const d = await checkJobCooldowns(supabase, jobs, { now: NOW });
     expect(d).toEqual({ "update-sports": { run: true }, "update-country": { run: true } });
+  });
+});
+
+describe("no-data runs don't start a cooldown", () => {
+  // Exact messages the crons return with HTTP 200 when they got nothing.
+  test("matches the crons' own no-data messages", () => {
+    expect(isNoDataRun("update-country", { summary: { message: "IMF live fetch failed and no cached gdp_forecasts found on season 2026" } })).toBe(true);
+    expect(isNoDataRun("update-stocks", { summary: { message: "No prices fetched, existing scores preserved" } })).toBe(true);
+    expect(isNoDataRun("update-billboard", { summary: { message: "No chart data cached yet" } })).toBe(true);
+    expect(isNoDataRun("update-country", { summary: { message: "done" } })).toBe(false);
+    expect(isNoDataRun("update-country", { summary: null })).toBe(false);
+    expect(isNoDataRun("update-sports", { summary: { message: "No prices fetched" } })).toBe(false);
+  });
+
+  test("getLastFreshDataRun skips past a no-data row to the last real one", async () => {
+    const rows = [
+      { started_at: ago(MIN), summary: { message: "IMF live fetch failed and no cached gdp_forecasts found on season 2026" } },
+      { started_at: ago(30 * 24 * 60 * MIN), summary: { message: "Country update complete" } },
+    ];
+    const q = { select: () => q, eq: () => q, order: () => q, limit: () => q, then: (resolve) => resolve({ data: rows, error: null }) };
+    const row = await getLastFreshDataRun({ from: () => q }, "update-country");
+    expect(row).toBe(rows[1]);
+    expect(decideCooldown("update-country", row, NOW)).toEqual({ run: true });
+  });
+
+  test("only no-data rows: runs", async () => {
+    const rows = [{ started_at: ago(MIN), summary: { message: "No chart data cached yet" } }];
+    const q = { select: () => q, eq: () => q, order: () => q, limit: () => q, then: (resolve) => resolve({ data: rows, error: null }) };
+    expect(await getLastFreshDataRun({ from: () => q }, "update-billboard")).toBeNull();
   });
 });
 
