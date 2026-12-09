@@ -914,7 +914,14 @@ module.exports = async function handler(req, res) {
     if (league === 'Tennis') espnData = await fetchTennisRankings();
     else if (league === 'Golf') espnData = await fetchGolfRankings();
     else if (league === 'F1') espnData = await fetchF1Standings(seasonYear);
-    if (!espnData || espnData.length === 0) { results[league] = { status: 'skipped', reason: 'no data from any source' }; continue; }
+    // No rankings at all is a source outage: report every pick and flag it
+    // (noneMatched) so Health and the cron_runs alert see it, rather than a
+    // quiet 200 that looks healthy.
+    if (!espnData || espnData.length === 0) {
+      results[league] = { status: 'skipped', reason: 'no data from any source', noneMatched: true,
+        unmatched: picks.map(function(p) { return { member: p.member_id, pick: p.pick }; }) };
+      continue;
+    }
  
     console.log(' ' + league + ': Found ' + espnData.length + ' athletes/drivers');
  

@@ -258,6 +258,11 @@ describe("unmatched extractors", () => {
     const dup = { results: { Golf: { unmatched: [{ member: "c", pick: "Tiger" }], rankings: [{ member: "c", pick: "Tiger", espnMatch: "Not found" }] } } };
     expect(extractUnmatched("update-events", dup)).toHaveLength(1);
   });
+  test("update-events: a 'no data from any source' skip is an outage with every pick reported", () => {
+    const body = { results: { F1: { status: "skipped", reason: "no data from any source", noneMatched: true, unmatched: [{ member: "a", pick: "Max Verstappen" }] } } };
+    expect(extractNoneMatched(body)).toEqual(["F1"]);
+    expect(extractUnmatched("update-events", body)).toEqual([{ category: "F1", member_id: "a", pick: "Max Verstappen" }]);
+  });
   test("none-matched categories land in the summary", () => {
     const body = { message: "m", results: {
       Tennis: { status: "skipped", noneMatched: true, unmatched: [] },

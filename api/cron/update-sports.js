@@ -1002,7 +1002,9 @@ module.exports = async function handler(req, res) {
     }
 
     const espnTeams = await fetchESPNStandings(league, config);
-    if (!espnTeams) { results[league] = { status: 'skipped', reason: 'no ESPN data' }; continue; }
+    // No standings at all is a source outage, reported the same way as "no
+    // pick matched" so Health and the cron_runs alert see it.
+    if (!espnTeams) { results[league] = { status: 'skipped', reason: 'no ESPN data', noneMatched: true, unmatched: picks.map((p) => p.pick) }; continue; }
 
     // Stored external ids first (roadmap 6b), name matching as the
     // fallback; an exact, unambiguous name match records its id for later
@@ -1021,7 +1023,7 @@ module.exports = async function handler(req, res) {
     }
 
     if (matched.length === 0) {
-      results[league] = { status: 'skipped', reason: 'no matches', unmatched };
+      results[league] = { status: 'skipped', reason: 'no matches', unmatched, noneMatched: true };
       continue;
     }
 

@@ -623,7 +623,9 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   no id to tell that apart from a bad name.
 - `results[key].noneMatched: true` (with `category` when the key isn't the
   category, e.g. country's `gdp`) means every pick in that category failed
-  at once, which almost always means the source is down or changed shape,
+  at once, including a skip because the source returned no data at all
+  (sports "no ESPN data", events "no data from any source"), which almost
+  always means the source is down or changed shape,
   not misspellings. It's stored as `summary.none_matched`, shown on the
   job's Health row ("Nothing matched"), and kept out of the per-pick
   unmatched list (`spellingUnmatched()` in `src/utils/cronHealth.js`).
