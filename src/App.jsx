@@ -45,7 +45,6 @@ import {
 } from "./utils/archivedSeasons";
 import { DRAFT_MEMBERS } from "./constants/members";
 import Scoreboard from "./components/Scoreboard";
-import AdUnit from "./components/AdUnit";
 import AppShell from "./components/AppShell";
 import { Skeleton } from "./components/Badges";
 import StatusCard from "./components/StatusCard";
@@ -1713,9 +1712,6 @@ export default function App() {
               <Scoreboard seasonData={viewingSeasonData} onUnlockPaywall={isViewingActive ? handlePaywallUnlock : undefined} memberId={memberId}
                 biggestRiser={isViewingActive ? biggestRiser : null} biggestFaller={isViewingActive ? biggestFaller : null} />
             )}
-            <div style={{ maxWidth: 760, margin: "20px auto 0" }}>
-              <AdUnit slot="9806940854" />
-            </div>
           </div>
         )}
         {activeTab === "trends" && (

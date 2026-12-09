@@ -5,7 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="theme-color" content="#0B0E14" />
     <meta name="description" content="Fantasy Life League Hub — Scoreboard, Draft, History, and Settings" />
-    <meta name="p:domain_verify" content="b907d3d7e25a838cccba3db9d2535735"/>
     <link rel="icon" href="%PUBLIC_URL%/favicon.ico" />
     <link rel="apple-touch-icon" href="%PUBLIC_URL%/apple-touch-icon.png" />
     <link rel="manifest" href="%PUBLIC_URL%/manifest.json" />
@@ -48,22 +47,6 @@
     <noscript>
       <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Sora:wght@700;800&family=Public+Sans:wght@400;500;600;700;800&display=swap" />
     </noscript>
-    <!-- Pinterest Tag -->
-    <script>
-      !function(e){if(!window.pintrk){window.pintrk = function () {
-      window.pintrk.queue.push(Array.prototype.slice.call(arguments))};var
-        n=window.pintrk;n.queue=[],n.version="3.0";var
-        t=document.createElement("script");t.async=!0,t.src=e;var
-        r=document.getElementsByTagName("script")[0];
-        r.parentNode.insertBefore(t,r)}}("https://s.pinimg.com/ct/core.js");
-      pintrk('load', '2613736005524');
-      pintrk('page');
-    </script>
-    <noscript>
-      <img height="1" width="1" style="display:none;" alt=""
-        src="https://ct.pinterest.com/v3/?event=init&tid=2613736005524&noscript=1" />
-    </noscript>
-    <!-- end Pinterest Tag -->
     <style>
       /* Global reset */
       *, *::before, *::after {
@@ -179,17 +162,6 @@
       ::-webkit-scrollbar-thumb:hover {
         background: #333A46;
       }
-      /* AdSense (see src/components/AdUnit.jsx) reserves layout space for
-         its <ins> before it knows whether an ad will actually fill it, to
-         avoid a layout jump if one loads late — normally invisible, but
-         against this app's dark background an UNFILLED reservation just
-         reads as a block of dead space between the Scoreboard and the
-         footer, with nothing on screen to explain it. Google's own fix for
-         this (sets data-ad-status="unfilled" once it gives up on a slot):
-         https://support.google.com/adsense/answer/9183363 */
-      .adsbygoogle[data-ad-status="unfilled"] {
-        display: none !important;
-      }
     </style>
   </head>
   <body>
@@ -197,10 +169,11 @@
     <!-- Static fallback / boot splash. This app is pure client-side React
          (ReactDOM.createRoot in src/index.js does a full render, not
          hydrateRoot, so there's no hydration mismatch to worry about). A
-         crawler that doesn't execute JS, or that snapshots before the bundle
-         runs, would otherwise see nothing but the noscript line above, which
-         contributed to an AdSense "ads on screens without publisher-content"
-         rejection.
+         crawler or link-preview fetcher that doesn't execute JS, or that
+         snapshots before the bundle runs, would otherwise see nothing but the
+         noscript line above. (Originally added after an AdSense review flagged
+         exactly that; ads are gone, but search and link previews still
+         benefit.)
 
          This IS visible to real visitors: it paints from the moment the HTML
          parses until the JS bundle downloads, executes, and React's first
@@ -210,8 +183,8 @@
          trophy, same colors, same loading bar), and the descriptive copy sits
          below the fold in muted type. Don't hide that copy with CSS
          (display:none, off-screen, zero-size, etc.): showing crawlers text
-         that users can't see is hidden-text cloaking under Google's spam and
-         AdSense policies. Below the fold, but genuinely visible, is fine. -->
+         that users can't see is hidden-text cloaking under Google Search's
+         spam policies. Below the fold, but genuinely visible, is fine. -->
     <div id="root">
       <div style="min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 0 20px; text-align: center;">
         <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="#F2B84B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
