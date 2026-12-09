@@ -694,8 +694,9 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   {name}" heuristics were removed: release types cover them. A real film
   with no release dates entered on TMDB yet is dropped until TMDB adds one
   (it has no box office, so nothing is lost).
-- Title dedup runs after the details call and prefers the non-noise,
-  theatrical copy, then the longer title.
+- Title dedup runs after the details call and prefers the copy with box
+  office, then the non-noise one, then the theatrical one, then the longer
+  title.
 - Stored rows whose title was dropped as noise are removed on the next run,
   never a row-locked or field-locked one, never one with box office, and
   never when it would shift a later locked row's position.

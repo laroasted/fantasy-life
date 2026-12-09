@@ -669,12 +669,14 @@ function isLikelyNoise(film) {
 //   A) Title containment — one title is a substring of the other (any month)
 //      e.g. "The Mandalorian and Grogu" inside "Star Wars: The Mandalorian and Grogu"
 //   B) 2+ shared words of 4+ chars in the same release month
-// Of two duplicates, a likely-noise entry loses to one that isn't (so a
-// junk TMDB copy can't push out the real film and then get dropped itself),
-// then a confirmed theatrical release wins, then the longer title, as before.
+// Of two duplicates, the one with box office wins (dedup must never lose
+// revenue: it runs before the handler's stored-value fallbacks), then a
+// likely-noise entry loses to one that isn't (so a junk TMDB copy can't
+// push out the real film and then get dropped itself), then a confirmed
+// theatrical release wins, then the longer title, as before.
 function dedupeFilms(films) {
   function rank(f) {
-    return [isLikelyNoise(f) ? 0 : 1, f.details && f.details.theatrical === true ? 1 : 0, f.title.length];
+    return [f.details && f.details.boxOffice > 0 ? 1 : 0, isLikelyNoise(f) ? 0 : 1, f.details && f.details.theatrical === true ? 1 : 0, f.title.length];
   }
   function better(a, b) {
     var ra = rank(a), rb = rank(b);

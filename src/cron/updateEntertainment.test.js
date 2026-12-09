@@ -694,6 +694,12 @@ describe("noise helpers", () => {
     const junk = { tmdbId: 2, title: "Spider-Man: Brand New Day Fan Event", releaseDate: "2026-07-20", details: { boxOffice: 0, theatrical: false } };
     expect(cron.dedupeFilms([real, junk]).map((f) => f.tmdbId)).toEqual([1]);
     expect(cron.dedupeFilms([junk, real]).map((f) => f.tmdbId)).toEqual([1]);
+    // Box office beats everything else: a revenue-bearing non-theatrical
+    // copy wins over a $0 theatrical one, so dedup never loses revenue.
+    const paid = { tmdbId: 5, title: "Some Film", releaseDate: "2026-04-03", details: { boxOffice: 12, theatrical: false } };
+    const unpaid = { tmdbId: 6, title: "Some Film: Extended", releaseDate: "2026-04-03", details: { boxOffice: 0, theatrical: true } };
+    expect(cron.dedupeFilms([paid, unpaid]).map((f) => f.tmdbId)).toEqual([5]);
+    expect(cron.dedupeFilms([unpaid, paid]).map((f) => f.tmdbId)).toEqual([5]);
     // Two real releases: the longer title still wins, as before.
     const a = { tmdbId: 3, title: "The Mandalorian and Grogu", releaseDate: "2026-05-22", details: { boxOffice: 1, theatrical: true } };
     const b = { tmdbId: 4, title: "Star Wars: The Mandalorian and Grogu", releaseDate: "2026-05-22", details: { boxOffice: 1, theatrical: true } };
