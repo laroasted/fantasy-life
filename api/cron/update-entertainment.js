@@ -1115,6 +1115,7 @@ module.exports = handler;
 module.exports.getBoxOffice = getBoxOffice;
 module.exports.getRTScore = getRTScore;
 module.exports.resolveFilmValue = resolveFilmValue;
+module.exports.assignBasePointsWithTiebreaker = assignBasePointsWithTiebreaker;
 module.exports.mapWithConcurrency = mapWithConcurrency;
 // Test hook: run with different concurrency (1/1 = the old one-at-a-time order).
 module.exports.setConcurrency = function(picks, films) { PICK_CONCURRENCY = picks; FILM_CONCURRENCY = films; };

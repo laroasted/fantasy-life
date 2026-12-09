@@ -37,6 +37,12 @@ import {
   SUPABASE_SESSION_STORAGE_KEY,
 } from "./utils/storage";
 import { diffSeasonEdits, persistSeasonEdits } from "./utils/seasonEdits";
+import {
+  mergeArchivedYears,
+  buildAvailableSeasons,
+  resolveViewingSeason,
+  archivedYearToFetch,
+} from "./utils/archivedSeasons";
 import { DRAFT_MEMBERS } from "./constants/members";
 import Scoreboard from "./components/Scoreboard";
 import AdUnit from "./components/AdUnit";
@@ -297,14 +303,24 @@ export default function App() {
   // just so this ref never goes stale relative to reality in general.
   const activeSeasonRef = useRef(activeSeason);
   useEffect(() => { activeSeasonRef.current = activeSeason; }, [activeSeason]);
-  const [archivedSeasons, setArchivedSeasons] = useState([]);
+  // Archived seasons load on demand: on mount only the list of archived
+  // YEARS is fetched (one tiny query). A full archived season (season row,
+  // members, picks, seven detail tables) is fetched only when Scoreboard or
+  // Trends actually shows that year, then cached here for the rest of the
+  // page load: { [year]: { status: "loading" | "ready" | "error", season } }.
+  // See src/utils/archivedSeasons.js.
+  const [archivedYears, setArchivedYears] = useState([]);
+  const [archivedSeasonCache, setArchivedSeasonCache] = useState({});
+  // Guards against firing the same year's fetch twice before the
+  // "loading" cache entry lands (StrictMode's double effect run in dev).
+  const archivedInFlightRef = useRef(new Set());
   // Separate from `loaded` on purpose: `loaded` now flips as soon as the
   // active season alone is in hand (it no longer waits on archived
   // seasons — see the mount effect below), including instantly from
   // cache before any fetch has even started. The year-validation effect
   // further down still needs a signal that specifically means "archived
-  // seasons has actually resolved," or it misjudges a legitimate
-  // archived-year deep link as invalid before archivedSeasons has had a
+  // years have actually resolved," or it misjudges a legitimate
+  // archived-year deep link as invalid before archivedYears has had a
   // chance to arrive and resets it to the active season.
   const [archivedLoaded, setArchivedLoaded] = useState(false);
   const [loaded, setLoaded] = useState(() => !!(readCachedActiveSeason() || readPreloadedSeason()));
@@ -923,8 +939,10 @@ export default function App() {
     // so there's no reason the second was ever sequenced after the
     // first instead of running alongside it.
     const seasonPromise = loadSeason();
+    // Years only. Full archived seasons are fetched on demand by the
+    // effect next to the season picker, not here.
     const archivedPromise = (async () => {
-      let archived = [];
+      let years = [];
       try {
         // Same hang risk as loadSeason() above — same 10s safety net.
         const archivedResult = await withTimeout(
@@ -932,17 +950,13 @@ export default function App() {
           10000,
           { data: null }
         );
-        const archivedMeta = archivedResult.data;
-        if (archivedMeta && archivedMeta.length > 0) {
-          const fullSeasons = await Promise.all(
-            archivedMeta.map(s => withTimeout(fetchSeasonFromSupabase(s.year), 10000, null))
-          );
-          archived = fullSeasons.filter(Boolean);
-        }
-      } catch (e) { console.error("Failed to load archived seasons:", e); }
-      setArchivedSeasons(archived);
+        years = mergeArchivedYears((archivedResult.data || []).map((s) => s.year));
+      } catch (e) { console.error("Failed to load archived season years:", e); }
+      // Merge rather than replace, in case a draft was finalized (and the
+      // old active year added locally) before this query returned.
+      setArchivedYears((prev) => mergeArchivedYears(prev, years));
       setArchivedLoaded(true);
-      return archived;
+      return years;
     })();
 
     // The active season is the only thing the default view needs —
@@ -970,12 +984,12 @@ export default function App() {
     });
 
     (async () => {
-      const archived = await archivedPromise;
+      const archivedYearList = await archivedPromise;
       await seasonPromise;
       track(EVENTS.APP_LOADED, {
         data_source: lastSourceRef.current,
         is_mobile: window.innerWidth < 640,
-        archived_season_count: archived.length,
+        archived_season_count: archivedYearList.length,
       });
     })();
   }, [loadSeason]);
@@ -1011,8 +1025,13 @@ export default function App() {
   }, [loadSeason]);
  
   const handleFinalize = useCallback(async (newSeason) => {
-    const newArchived = [activeSeason, ...archivedSeasons].filter(Boolean);
-    setArchivedSeasons(newArchived);
+    // The season being finalized out of is already fully in memory, so it
+    // goes straight into the archived cache: no refetch if someone picks it.
+    const newArchivedYears = activeSeason ? mergeArchivedYears(archivedYears, [activeSeason.year]) : archivedYears;
+    setArchivedYears((prev) => (activeSeason ? mergeArchivedYears(prev, [activeSeason.year]) : prev));
+    if (activeSeason) {
+      setArchivedSeasonCache((prev) => ({ ...prev, [activeSeason.year]: { status: "ready", season: activeSeason } }));
+    }
     setActiveSeason(newSeason);
     // Without this, selectedYear keeps pointing at the season that just
     // got archived — isViewingActive would read false and the commissioner
@@ -1020,9 +1039,11 @@ export default function App() {
     // new one.
     setSelectedYear(newSeason.year);
     cacheActiveSeason(newSeason);
-    try { await storageSet(STORAGE_KEYS.ARCHIVED_SEASONS, JSON.stringify(newArchived)); } catch (e) {}
+    // Nothing reads this key back; it now holds the archived year list
+    // instead of every archived season in full.
+    try { await storageSet(STORAGE_KEYS.ARCHIVED_SEASONS, JSON.stringify(newArchivedYears)); } catch (e) {}
     setActiveTab("scoreboard");
-  }, [activeSeason, archivedSeasons]);
+  }, [activeSeason, archivedYears]);
  
   // `updater` is a function (prev) => updatedSeason, not an
   // already-computed object — SeasonSettings.jsx's own toggleLock/
@@ -1195,22 +1216,20 @@ export default function App() {
     window.history.replaceState(null, "", newUrl);
   }, [selectedYear, activeSeason]);
 
-  const availableSeasons = useMemo(() => {
-    if (!activeSeason) return [];
-    const list = [{ year: activeSeason.year, isActive: true }];
-    archivedSeasons.forEach((s) => { if (s && s.year) list.push({ year: s.year, isActive: false }); });
-    return list.sort((a, b) => b.year - a.year);
-  }, [activeSeason, archivedSeasons]);
+  const availableSeasons = useMemo(
+    () => buildAvailableSeasons(activeSeason ? activeSeason.year : null, archivedYears),
+    [activeSeason, archivedYears]
+  );
 
   // Correct a selected year that isn't a real season — a stale/typo'd
   // "?year=" link, most likely — back to the active season. This can't run
   // in the same effect that reads the URL, or gate on availableSeasons
   // merely being non-empty: it gets an entry for the active season the
-  // instant activeSeason loads, while archivedSeasons is fetched in a
+  // instant activeSeason loads, while archivedYears is fetched in a
   // separate step of the mount effect. Gating on archivedLoaded — which
   // only flips true once that fetch has actually settled — is what
   // actually waits long enough for a legitimate archived-year deep link
-  // not to be misjudged as invalid and reset before archivedSeasons has
+  // not to be misjudged as invalid and reset before archivedYears has
   // had a chance to arrive. (`loaded` doesn't mean that anymore: it flips
   // as soon as the active season alone is in hand, including instantly
   // from cache, specifically so this screen doesn't wait on archived
@@ -1223,12 +1242,44 @@ export default function App() {
   const isViewingActive = !activeSeason || selectedYear === null || selectedYear === activeSeason.year;
 
   // The full season object for whatever year is selected — used by
-  // Scoreboard and Trends, which both need more than just the year number.
-  const viewingSeasonData = useMemo(() => {
-    if (!activeSeason) return null;
-    if (isViewingActive) return activeSeason;
-    return archivedSeasons.find((s) => s && s.year === selectedYear) || activeSeason;
-  }, [activeSeason, archivedSeasons, selectedYear, isViewingActive]);
+  // Scoreboard and Trends, which both need more than just the year number
+  // (Calendar and Recap only take the year). An archived year that isn't
+  // loaded yet is "loading", never the active season standing in for it,
+  // so a ?year= deep link doesn't flash the wrong season's scores.
+  const viewingSeason = useMemo(
+    () => resolveViewingSeason({ activeSeason, selectedYear, cache: archivedSeasonCache }),
+    [activeSeason, selectedYear, archivedSeasonCache]
+  );
+  const viewingSeasonData = viewingSeason.status === "ready" ? viewingSeason.season : null;
+  const needsFullSeason = activeTab === "scoreboard" || activeTab === "trends";
+
+  // Fetch a selected archived season the first time a view needs it. Each
+  // year is fetched at most once per page load unless it failed and the
+  // viewer hits Retry (which clears its cache entry).
+  useEffect(() => {
+    const year = archivedYearToFetch({
+      activeSeason, selectedYear, archivedLoaded, archivedYears,
+      cache: archivedSeasonCache, needsFullSeason,
+    });
+    if (year === null || archivedInFlightRef.current.has(year)) return;
+    archivedInFlightRef.current.add(year);
+    setArchivedSeasonCache((prev) => (prev[year] ? prev : { ...prev, [year]: { status: "loading" } }));
+    withTimeout(fetchSeasonFromSupabase(year), 10000, null)
+      .catch((e) => { console.error("Failed to load archived season " + year + ":", e); return null; })
+      .then((season) => {
+        archivedInFlightRef.current.delete(year);
+        const ok = !!(season && season.year === year);
+        setArchivedSeasonCache((prev) => ({ ...prev, [year]: ok ? { status: "ready", season } : { status: "error" } }));
+      });
+  }, [activeSeason, selectedYear, archivedLoaded, archivedYears, archivedSeasonCache, needsFullSeason]);
+
+  const retryArchivedSeason = useCallback((year) => {
+    setArchivedSeasonCache((prev) => {
+      const next = { ...prev };
+      delete next[year];
+      return next;
+    });
+  }, []);
 
   // Derived once and reused below (the orientation strip's clear-effect,
   // and the Realtime subscription further down) instead of each computing
@@ -1471,8 +1522,27 @@ export default function App() {
  
   var draftDateStr = viewingSeasonData && viewingSeasonData.draftDate
     ? new Date(viewingSeasonData.draftDate).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })
-    : "date not set";
+    : viewingSeason.status === "ready" ? "date not set" : "…";
   var viewingYear = selectedYear !== null ? selectedYear : (activeSeason && activeSeason.year) || new Date().getFullYear();
+  // Placeholder for Scoreboard/Trends while a picked archived season loads
+  // (or after it failed). Calendar and Recap only need the year, so they
+  // never wait on this.
+  var archivedSeasonPlaceholder = viewingSeason.status === "loading" ? (
+    <div role="status" aria-live="polite" style={{ maxWidth: 760, margin: "0 auto" }}>
+      <p style={{ fontSize: 12, color: theme.dim, margin: "0 0 10px" }}>Loading the {viewingYear} season…</p>
+      <TabFallback />
+    </div>
+  ) : viewingSeason.status === "error" ? (
+    <div role="alert" style={{ maxWidth: 760, margin: "0 auto", padding: 16, background: theme.card,
+      border: "1px solid " + theme.bdr, borderRadius: 12, fontSize: 13, color: theme.dim }}>
+      Couldn't load the {viewingYear} season.{" "}
+      <button onClick={() => retryArchivedSeason(viewingYear)}
+        style={{ background: "none", border: "none", color: theme.acc, cursor: "pointer",
+          fontSize: 13, fontWeight: 700, textDecoration: "underline", padding: 0 }}>
+        Try again
+      </button>
+    </div>
+  ) : null;
 
   return (
     <div style={{ background: theme.bg, minHeight: "100vh", color: theme.txt,
@@ -1635,8 +1705,10 @@ export default function App() {
                 </div>
               )}
             </div>
-            <Scoreboard seasonData={viewingSeasonData} onUnlockPaywall={isViewingActive ? handlePaywallUnlock : undefined} memberId={memberId}
-              biggestRiser={isViewingActive ? biggestRiser : null} biggestFaller={isViewingActive ? biggestFaller : null} />
+            {archivedSeasonPlaceholder || (
+              <Scoreboard seasonData={viewingSeasonData} onUnlockPaywall={isViewingActive ? handlePaywallUnlock : undefined} memberId={memberId}
+                biggestRiser={isViewingActive ? biggestRiser : null} biggestFaller={isViewingActive ? biggestFaller : null} />
+            )}
             <div style={{ maxWidth: 760, margin: "20px auto 0" }}>
               <AdUnit slot="9806940854" />
             </div>
@@ -1645,7 +1717,7 @@ export default function App() {
         {activeTab === "trends" && (
           <TabErrorBoundary>
             <Suspense fallback={<TabFallback />}>
-              <Trends seasonData={viewingSeasonData} />
+              {archivedSeasonPlaceholder || <Trends seasonData={viewingSeasonData} />}
             </Suspense>
           </TabErrorBoundary>
         )}

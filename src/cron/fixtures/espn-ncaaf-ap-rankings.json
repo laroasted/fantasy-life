@@ -1,0 +1,155 @@
+{
+ "rankings": [
+  {
+   "id": "1",
+   "name": "AP Top 25",
+   "shortName": "AP Poll",
+   "type": "ap",
+   "ranks": [
+    {
+     "current": 1,
+     "previous": 1,
+     "points": 1550,
+     "firstPlaceVotes": 0,
+     "team": {
+      "id": "7",
+      "location": "Ohio State",
+      "name": "Buckeyes",
+      "nickname": "Ohio State",
+      "abbreviation": "OSU"
+     }
+    },
+    {
+     "current": 2,
+     "previous": 2,
+     "points": 1490,
+     "firstPlaceVotes": 0,
+     "team": {
+      "id": "14",
+      "location": "Indiana",
+      "name": "Hoosiers",
+      "nickname": "Indiana",
+      "abbreviation": "IU"
+     }
+    },
+    {
+     "current": 3,
+     "previous": 3,
+     "points": 1400,
+     "firstPlaceVotes": 0,
+     "team": {
+      "id": "21",
+      "location": "Texas A&M",
+      "name": "Aggies",
+      "nickname": "Texas A&M",
+      "abbreviation": "TA&M"
+     }
+    },
+    {
+     "current": 4,
+     "previous": 4,
+     "points": 1300,
+     "firstPlaceVotes": 0,
+     "team": {
+      "id": "28",
+      "location": "Ole Miss",
+      "name": "Rebels",
+      "nickname": "Ole Miss",
+      "abbreviation": "MISS"
+     }
+    },
+    {
+     "current": 5,
+     "previous": 5,
+     "points": 1300,
+     "firstPlaceVotes": 0,
+     "team": {
+      "id": "35",
+      "location": "Mississippi State",
+      "name": "Bulldogs",
+      "nickname": "Mississippi St",
+      "abbreviation": "MSST"
+     }
+    },
+    {
+     "current": 6,
+     "previous": 6,
+     "points": 1250,
+     "firstPlaceVotes": 0,
+     "team": {
+      "id": "42",
+      "location": "Texas Tech",
+      "name": "Red Raiders",
+      "nickname": "Texas Tech",
+      "abbreviation": "TTU"
+     }
+    },
+    {
+     "current": 7,
+     "previous": 7,
+     "points": 900,
+     "firstPlaceVotes": 0,
+     "team": {
+      "id": "49",
+      "location": "Michigan State",
+      "name": "Spartans",
+      "nickname": "Michigan St",
+      "abbreviation": "MSU"
+     }
+    },
+    {
+     "current": 8,
+     "previous": 8,
+     "points": 800,
+     "firstPlaceVotes": 0,
+     "team": {
+      "id": "56",
+      "location": "LSU",
+      "name": "Tigers",
+      "nickname": "LSU",
+      "abbreviation": "LSU"
+     }
+    },
+    {
+     "current": 9,
+     "previous": 9,
+     "points": 800,
+     "firstPlaceVotes": 0,
+     "team": {
+      "id": "63",
+      "location": "BYU",
+      "name": "Cougars",
+      "nickname": "BYU",
+      "abbreviation": "BYU"
+     }
+    },
+    {
+     "current": 10,
+     "previous": 10,
+     "points": 800,
+     "firstPlaceVotes": 0,
+     "team": {
+      "id": "70",
+      "location": "Miami",
+      "name": "Hurricanes",
+      "nickname": "Miami",
+      "abbreviation": "MIA"
+     }
+    },
+    {
+     "current": 11,
+     "previous": 11,
+     "points": 500,
+     "firstPlaceVotes": 0,
+     "team": {
+      "id": "77",
+      "location": "USC",
+      "name": "Trojans",
+      "nickname": "USC",
+      "abbreviation": "USC"
+     }
+    }
+   ]
+  }
+ ]
+}
