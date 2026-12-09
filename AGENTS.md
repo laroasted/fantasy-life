@@ -705,11 +705,14 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
 - **RT:** OMDb by IMDb id (`i=tt…`); title + year only for a film with no
   IMDb id. `null` (failed lookup, including "Incorrect IMDb ID.") keeps the
   stored value; `0` is a real "no rating". At most one OMDb call per kept
-  film (free tier: 1,000/day); none for a credit about to be dropped.
+  film (free tier: 1,000/day); none for a credit about to be dropped. A
+  likely-noise credit that is kept after all (stored or borrowed box office)
+  and has no RT gets its one OMDb call from the handler.
 - **Commissioner deletions stick:** deleting a film row in Settings also
   writes `"<cat>|<owner>|exclude|<lowercased title>"` into `seasons.locks`
   (`filmExclusionKey()` in `helpers.js`). The cron skips that title for that
-  pick (`excludedFilmTitles()`), before any TMDB call. It shows in Settings →
+  pick (`excludedFilmTitles()`), applied after dedup to the kept title and
+  every duplicate title folded into it. It shows in Settings →
   Locks as "deleted film", where Restore removes it; `hasAnyLock()` ignores
   these keys. No SQL: it rides on the existing locks save.
 - **Upcoming:** a film whose `release_date` (`MM-DD-YY`, parsed by

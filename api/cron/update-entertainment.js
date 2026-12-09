@@ -198,7 +198,9 @@ async function mapWithConcurrency(items, limit, fn) {
 // rows it used to.
 //
 // excludedTitles: lowercased titles the commissioner deleted from this
-// pick in Settings (see excludedFilmTitles); never fetched or re-added.
+// pick in Settings (see excludedFilmTitles); never re-added. Applied after
+// dedup, to the kept title and every duplicate title folded into it, so
+// another TMDB copy of a deleted film can't bring it back.
 async function prefetchPickLookups(pick, FY_START, FY_END, excludedTitles) {
   var person = await resolvePerson(pick);
   var personId = person.personId;
@@ -207,20 +209,23 @@ async function prefetchPickLookups(pick, FY_START, FY_END, excludedTitles) {
   var filmFetch = await getActorFilms(personId, FY_START, FY_END);
   if (filmFetch.failed) return { personId: personId, backfillId: backfillId, filmFetch: filmFetch };
   var excluded = excludedTitles || {};
-  var candidates = filmFetch.films.filter(function(f) {
-    if (!excluded[f.title.trim().toLowerCase()]) return true;
-    console.log('    Skipping "' + f.title + '": deleted by the commissioner in Settings');
-    return false;
-  });
+  var candidates = filmFetch.films;
   var details = await mapWithConcurrency(candidates, FILM_CONCURRENCY, function(f) { return getMovieDetails(f.tmdbId); });
   candidates = candidates.map(function(f, i) { return Object.assign({}, f, { details: details[i] }); });
-  var films = dedupeFilms(candidates);
+  var films = dedupeFilms(candidates).filter(function(f) {
+    var hit = [f.title].concat(f.aliases || []).find(function(t) { return excluded[String(t).trim().toLowerCase()]; });
+    if (!hit) return true;
+    console.log('    Skipping "' + f.title + '": "' + hit + '" was deleted by the commissioner in Settings');
+    return false;
+  });
   var filmLookups = await mapWithConcurrency(films, FILM_CONCURRENCY, async function(film) {
     var boFetched = film.details ? film.details.boxOffice : null;
     // A credit that is about to be dropped as noise (see isLikelyNoise)
-    // doesn't spend an OMDb call: the free tier is 1,000/day. rtFetched
+    // doesn't spend an OMDb call here: the free tier is 1,000/day. rtFetched
     // stays undefined ("not looked up"), which the handler treats like a
     // failed lookup (keep the stored RT) without counting it as a failure.
+    // If the handler then keeps it anyway (stored or borrowed box office)
+    // and has no RT for it, it makes that one OMDb call itself.
     if (isLikelyNoise(film)) return { boFetched: boFetched, rtFetched: undefined, details: film.details };
     var releaseYear = film.releaseDate.split('-')[0];
     var rtFetched = await getRTScore(film.title, releaseYear, film.details ? film.details.imdbId : null);
@@ -1014,6 +1019,16 @@ async function handler(req, res) {
           console.log('    Filtered out ' + (noTheatricalRelease ? 'credit with no theatrical release' : 'non-theatrical title') + ' and no box office: "' + film.title + '"');
           filteredNoiseTitles.push(film.title.toLowerCase());
           continue;
+        }
+
+        // Kept after all, but its OMDb call was skipped as likely noise (see
+        // prefetchPickLookups) and no stored or borrowed RT turned up: look
+        // it up now, so a film with box office isn't scored at 0%. Still at
+        // most one OMDb call for this film this run.
+        if (rtFetched === undefined && rtScore === 0) {
+          var lateRT = await getRTScore(film.title, film.releaseDate.split('-')[0], filmDetails ? filmDetails.imdbId : null);
+          if (lateRT === null) fetchFailures++;
+          else rtScore = lateRT;
         }
 
         var score = Math.round((boMillions * rtScore / 100) * 100) / 100;

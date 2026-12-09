@@ -603,6 +603,18 @@ describe("noise filter, RT by IMDb id, deletions", () => {
     expect(pick("alice").metric).toBe(220.8);
   });
 
+  test("a credit kept for its box office still gets RT when none is stored", async () => {
+    RT_BY_IMDB.tt0000609 = "40%";
+    try {
+      film("Gary").rotten_tom = 0;
+      await runCron();
+      expect(film("Gary")).toMatchObject({ box_office: 12, rotten_tom: 40, score: 4.8 });
+      expect(omdbCalls().filter((u) => u.searchParams.get("i") === "tt0000609")).toHaveLength(1);
+    } finally {
+      delete RT_BY_IMDB.tt0000609;
+    }
+  });
+
   test("box office protects a credit with no theatrical release", async () => {
     await runCron();
     // Gary is digital-only on TMDB with $0 revenue there, but the stored row has $12M.
@@ -664,6 +676,15 @@ describe("noise filter, RT by IMDb id, deletions", () => {
       expect(rows[0]).toMatchObject({ title: "Foo: Extended", box_office: 40, score: 20 });
     });
 
+    test("a deletion of one title also excludes its duplicate copies", async () => {
+      global.__fakeDb.tables.film_entries = global.__fakeDb.tables.film_entries.filter((f) => f.pick_id !== 1);
+      global.__fakeDb.tables.film_entries.push({ id: 30, pick_id: 2, title: "Foo", release_date: "05-08-26", box_office: 40, rotten_tom: 50, score: 20, note: null });
+      // The commissioner deleted "Foo"; TMDB also lists it as "Foo: Extended".
+      global.__fakeDb.tables.seasons[0].locks = { "Actor|Alice|exclude|foo": { by: "commissioner", title: "Foo" } };
+      await runCron();
+      expect(titlesFor(1)).toEqual([]);
+    });
+
     test("from the pick's own stored row, which is replaced, not counted twice", async () => {
       global.__fakeDb.tables.film_entries = global.__fakeDb.tables.film_entries.filter((f) => f.pick_id !== 1);
       global.__fakeDb.tables.film_entries.push({ id: 31, pick_id: 1, title: "Foo", release_date: "05-08-26", box_office: 40, rotten_tom: 50, score: 20, note: null });
@@ -680,7 +701,7 @@ describe("noise filter, RT by IMDb id, deletions", () => {
     global.__fakeDb.tables.seasons[0].locks = { "Actor|Alice|exclude|dune: part three": { by: "commissioner", title: "Dune: Part Three" } };
     await runCron();
     expect(titlesFor(1)).not.toContain("Dune: Part Three");
-    expect(global.fetch.mock.calls.some((c) => String(c[0]).includes("/movie/607?"))).toBe(false);
+    expect(omdbCalls().some((u) => u.searchParams.get("i") === "tt0000607")).toBe(false);
     // Only Alice's pick: Bob's identical title would still be imported.
     expect(cron.excludedFilmTitles(global.__fakeDb.tables.seasons[0].locks, "Actor", "Bob")).toEqual({});
   });
