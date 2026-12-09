@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Test
+        run: npm test -- --watchAll=false
+      # `npm run build` first runs scripts/build-preload-snapshot.js, which
+      # reads the public season data with the anon key and falls back to the
+      # committed placeholder on any error, so it never fails the build.
+      # CI=true makes react-scripts treat lint warnings as errors.
+      - name: Build
+        run: npm run build

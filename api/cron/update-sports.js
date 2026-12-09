@@ -1183,10 +1183,23 @@ module.exports = async function handler(req, res) {
 // without a second, separately-maintained copy of the standings-fetch URL
 // and parsing that could silently drift from this one (the same drift
 // problem Country's old duplicated COUNTRY_ISO3 had — see
-// src/constants/countries.js's own comment). matchTeam() itself stays
-// untouched and un-exported: it's single-best-match-oriented, built for
-// resolving an already-fully-typed pick during scoring, not for listing
+// src/constants/countries.js's own comment). draft-lookup.js does not
+// use matchTeam() (exported further down only for tests): it's
+// single-best-match-oriented, built for resolving an already-fully-typed pick during scoring, not for listing
 // several live candidates as someone types — draft-lookup.js does its own
 // lightweight substring filter over this same fetched list instead.
 module.exports.fetchESPNStandings = fetchESPNStandings;
 module.exports.ESPN_LEAGUES = ESPN_LEAGUES;
+
+// Pure scoring helpers, attached for the Jest tests in src/cron/ (no
+// network). The default export above stays the cron handler.
+module.exports.matchTeam = matchTeam;
+module.exports.stripPickPrefix = stripPickPrefix;
+module.exports.NAME_ALIASES = NAME_ALIASES;
+module.exports.parseEntry = parseEntry;
+module.exports.assignBasePointsWithTies = assignBasePointsWithTies;
+module.exports.PLAYOFF_ROUNDS = PLAYOFF_ROUNDS;
+module.exports.classifyRound = classifyRound;
+module.exports.computePlayoffTier = computePlayoffTier;
+module.exports.buildPlayoffRoundRows = buildPlayoffRoundRows;
+module.exports.fetchTeamPostseasonGames = fetchTeamPostseasonGames;

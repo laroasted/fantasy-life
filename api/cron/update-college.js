@@ -509,7 +509,20 @@ module.exports = async function handler(req, res) {
 // update-sports.js's equivalent export: one live-fetch source of truth for
 // both scoring and the draft-time NCAAF/NCAAB "did you mean" lookup,
 // instead of a second copy of the ESPN URL/parsing that could drift. This
-// file's own matchTeam() stays untouched and un-exported for the same
-// reason noted there.
+// file's own matchTeam() is not used by draft-lookup.js for the same
+// reason noted there (it is exported further down only for tests).
 module.exports.fetchESPNTeams = fetchESPNTeams;
 module.exports.COLLEGE_LEAGUES = COLLEGE_LEAGUES;
+
+// Pure scoring helpers, attached for the Jest tests in src/cron/ (no
+// network). The default export above stays the cron handler.
+module.exports.matchTeam = matchTeam;
+module.exports.NAME_ALIASES = NAME_ALIASES;
+module.exports.parseRanks = parseRanks;
+module.exports.assignBasePointsWithTiebreaker = assignBasePointsWithTiebreaker;
+module.exports.NCAAF_ROUNDS = NCAAF_ROUNDS;
+module.exports.NCAAB_ROUNDS = NCAAB_ROUNDS;
+module.exports.classifyRound = classifyRound;
+module.exports.computeNCAABTier = computeNCAABTier;
+module.exports.computeNCAAFTier = computeNCAAFTier;
+module.exports.fetchTeamPostseasonGames = fetchTeamPostseasonGames;

@@ -1,0 +1,613 @@
+{
+ "name": "Major League Soccer Standings",
+ "children": [
+  {
+   "name": "Eastern Conference",
+   "standings": {
+    "entries": [
+     {
+      "team": {
+       "id": "18418",
+       "location": "Atlanta United FC",
+       "name": "Atlanta United FC",
+       "abbreviation": "ATL",
+       "displayName": "Atlanta United FC",
+       "shortDisplayName": "Atlanta United FC"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 12
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 8
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 14
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 44,
+        "displayValue": "44"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "193",
+       "location": "D.C. United",
+       "name": "D.C. United",
+       "abbreviation": "DC",
+       "displayName": "D.C. United",
+       "shortDisplayName": "D.C. United"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 9
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 9
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 16
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 36,
+        "displayValue": "36"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "18267",
+       "location": "FC Cincinnati",
+       "name": "FC Cincinnati",
+       "abbreviation": "CIN",
+       "displayName": "FC Cincinnati",
+       "shortDisplayName": "FC Cincinnati"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 18
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 6
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 10
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 60,
+        "displayValue": "60"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "17362",
+       "location": "New York City FC",
+       "name": "New York City FC",
+       "abbreviation": "NYC",
+       "displayName": "New York City FC",
+       "shortDisplayName": "New York City FC"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 15
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 9
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 10
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 54,
+        "displayValue": "54"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "190",
+       "location": "New York Red Bulls",
+       "name": "New York Red Bulls",
+       "abbreviation": "RBNY",
+       "displayName": "New York Red Bulls",
+       "shortDisplayName": "New York Red Bulls"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 12
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 9
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 13
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 45,
+        "displayValue": "45"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "12011",
+       "location": "Orlando City SC",
+       "name": "Orlando City SC",
+       "abbreviation": "ORL",
+       "displayName": "Orlando City SC",
+       "shortDisplayName": "Orlando City SC"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 14
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 10
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 10
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 52,
+        "displayValue": "52"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "182",
+       "location": "Chicago Fire FC",
+       "name": "Chicago Fire FC",
+       "abbreviation": "CHI",
+       "displayName": "Chicago Fire FC",
+       "shortDisplayName": "Chicago Fire FC"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 15
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 6
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 13
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 51,
+        "displayValue": "51"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "183",
+       "location": "Columbus Crew",
+       "name": "Columbus Crew",
+       "abbreviation": "CLB",
+       "displayName": "Columbus Crew",
+       "shortDisplayName": "Columbus Crew"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 14
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 12
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 8
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 54,
+        "displayValue": "54"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "10739",
+       "location": "Philadelphia Union",
+       "name": "Philadelphia Union",
+       "abbreviation": "PHI",
+       "displayName": "Philadelphia Union",
+       "shortDisplayName": "Philadelphia Union"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 20
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 6
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 8
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 66,
+        "displayValue": "66"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "9720",
+       "location": "CF Montr\u00e9al",
+       "name": "CF Montr\u00e9al",
+       "abbreviation": "MTL",
+       "displayName": "CF Montr\u00e9al",
+       "shortDisplayName": "CF Montr\u00e9al"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 6
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 9
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 19
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 27,
+        "displayValue": "27"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Western Conference",
+   "standings": {
+    "entries": [
+     {
+      "team": {
+       "id": "9726",
+       "location": "Seattle Sounders FC",
+       "name": "Seattle Sounders FC",
+       "abbreviation": "SEA",
+       "displayName": "Seattle Sounders FC",
+       "shortDisplayName": "Seattle Sounders FC"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 15
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 9
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 10
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 54,
+        "displayValue": "54"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "21812",
+       "location": "St. Louis CITY SC",
+       "name": "St. Louis CITY SC",
+       "abbreviation": "STL",
+       "displayName": "St. Louis CITY SC",
+       "shortDisplayName": "St. Louis CITY SC"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 8
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 8
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 18
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 32,
+        "displayValue": "32"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "22529",
+       "location": "San Diego FC",
+       "name": "San Diego FC",
+       "abbreviation": "SD",
+       "displayName": "San Diego FC",
+       "shortDisplayName": "San Diego FC"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 19
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 6
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 9
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 63,
+        "displayValue": "63"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "187",
+       "location": "LA Galaxy",
+       "name": "LA Galaxy",
+       "abbreviation": "LA",
+       "displayName": "LA Galaxy",
+       "shortDisplayName": "LA Galaxy"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 7
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 8
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 19
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 29,
+        "displayValue": "29"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "18966",
+       "location": "LAFC",
+       "name": "LAFC",
+       "abbreviation": "LAFC",
+       "displayName": "LAFC",
+       "shortDisplayName": "LAFC"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 17
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 9
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 8
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 60,
+        "displayValue": "60"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "186",
+       "location": "Sporting Kansas City",
+       "name": "Sporting Kansas City",
+       "abbreviation": "SKC",
+       "displayName": "Sporting Kansas City",
+       "shortDisplayName": "Sporting Kansas City"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 7
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 7
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 20
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 28,
+        "displayValue": "28"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "185",
+       "location": "FC Dallas",
+       "name": "FC Dallas",
+       "abbreviation": "DAL",
+       "displayName": "FC Dallas",
+       "shortDisplayName": "FC Dallas"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 11
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 12
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 11
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 45,
+        "displayValue": "45"
+       }
+      ]
+     },
+     {
+      "team": {
+       "id": "9727",
+       "location": "Vancouver Whitecaps",
+       "name": "Vancouver Whitecaps",
+       "abbreviation": "VAN",
+       "displayName": "Vancouver Whitecaps",
+       "shortDisplayName": "Vancouver Whitecaps"
+      },
+      "stats": [
+       {
+        "name": "wins",
+        "abbreviation": "W",
+        "value": 18
+       },
+       {
+        "name": "ties",
+        "abbreviation": "D",
+        "value": 9
+       },
+       {
+        "name": "losses",
+        "abbreviation": "L",
+        "value": 7
+       },
+       {
+        "name": "points",
+        "abbreviation": "pts",
+        "value": 63,
+        "displayValue": "63"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}
