@@ -192,7 +192,7 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
 | `data_fallback_used` | season, calendar, trends, activity_feed | `surface`, `fallback_level`, `reason` |
 | `app_loaded` | app | `data_source`, `is_mobile`, `archived_season_count` |
 | `season_loaded` | app | `data_source`, `year`, `is_refresh`, `trigger` (`initial`\|`manual_refresh`\|`realtime`\|`settings_resync`\|`resume`\|`reconnect`) |
-| `data_refresh_triggered` | app | `success`, `jobs_succeeded`, `jobs_failed`, `duration_ms`, `is_skipped` |
+| `data_refresh_triggered` | app | `success`, `jobs_succeeded`, `jobs_failed`, `jobs_skipped` (per-job cooldown, see `api/_lib/refreshCooldowns.js`), `duration_ms`, `is_skipped` (global 2-min cooldown) |
 | `overall_category_tile_clicked` | scoreboard | `category` |
 | `activity_feed_load_failed` | scoreboard | `error_message` |
 | `projections_toggled` | scoreboard | `surface`, `is_enabled`, `season_year` |
