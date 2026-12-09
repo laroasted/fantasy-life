@@ -677,6 +677,50 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
 - Breakdown rows for Tennis/Golf/F1 (`event_majors`) are also written by
   `update-events.js`; see "Breakdown rows" in `docs/bonus-automation.md`.
 
+## Actor/Actress film rows (`update-entertainment.js`)
+
+- Each credit in the fantasy-year window costs one TMDB call,
+  `/movie/{id}?append_to_response=external_ids,release_dates`
+  (`getMovieDetails`): box office, IMDb id and release types together,
+  inside the existing `mapWithConcurrency` limits and the 40-starts/s TMDB
+  pacer.
+- **Noise rule:** a credit is kept if it has a theatrical release (TMDB
+  release type 2 or 3) in any country, past or scheduled, **or** any box
+  office (fetched, the pick's stored row, or the sibling-pick borrow).
+  Score is box office × RT, so dropping a credit can never change a score.
+  A `NON_FILM_PATTERNS` title with no box office is also dropped. Unknown
+  release types (details call failed, or no `release_dates` in the
+  response) never drop a film on their own. The old genre/vote/"Becoming
+  {name}" heuristics were removed: release types cover them. A real film
+  with no release dates entered on TMDB yet is dropped until TMDB adds one
+  (it has no box office, so nothing is lost).
+- Title dedup runs after the details call and prefers the copy with box
+  office, then the non-noise one, then the theatrical one, then the longer
+  title. The kept credit carries the dropped copies' titles (`aliases`), so
+  the stored-row and sibling-pick box office/RT fallbacks look under them
+  too, and a stored row under an alias is replaced, not kept twice.
+- Stored rows whose title was dropped as noise are removed on the next run,
+  never a row-locked or field-locked one, never one with box office, and
+  never when it would shift a later locked row's position.
+- **RT:** OMDb by IMDb id (`i=tt…`); title + year only for a film with no
+  IMDb id. `null` (failed lookup, including "Incorrect IMDb ID.") keeps the
+  stored value; `0` is a real "no rating". At most one OMDb call per kept
+  film (free tier: 1,000/day); none for a credit about to be dropped. A
+  likely-noise credit that is kept after all (stored or borrowed box office)
+  and has no RT gets its one OMDb call from the handler.
+- **Commissioner deletions stick:** deleting a film row in Settings also
+  writes `"<cat>|<owner>|exclude|<lowercased title>"` into `seasons.locks`
+  (`filmExclusionKey()` in `helpers.js`). The cron skips that title for that
+  pick (`excludedFilmTitles()`), applied after dedup to the kept title and
+  every duplicate title folded into it. It shows in Settings →
+  Locks as "deleted film", where Restore removes it; `hasAnyLock()` ignores
+  these keys. No SQL: it rides on the existing locks save.
+- **Upcoming:** a film whose `release_date` (`MM-DD-YY`, parsed by
+  `src/utils/filmDates.js`) is after today shows "Upcoming" in place of its
+  $0 / 0% values on the Scoreboard, and an Upcoming tag in Settings.
+- Re-releases with their own TMDB entry and theatrical date (e.g. "Avengers
+  Endgame: Encore") count, per league rule.
+
 ## Fantasy-year boundaries (league rules — read before touching any cron's date logic)
 
 - **The Oscars are the last scored event of every fantasy year.** The

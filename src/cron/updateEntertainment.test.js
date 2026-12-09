@@ -489,3 +489,295 @@ describe("unmatched reporting (roadmap 6b-2)", () => {
     expect(pick("bob").base).toBe(1);
   });
 });
+
+// ── Noise filter (TMDB release types), RT by IMDb id, commissioner deletions ──
+// Films modelled on the real 2026 rows the owner reported. `types` is the
+// list of TMDB release types across countries (1 Premiere, 2 Theatrical
+// limited, 3 Theatrical, 4 Digital, 5 Physical, 6 TV); "fail" makes the
+// details call return 500, and `noReleaseDates` leaves release_dates out of
+// the response (unknown).
+describe("noise filter, RT by IMDb id, deletions", () => {
+  const FILMS = {
+    601: { title: "Big Movie", date: "2026-06-01", revenue: 100e6, imdb: "tt0000601", types: [3] },
+    602: { title: "Back to the Beginning: Ozzy's Final Bow", date: "2026-07-22", revenue: 0, imdb: "tt0000602", types: [1, 4] },
+    603: { title: "Taskmaster: GOSH Charity Special", date: "2026-04-01", revenue: 0, imdb: null, types: [6] },
+    604: { title: "Becoming Zendaya", date: "2026-05-01", revenue: 0, imdb: null, types: [] },
+    605: { title: "Peaky Blinders: The Immortal Man", date: "2026-03-06", revenue: 0, imdb: "tt0000605", types: [4] },
+    606: { title: "Spider-Man: Brand New Brand New Day", date: "2026-12-03", revenue: 0, imdb: null, types: [] },
+    607: { title: "Dune: Part Three", date: "2026-12-18", revenue: 0, imdb: "tt0000607", types: [1, 3] },
+    608: { title: "Avengers Endgame: Encore", date: "2026-09-25", revenue: 143.4e6, imdb: "tt0000608", types: [3] },
+    609: { title: "Gary", date: "2026-08-01", revenue: 0, imdb: "tt0000609", types: [4] },
+    610: { title: "Mystery Film", date: "2026-10-01", fail: true },
+    611: { title: "Unknown Release", date: "2026-10-15", revenue: 0, imdb: "tt0000611", noReleaseDates: true },
+    612: { title: "Small Movie", date: "2026-07-01", revenue: 50e6, imdb: "tt0000612", types: [2] },
+    // Duplicate TMDB entries for one film, both $0 on TMDB.
+    620: { title: "Foo", date: "2026-05-08", revenue: 0, imdb: null, types: [4] },
+    621: { title: "Foo: Extended", date: "2026-05-15", revenue: 0, imdb: "tt0000621", types: [3] },
+    // Duplicate noise entries: neither has a theatrical release.
+    622: { title: "Bar", date: "2026-06-05", revenue: 0, imdb: null, types: [4] },
+    623: { title: "Bar: Special Cut", date: "2026-06-12", revenue: 0, imdb: null, types: [] },
+  };
+  const CAST = { 1001: [601, 602, 603, 604, 605, 606, 607, 608, 609, 610, 611], 1002: [612] };
+  // OMDb by IMDb id; title + year only for films without one.
+  const RT_BY_IMDB = { tt0000601: "80%", tt0000608: "94%", tt0000612: "50%" };
+  const RT_BY_TITLE = { "Mystery Film|2026": "70%" };
+  const NOISE = [602, 603, 604, 605, 606].map((id) => FILMS[id].title);
+
+  function seedNoise() {
+    return {
+      seasons: [{ year: 2026, status: "active", locks: {}, fy_start: "2026-02-13", fy_end: "2027-03-31" }],
+      members: [{ id: "alice", name: "Alice" }, { id: "bob", name: "Bob" }],
+      picks: [
+        { id: 1, season_year: 2026, category: "Actor", member_id: "alice", pick: "Star One", base: 2, bonus: 0, metric: 0 },
+        { id: 2, season_year: 2026, category: "Actor", member_id: "bob", pick: "Star Two", base: 1, bonus: 0, metric: 0 },
+      ],
+      film_entries: [
+        { id: 10, pick_id: 1, title: "Big Movie", release_date: "06-01-26", box_office: 100, rotten_tom: 80, score: 80, note: null },
+        // Stale noise rows written before this filter: blank 0/0 lines.
+        { id: 11, pick_id: 1, title: "Becoming Zendaya", release_date: "05-01-26", box_office: 0, rotten_tom: 0, score: 0, note: null },
+        { id: 12, pick_id: 1, title: "Taskmaster: GOSH Charity Special", release_date: "04-01-26", box_office: 0, rotten_tom: 0, score: 0, note: null },
+        // A streaming title the owner filled in by hand: its box office protects it.
+        { id: 13, pick_id: 1, title: "Gary", release_date: "08-01-26", box_office: 12, rotten_tom: 50, score: 6, note: null },
+        { id: 14, pick_id: 2, title: "Small Movie", release_date: "07-01-26", box_office: 50, rotten_tom: 50, score: 25, note: null },
+      ],
+    };
+  }
+
+  function installNoiseFetch() {
+    global.fetch = jest.fn(async (url) => {
+      const u = new URL(url);
+      if (u.hostname.endsWith("wikipedia.org")) return jsonResponse(404, {});
+      if (u.pathname.endsWith("/search/person")) {
+        const id = PEOPLE[u.searchParams.get("query")];
+        return jsonResponse(200, { results: id ? [{ id, name: u.searchParams.get("query") }] : [] });
+      }
+      let m = u.pathname.match(/\/person\/(\d+)\/movie_credits$/);
+      if (m) {
+        return jsonResponse(200, { cast: (CAST[m[1]] || []).map((id) => ({ id, title: FILMS[id].title, release_date: FILMS[id].date, genre_ids: [18], video: false, vote_count: 10 })) });
+      }
+      m = u.pathname.match(/\/movie\/(\d+)$/);
+      if (m) {
+        const f = FILMS[m[1]];
+        if (!f || f.fail) return jsonResponse(500, {});
+        expect(u.searchParams.get("append_to_response")).toBe("external_ids,release_dates");
+        const body = { id: Number(m[1]), revenue: f.revenue, imdb_id: f.imdb, external_ids: { imdb_id: f.imdb } };
+        if (!f.noReleaseDates) body.release_dates = { results: f.types.length ? [{ iso_3166_1: "US", release_dates: f.types.map((type) => ({ type })) }] : [] };
+        return jsonResponse(200, body);
+      }
+      if (u.hostname === "www.omdbapi.com") {
+        const rt = u.searchParams.get("i") ? RT_BY_IMDB[u.searchParams.get("i")]
+          : RT_BY_TITLE[u.searchParams.get("t") + "|" + u.searchParams.get("y")];
+        return jsonResponse(200, rt ? { Response: "True", Ratings: [{ Source: "Rotten Tomatoes", Value: rt }] }
+          : { Response: "False", Error: "Movie not found!" });
+      }
+      throw new Error("unexpected fetch " + url);
+    });
+  }
+  const omdbCalls = () => global.fetch.mock.calls.map((c) => new URL(String(c[0]))).filter((u) => u.hostname === "www.omdbapi.com");
+  const titlesFor = (pickId) => global.__fakeDb.tables.film_entries.filter((f) => f.pick_id === pickId).map((f) => f.title);
+
+  beforeEach(() => {
+    global.__fakeDb = createFakeDb(seedNoise());
+    global.__scoreEvents = [];
+    installNoiseFetch();
+  });
+
+  test("drops non-theatrical, streaming and fake credits; keeps theatrical, upcoming, re-release and unknowns", async () => {
+    const res = await runCron();
+    expect(res.statusCode).toBe(200);
+    const titles = titlesFor(1);
+    NOISE.forEach((t) => expect(titles).not.toContain(t));
+    expect(titles).toEqual(expect.arrayContaining([
+      "Big Movie", "Dune: Part Three", "Avengers Endgame: Encore", "Gary", "Mystery Film", "Unknown Release",
+    ]));
+    expect(titles).toHaveLength(6);
+    // Upcoming theatrical film stays as a 0/0 row (shown as "Upcoming" in the UI).
+    expect(film("Dune: Part Three")).toMatchObject({ release_date: "12-18-26", box_office: 0, rotten_tom: 0, score: 0 });
+    // League rule: a re-release with its own title and theatrical date counts.
+    expect(film("Avengers Endgame: Encore")).toMatchObject({ box_office: 143.4, rotten_tom: 94, score: 134.8 });
+  });
+
+  test("the filter never changes a score", async () => {
+    await runCron();
+    const total = global.__fakeDb.tables.film_entries.filter((f) => f.pick_id === 1).reduce((s, f) => s + f.score, 0);
+    // Big Movie 80 + Encore 134.8 + Gary 6 (stored $12M x stored 50%: a
+    // likely-noise credit spends no OMDb call); everything dropped scored 0.
+    expect(Math.round(total * 100) / 100).toBe(220.8);
+    expect(pick("alice").metric).toBe(220.8);
+  });
+
+  test("a credit kept for its box office still gets RT when none is stored", async () => {
+    RT_BY_IMDB.tt0000609 = "40%";
+    try {
+      film("Gary").rotten_tom = 0;
+      await runCron();
+      expect(film("Gary")).toMatchObject({ box_office: 12, rotten_tom: 40, score: 4.8 });
+      expect(omdbCalls().filter((u) => u.searchParams.get("i") === "tt0000609")).toHaveLength(1);
+    } finally {
+      delete RT_BY_IMDB.tt0000609;
+    }
+  });
+
+  test("box office protects a credit with no theatrical release", async () => {
+    await runCron();
+    // Gary is digital-only on TMDB with $0 revenue there, but the stored row has $12M.
+    expect(film("Gary")).toMatchObject({ box_office: 12, rotten_tom: 50, score: 6 });
+  });
+
+  test("a failed or partial details lookup keeps the film (unknown, not noise)", async () => {
+    const res = await runCron();
+    expect(film("Mystery Film")).toMatchObject({ box_office: 0, rotten_tom: 70 });
+    expect(film("Unknown Release")).toBeTruthy();
+    expect(res.body.results.Actor.fetchFailures).toBe(1);
+  });
+
+  test("RT is looked up by IMDb id, title + year only without one, and never for noise", async () => {
+    await runCron();
+    const calls = omdbCalls();
+    const byId = calls.filter((u) => u.searchParams.get("i")).map((u) => u.searchParams.get("i")).sort();
+    expect(byId).toEqual(["tt0000601", "tt0000607", "tt0000608", "tt0000611", "tt0000612"]);
+    calls.filter((u) => u.searchParams.get("i")).forEach((u) => expect(u.searchParams.get("t")).toBeNull());
+    const byTitle = calls.filter((u) => !u.searchParams.get("i")).map((u) => u.searchParams.get("t") + "|" + u.searchParams.get("y"));
+    expect(byTitle).toEqual(["Mystery Film|2026"]);
+    // One OMDb call per kept film at most (Gary keeps its stored RT): fewer than before.
+    expect(calls.length).toBeLessThanOrEqual(Object.keys(FILMS).length - NOISE.length);
+  });
+
+  test("stale noise rows are removed, but never a locked one", async () => {
+    // Row 1 ("Becoming Zendaya") is row-locked in Settings.
+    global.__fakeDb.tables.seasons[0].locks = { "Actor|Alice|row1": { by: "commissioner" } };
+    await runCron();
+    const titles = titlesFor(1);
+    expect(titles).toContain("Becoming Zendaya");
+    expect(titles.indexOf("Becoming Zendaya")).toBe(1); // lock still points at it
+    expect(titles).not.toContain("Taskmaster: GOSH Charity Special");
+  });
+
+  test("when every credit is noise, stale rows are cleared without touching rows with box office", async () => {
+    CAST.__saved = CAST[1001];
+    CAST[1001] = [603, 604, 609];
+    try {
+      await runCron();
+    } finally {
+      CAST[1001] = CAST.__saved;
+      delete CAST.__saved;
+    }
+    // Gary has stored box office, so it's kept as a real film.
+    expect(titlesFor(1).sort()).toEqual(["Big Movie", "Gary"]);
+  });
+
+  describe("duplicate credits keep box office filed under the dropped title", () => {
+    beforeEach(() => { CAST.__saved = CAST[1001]; CAST[1001] = [620, 621]; });
+    afterEach(() => { CAST[1001] = CAST.__saved; delete CAST.__saved; });
+
+    test("borrowed from a sibling pick's row under the other title", async () => {
+      global.__fakeDb.tables.film_entries = global.__fakeDb.tables.film_entries.filter((f) => f.pick_id !== 1);
+      global.__fakeDb.tables.film_entries.push({ id: 30, pick_id: 2, title: "Foo", release_date: "05-08-26", box_office: 40, rotten_tom: 50, score: 20, note: null });
+      await runCron();
+      const rows = global.__fakeDb.tables.film_entries.filter((f) => f.pick_id === 1);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ title: "Foo: Extended", box_office: 40, score: 20 });
+    });
+
+    test("a deletion of one title also excludes its duplicate copies", async () => {
+      global.__fakeDb.tables.film_entries = global.__fakeDb.tables.film_entries.filter((f) => f.pick_id !== 1);
+      global.__fakeDb.tables.film_entries.push({ id: 30, pick_id: 2, title: "Foo", release_date: "05-08-26", box_office: 40, rotten_tom: 50, score: 20, note: null });
+      // The commissioner deleted "Foo"; TMDB also lists it as "Foo: Extended".
+      global.__fakeDb.tables.seasons[0].locks = { "Actor|Alice|exclude|foo": { by: "commissioner", title: "Foo" } };
+      await runCron();
+      expect(titlesFor(1)).toEqual([]);
+    });
+
+    test("from the pick's own stored row, which is replaced, not counted twice", async () => {
+      global.__fakeDb.tables.film_entries = global.__fakeDb.tables.film_entries.filter((f) => f.pick_id !== 1);
+      global.__fakeDb.tables.film_entries.push({ id: 31, pick_id: 1, title: "Foo", release_date: "05-08-26", box_office: 40, rotten_tom: 50, score: 20, note: null });
+      await runCron();
+      const rows = global.__fakeDb.tables.film_entries.filter((f) => f.pick_id === 1);
+      expect(rows.map((f) => f.title)).toEqual(["Foo: Extended"]);
+      expect(rows[0]).toMatchObject({ box_office: 40, rotten_tom: 50, score: 20 });
+      expect(pick("alice").metric).toBe(20);
+    });
+  });
+
+  test("a stale noise row stored under a duplicate title is cleaned up too", async () => {
+    CAST.__saved = CAST[1001];
+    CAST[1001] = [601, 622, 623];
+    global.__fakeDb.tables.film_entries.push({ id: 40, pick_id: 1, title: "Bar", release_date: "06-05-26", box_office: 0, rotten_tom: 0, score: 0, note: null });
+    try {
+      await runCron();
+    } finally {
+      CAST[1001] = CAST.__saved;
+      delete CAST.__saved;
+    }
+    const titles = titlesFor(1);
+    expect(titles).not.toContain("Bar");
+    expect(titles).not.toContain("Bar: Special Cut");
+    expect(titles).toContain("Big Movie");
+  });
+
+  test("a film the commissioner deleted in Settings is not re-imported", async () => {
+    global.__fakeDb.tables.film_entries = global.__fakeDb.tables.film_entries.filter((f) => f.title !== "Dune: Part Three");
+    global.__fakeDb.tables.seasons[0].locks = { "Actor|Alice|exclude|dune: part three": { by: "commissioner", title: "Dune: Part Three" } };
+    await runCron();
+    expect(titlesFor(1)).not.toContain("Dune: Part Three");
+    expect(omdbCalls().some((u) => u.searchParams.get("i") === "tt0000607")).toBe(false);
+    // Only Alice's pick: Bob's identical title would still be imported.
+    expect(cron.excludedFilmTitles(global.__fakeDb.tables.seasons[0].locks, "Actor", "Bob")).toEqual({});
+  });
+});
+
+describe("noise helpers", () => {
+  test("getMovieDetails reads release types and the IMDb id from one call", async () => {
+    global.fetch = jest.fn(async () => jsonResponse(200, {
+      revenue: 2500000, imdb_id: "tt1234567",
+      release_dates: { results: [{ iso_3166_1: "GB", release_dates: [{ type: 4 }] }, { iso_3166_1: "US", release_dates: [{ type: 2 }] }] },
+    }));
+    await expect(cron.getMovieDetails(9)).resolves.toEqual({ boxOffice: 2.5, imdbId: "tt1234567", theatrical: true });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    global.fetch = jest.fn(async () => jsonResponse(200, { revenue: 0, imdb_id: "", release_dates: { results: [] } }));
+    await expect(cron.getMovieDetails(9)).resolves.toEqual({ boxOffice: 0, imdbId: null, theatrical: false });
+    global.fetch = jest.fn(async () => jsonResponse(200, { revenue: 0, external_ids: { imdb_id: "tt7" } }));
+    await expect(cron.getMovieDetails(9)).resolves.toEqual({ boxOffice: 0, imdbId: "tt7", theatrical: null });
+    global.fetch = jest.fn(async () => jsonResponse(404, {}));
+    await expect(cron.getMovieDetails(9)).resolves.toBeNull();
+  });
+
+  test("getRTScore uses i= with an IMDb id and t=&y= without", async () => {
+    global.fetch = jest.fn(async () => jsonResponse(200, { Response: "True", Ratings: [{ Source: "Rotten Tomatoes", Value: "91%" }] }));
+    await expect(cron.getRTScore("Weird: Title", 2026, "tt42")).resolves.toBe(91);
+    let u = new URL(global.fetch.mock.calls[0][0]);
+    expect(u.searchParams.get("i")).toBe("tt42");
+    expect(u.searchParams.get("t")).toBeNull();
+    await cron.getRTScore("Weird: Title", 2026, null);
+    u = new URL(global.fetch.mock.calls[1][0]);
+    expect([u.searchParams.get("t"), u.searchParams.get("y"), u.searchParams.get("i")]).toEqual(["Weird: Title", "2026", null]);
+    // A bad id is a failed lookup (keep stored), not a real "no rating".
+    global.fetch = jest.fn(async () => jsonResponse(200, { Response: "False", Error: "Incorrect IMDb ID." }));
+    await expect(cron.getRTScore("X", 2026, "tt0")).resolves.toBeNull();
+  });
+
+  test("dedup keeps the real film over a longer junk duplicate", () => {
+    const real = { tmdbId: 1, title: "Spider-Man: Brand New Day", releaseDate: "2026-07-31", details: { boxOffice: 0, theatrical: true } };
+    const junk = { tmdbId: 2, title: "Spider-Man: Brand New Day Fan Event", releaseDate: "2026-07-20", details: { boxOffice: 0, theatrical: false } };
+    expect(cron.dedupeFilms([real, junk]).map((f) => f.tmdbId)).toEqual([1]);
+    expect(cron.dedupeFilms([junk, real]).map((f) => f.tmdbId)).toEqual([1]);
+    // Box office beats everything else: a revenue-bearing non-theatrical
+    // copy wins over a $0 theatrical one, so dedup never loses revenue.
+    const paid = { tmdbId: 5, title: "Some Film", releaseDate: "2026-04-03", details: { boxOffice: 12, theatrical: false } };
+    const unpaid = { tmdbId: 6, title: "Some Film: Extended", releaseDate: "2026-04-03", details: { boxOffice: 0, theatrical: true } };
+    expect(cron.dedupeFilms([paid, unpaid]).map((f) => f.tmdbId)).toEqual([5]);
+    expect(cron.dedupeFilms([unpaid, paid]).map((f) => f.tmdbId)).toEqual([5]);
+    // Two real releases: the longer title still wins, as before.
+    const a = { tmdbId: 3, title: "The Mandalorian and Grogu", releaseDate: "2026-05-22", details: { boxOffice: 1, theatrical: true } };
+    const b = { tmdbId: 4, title: "Star Wars: The Mandalorian and Grogu", releaseDate: "2026-05-22", details: { boxOffice: 1, theatrical: true } };
+    expect(cron.dedupeFilms([a, b]).map((f) => f.tmdbId)).toEqual([4]);
+  });
+
+  test("isLikelyNoise", () => {
+    expect(cron.isLikelyNoise({ title: "X", details: { boxOffice: 0, theatrical: false } })).toBe(true);
+    expect(cron.isLikelyNoise({ title: "X", details: { boxOffice: 3, theatrical: false } })).toBe(false);
+    expect(cron.isLikelyNoise({ title: "X", details: { boxOffice: 0, theatrical: null } })).toBe(false);
+    expect(cron.isLikelyNoise({ title: "X", details: null })).toBe(false);
+    expect(cron.isLikelyNoise({ title: "X Red Carpet", titleNoise: true, details: { boxOffice: 0, theatrical: true } })).toBe(true);
+  });
+});
