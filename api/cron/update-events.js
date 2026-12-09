@@ -47,6 +47,7 @@
 const { createClient } = require('@supabase/supabase-js');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
+const { findEspnPlayer } = require('../_lib/athleteSearch');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -946,6 +947,33 @@ module.exports = async function handler(req, res) {
       matched.push({ ...pick, espnName: athlete ? athlete.name : null, metric: metric, record: record });
     }
 
+    // Tennis/Golf rankings stop at a fixed depth (ATP JSON: 150, golf page:
+    // 200), so a correctly spelled player ranked below it is otherwise
+    // indistinguishable from a typo. Ask ESPN's player search whether each
+    // missing pick exists (api/_lib/athleteSearch.js). A confirmed player
+    // keeps the same last-place metric (no free source has their points),
+    // but is reported as below_ranking_list, not unmatched, so Health and
+    // the stale-unmatched alert don't call it a spelling problem. The lookup
+    // never changes a metric, so a failed one can't move anyone's score: it
+    // just leaves the pick unmatched, as before.
+    // Skipped when nothing matched the list at all: that's a source outage
+    // (noneMatched below), and searching would only hide it.
+    var anyInList = matched.some(function(m) { return !!m.espnName; });
+    var searchSport = league === 'Tennis' ? 'tennis' : league === 'Golf' ? 'golf' : null;
+    if (searchSport && anyInList) {
+      await Promise.all(matched.filter(function(m) { return !m.espnName; }).map(async function(m) {
+        var found = await findEspnPlayer(m.pick, { sport: searchSport, league: league === 'Tennis' ? 'atp' : null, match: matchAthleteStrict });
+        if (found.status === 'found') {
+          m.espnName = found.name;
+          m.belowList = true;
+          m.record = 'Outside ESPN top ' + espnData.length;
+          console.log('  ' + league + ': "' + m.pick + '" is a real player (' + found.name + ') ranked below ESPN\'s top ' + espnData.length + '; last place, not a spelling problem.');
+        } else if (found.status === 'error') {
+          console.warn('  ' + league + ': player search for "' + m.pick + '" failed (' + found.error + '); leaving it unmatched.');
+        }
+      }));
+    }
+
     // Unmatched picks are reported even when the league is skipped below,
     // so Settings → Health and the cron_runs alerts see them
     // (api/_lib/cronRuns.js). noneMatched flags "every pick failed at
@@ -1054,7 +1082,7 @@ module.exports = async function handler(req, res) {
         });
       }
 
-      rankings.push({ rank: m.rank, member: m.member_id, pick: m.pick, espnMatch: m.espnName || 'Not found', metric: m.metric, record: m.record, base: newBaseVal, bonus: newBonusVal, total: newBaseVal + newBonusVal, bonusDetected: bonusEntry ? bonusEntry.notes.join(' | ') : undefined, lockedFields: skipped.length > 0 ? skipped : undefined });
+      rankings.push({ rank: m.rank, member: m.member_id, pick: m.pick, espnMatch: m.espnName || 'Not found', status: m.belowList ? 'below_ranking_list' : undefined, metric: m.metric, record: m.record, base: newBaseVal, bonus: newBonusVal, total: newBaseVal + newBonusVal, bonusDetected: bonusEntry ? bonusEntry.notes.join(' | ') : undefined, lockedFields: skipped.length > 0 ? skipped : undefined });
     }
 
     console.log(' ' + league + ': Updated ' + updated + '/' + matched.length + ' picks');
