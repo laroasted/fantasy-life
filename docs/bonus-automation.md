@@ -361,6 +361,18 @@ same week/month every year:
   from that team's own postseason schedule (never empty outside a real
   bracket) rather than any day-scoped or calendar-window check.
 
+- **NCAAF/NCAAB breakdown rows** (`buildCollegeRoundRows`/
+  `syncCollegeRounds` in `update-college.js`, added 2026-12): Scoreboard's
+  expanded-row breakdown (`sport_rounds`) is generic across every league in
+  `SPORT_CATEGORIES` — NCAAF/NCAAB included — but until this fix, only
+  `update-sports.js`'s five leagues ever wrote rows there; NCAAF/NCAAB
+  wrote only the single aggregate `picks.bonus`/`bonus_note`. An unlocked
+  college pick showed the generic "Regular season in progress" fallback no
+  matter how far its team had advanced. Same shape and per-pick `bonus`
+  lock guardrail as `buildPlayoffRoundRows`/`syncSportRounds`, simplified
+  for a single-elimination bracket (one game per round, no multi-game
+  series to tally).
+
 None of these needs a yearly code edit when a race, a major, a playoff
 start date, or a bowl/CFP sponsor name shifts.
 
