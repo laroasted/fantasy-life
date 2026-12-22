@@ -172,10 +172,10 @@ async function fetchESPNTeams(sport, league) {
 // One team's completed postseason games, oldest first. `noteHeadline` is
 // kept separate from the broader `text` classification blob — it's the
 // clean bowl-game name used for NCAAF's "Other Bowl" label when a game
-// doesn't classify as a CFP round. `opponent` feeds the sport_rounds
-// breakdown row (see buildCollegeRoundRows below) — unused by the tier
-// computation itself, so its absence (an unexpected ESPN shape) never
-// blocks a bonus tier from resolving. Never throws.
+// doesn't classify as a CFP round. `opponent`/`score`/`opponentScore` feed
+// the sport_rounds breakdown row (see buildCollegeRoundRows below) —
+// unused by the tier computation itself, so their absence (an unexpected
+// ESPN shape) never blocks a bonus tier from resolving. Never throws.
 // Pinned to ESPN's `season` = the fantasy season year, never "whatever
 // ESPN considers current". League rule (commissioner, 2026-11): the 2026
 // fantasy season's NCAAB bonus is the March 2026 tournament (ESPN season
@@ -200,11 +200,13 @@ async function fetchTeamPostseasonGames(sport, league, teamId, seasonYear) {
    var opponentCompetitor = (comp?.competitors || []).find(function(c) { return String(c?.team?.id ?? c?.id) !== String(teamId); });
    var won = !!competitor?.winner;
    var opponent = opponentCompetitor?.team?.displayName || opponentCompetitor?.team?.name || null;
+   var score = competitor?.score?.displayValue ?? (competitor?.score?.value != null ? String(competitor.score.value) : null);
+   var opponentScore = opponentCompetitor?.score?.displayValue ?? (opponentCompetitor?.score?.value != null ? String(opponentCompetitor.score.value) : null);
    var notes = comp?.notes || [];
    var noteHeadline = notes[0]?.headline || '';
    var textParts = [e?.name, e?.shortName, e?.week?.text].concat(notes.map(function(n) { return n?.headline; })).filter(Boolean);
    var dateMs = e?.date ? new Date(e.date).getTime() : 0;
-   return { completed: completed, won: won, opponent: opponent, text: textParts.join(' | '), noteHeadline: noteHeadline, dateMs: dateMs };
+   return { completed: completed, won: won, opponent: opponent, score: score, opponentScore: opponentScore, text: textParts.join(' | '), noteHeadline: noteHeadline, dateMs: dateMs };
   }).filter(function(g) { return g.completed; }).sort(function(a, b) { return a.dateMs - b.dateMs; });
  } catch (err) { console.error('  Team schedule fetch failed for team ' + teamId + ':', err.message); return []; }
 }
@@ -288,6 +290,19 @@ function computeNCAAFTier(games) {
 //   NCAAF_ROUNDS at all is the "Other Bowl" case computeNCAAFTier itself
 //   already resolved — shown as its own row using bonusResult's own label
 //   rather than silently dropped.
+// Unlike update-sports.js's best-of-N series (where a "1-0"/"2-0" win
+// tally is the only thing that makes sense across multiple games), every
+// college round here is exactly one game — so the real final score is
+// both available (ESPN's schedule endpoint carries each competitor's own
+// `score`) and far more informative than a tally that's always "1-0" or
+// "0-1" anyway. Falls back to the win/loss tally only if ESPN didn't
+// return a score for either side (defensive — never seen live, but never
+// worth guessing a number).
+function collegeGameSeries(g) {
+ if (g.score != null && g.opponentScore != null) return g.score + '-' + g.opponentScore;
+ return g.won ? '1-0' : '0-1';
+}
+
 function buildCollegeRoundRows(games, rounds, bonusResult, isNCAAF) {
  if (!bonusResult || !games || games.length === 0) return [];
  var rows = [];
@@ -301,7 +316,7 @@ function buildCollegeRoundRows(games, rounds, bonusResult, isNCAAF) {
     round_name: classified.round.label,
     opponent: g.opponent ? (g.won ? 'd. ' : 'vs ') + g.opponent : null,
     result: g.won ? 'Won' : 'Lost',
-    series: g.won ? '1-0' : '0-1',
+    series: collegeGameSeries(g),
     pts: isLast ? bonusResult.tier : 0,
     note: g.won && isFinalBracketRound ? ('Won ' + classified.round.label + '!') : null,
    });
@@ -310,7 +325,7 @@ function buildCollegeRoundRows(games, rounds, bonusResult, isNCAAF) {
     round_name: 'Bowl Game',
     opponent: g.opponent ? (g.won ? 'd. ' : 'vs ') + g.opponent : null,
     result: g.won ? 'Won' : 'Lost',
-    series: g.won ? '1-0' : '0-1',
+    series: collegeGameSeries(g),
     pts: bonusResult.tier,
     note: bonusResult.label,
    });

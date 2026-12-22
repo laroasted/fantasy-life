@@ -29,7 +29,8 @@
         "id": "150",
         "displayName": "Duke Blue Devils"
        },
-       "winner": true
+       "winner": true,
+       "score": { "value": 92.0, "displayValue": "92" }
       },
       {
        "id": "116",
@@ -37,7 +38,8 @@
         "id": "116",
         "displayName": "Mount St. Mary's"
        },
-       "winner": false
+       "winner": false,
+       "score": { "value": 67.0, "displayValue": "67" }
       }
      ]
     }
@@ -69,7 +71,8 @@
         "id": "150",
         "displayName": "Duke Blue Devils"
        },
-       "winner": true
+       "winner": true,
+       "score": { "value": 77.0, "displayValue": "77" }
       },
       {
        "id": "239",
@@ -77,7 +80,8 @@
         "id": "239",
         "displayName": "Baylor Bears"
        },
-       "winner": false
+       "winner": false,
+       "score": { "value": 69.0, "displayValue": "69" }
       }
      ]
     }
@@ -109,7 +113,8 @@
         "id": "150",
         "displayName": "Duke Blue Devils"
        },
-       "winner": true
+       "winner": true,
+       "score": { "value": 80.0, "displayValue": "80" }
       },
       {
        "id": "12",
@@ -117,7 +122,8 @@
         "id": "12",
         "displayName": "Arizona Wildcats"
        },
-       "winner": false
+       "winner": false,
+       "score": { "value": 70.0, "displayValue": "70" }
       }
      ]
     }
@@ -149,7 +155,8 @@
         "id": "150",
         "displayName": "Duke Blue Devils"
        },
-       "winner": true
+       "winner": true,
+       "score": { "value": 85.0, "displayValue": "85" }
       },
       {
        "id": "333",
@@ -157,7 +164,8 @@
         "id": "333",
         "displayName": "Alabama"
        },
-       "winner": false
+       "winner": false,
+       "score": { "value": 75.0, "displayValue": "75" }
       }
      ]
     }
@@ -189,7 +197,8 @@
         "id": "150",
         "displayName": "Duke Blue Devils"
        },
-       "winner": false
+       "winner": false,
+       "score": { "value": 63.0, "displayValue": "63" }
       },
       {
        "id": "248",
@@ -197,7 +206,8 @@
         "id": "248",
         "displayName": "Houston Cougars"
        },
-       "winner": true
+       "winner": true,
+       "score": { "value": 67.0, "displayValue": "67" }
       }
      ]
     }

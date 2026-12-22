@@ -371,7 +371,12 @@ same week/month every year:
   matter how far its team had advanced. Same shape and per-pick `bonus`
   lock guardrail as `buildPlayoffRoundRows`/`syncSportRounds`, simplified
   for a single-elimination bracket (one game per round, no multi-game
-  series to tally).
+  series to tally). Each row's `series` field shows the real final score
+  (ESPN's schedule endpoint carries each competitor's own `score`) rather
+  than update-sports.js's win/loss tally — every college round is exactly
+  one game, so a tally like "1-0" is always 1-0 and never as informative
+  as the actual score; falls back to the tally only if ESPN didn't return
+  a score for either side.
 
 None of these needs a yearly code edit when a race, a major, a playoff
 start date, or a bowl/CFP sponsor name shifts.
