@@ -352,3 +352,82 @@ describe('buildCollegeRoundRows (sport_rounds breakdown, parity with update-spor
     expect(buildCollegeRoundRows(fcs, NCAAF_ROUNDS, computeNCAAFTier(fcs), true)).toEqual([]);
   });
 });
+
+describe('CFP First Round byes (top-4 seeds) — firstRoundBye / Bye Week', () => {
+  // A bye team's earliest postseason event is the Quarterfinal — no "CFP
+  // First Round" event for this team exists anywhere in its schedule.
+  const byeTeamQFGame = JSON.parse(JSON.stringify(ohioStatePostseason.events[1]));
+
+  test('fetchTeamPostseasonGames: flags a bye from the schedule alone, even before the bye team has played anything', async () => {
+    const scheduled = JSON.parse(JSON.stringify(byeTeamQFGame));
+    scheduled.competitions[0].status.type.completed = false; // QF not played yet
+    stubFetch({ events: [scheduled] });
+    const games = await fetchTeamPostseasonGames('football', 'college-football', '194', 2026, NCAAF_ROUNDS);
+    expect(games).toHaveLength(0); // nothing completed yet
+    expect(games.firstRoundBye).toBe(true);
+  });
+
+  test('fetchTeamPostseasonGames: an upcoming First Round game (no bye) is never flagged', async () => {
+    const scheduled = JSON.parse(JSON.stringify(ohioStatePostseason.events[0]));
+    scheduled.competitions[0].status.type.completed = false; // Round not played yet
+    stubFetch({ events: [scheduled] });
+    const games = await fetchTeamPostseasonGames('football', 'college-football', '194', 2026, NCAAF_ROUNDS);
+    expect(games).toHaveLength(0);
+    expect(games.firstRoundBye).toBeUndefined();
+  });
+
+  test('fetchTeamPostseasonGames: a bye team that has already played keeps the flag on its completed games', async () => {
+    stubFetch({ events: ohioStatePostseason.events.slice(1) }); // QF/SF/Championship only
+    const games = await fetchTeamPostseasonGames('football', 'college-football', '194', 2026, NCAAF_ROUNDS);
+    expect(games).toHaveLength(3);
+    expect(games.firstRoundBye).toBe(true);
+    expect(games[0].noteHeadline).toMatch(/Quarterfinal/);
+  });
+
+  test('fetchTeamPostseasonGames: no rounds param (NCAAB caller) never computes the flag', async () => {
+    stubFetch(dukePostseason);
+    const games = await fetchTeamPostseasonGames('basketball', 'mens-college-basketball', '150', 2026);
+    expect(games.firstRoundBye).toBeUndefined();
+  });
+
+  test('computeNCAAFTier: a bye with no completed games yet earns the First Round\'s own tier, not null', () => {
+    const games = [];
+    games.firstRoundBye = true;
+    expect(computeNCAAFTier(games)).toEqual({ tier: NCAAF_ROUNDS[0].loseTier, label: 'Bye Week' });
+  });
+
+  test('computeNCAAFTier: a team with truly nothing played yet stays null — the flag is what makes the difference', () => {
+    expect(computeNCAAFTier([])).toBeNull();
+  });
+
+  test('computeNCAAFTier: once the bye team\'s own first game completes, its real tier takes over', async () => {
+    stubFetch({ events: ohioStatePostseason.events.slice(1) });
+    const games = await fetchTeamPostseasonGames('football', 'college-football', '194', 2026, NCAAF_ROUNDS);
+    expect(computeNCAAFTier(games)).toEqual({ tier: 10, label: 'Won National Championship' });
+  });
+
+  test('buildCollegeRoundRows: a bye with nothing played yet gets its own row and the bye\'s own points', () => {
+    const games = [];
+    games.firstRoundBye = true;
+    const result = computeNCAAFTier(games); // { tier: 2, label: 'Bye Week' }
+    expect(buildCollegeRoundRows(games, NCAAF_ROUNDS, result, true)).toEqual([
+      { round_name: 'CFP First Round', opponent: null, result: 'Bye', series: '\u2014', pts: 2, note: 'Bye Week' },
+    ]);
+  });
+
+  test('buildCollegeRoundRows: once the bye team\'s own first game completes, the Bye Week row stays but drops to 0 pts', async () => {
+    stubFetch({ events: ohioStatePostseason.events.slice(1) });
+    const games = await fetchTeamPostseasonGames('football', 'college-football', '194', 2026, NCAAF_ROUNDS);
+    const result = computeNCAAFTier(games); // { tier: 10, label: 'Won National Championship' }
+    const rows = buildCollegeRoundRows(games, NCAAF_ROUNDS, result, true);
+    expect(rows).toHaveLength(4); // Bye Week row + the 3 rounds actually played
+    expect(rows[0]).toEqual({ round_name: 'CFP First Round', opponent: null, result: 'Bye', series: '\u2014', pts: 0, note: 'Bye Week' });
+    expect(rows[3].round_name).toBe('National Championship');
+  });
+
+  test('buildCollegeRoundRows: the bye row only ever applies to NCAAF', () => {
+    const games = [];
+    games.firstRoundBye = true; // never actually set for an NCAAB caller — confirms the isNCAAF guard regardless
+    expect(buildCollegeRoundRows(games, NCAAB_ROUNDS, { tier: 0, label: 'x' }, false)).toEqual([]);
+  });
+});

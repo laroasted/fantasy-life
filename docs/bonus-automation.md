@@ -378,6 +378,31 @@ same week/month every year:
   as the actual score; falls back to the tally only if ESPN didn't return
   a score for either side.
 
+- **CFP First Round byes** (`firstRoundBye` on `fetchTeamPostseasonGames`'s
+  return, consumed by `computeNCAAFTier`/`buildCollegeRoundRows`, added
+  2026-12): the 12-team CFP gives its top 4 seeds a bye straight to the
+  Quarterfinal — no "CFP First Round" game for that team exists anywhere
+  in its schedule, ever. Before this fix, a bye team's breakdown sat
+  completely empty (no row, no points) until its own first game — the
+  Quarterfinal — completed, while a team that actually played (and maybe
+  lost) an actual First Round game had already banked that round's own
+  row and points; the bye team looked stalled for having reached the
+  tournament as a top-4 seed, which is no worse. Detected from the team's
+  *full* schedule (completed or not) — the completed-only games list
+  looks identical whether a team has a bye or simply hasn't played yet,
+  so `fetchTeamPostseasonGames` separately checks whether the earliest
+  event by date (whatever its status) classifies to a later round than
+  the first; if so, the team skipped straight past it. Surfaces as a
+  synthetic "CFP First Round" row (`result: 'Bye'`, `note: 'Bye Week'`)
+  with no opponent or score, carrying the First Round's own points for as
+  long as it's the only credit the pick has; once the bye team's own
+  first game completes, that game's row takes over the real (necessarily
+  higher) tier and the Bye Week row drops to 0 points, informational
+  only — same convention as every other already-cleared round. NCAAB has
+  no equivalent gap (every round it could ever skip into already pays the
+  same as the round before it), so `fetchTeamPostseasonGames` only computes
+  this when called with `NCAAF_ROUNDS`.
+
 None of these needs a yearly code edit when a race, a major, a playoff
 start date, or a bowl/CFP sponsor name shifts.
 
