@@ -35,8 +35,23 @@ const JOB_MIN_INTERVAL_MS = {
   'update-college': 10 * MINUTE,
   'update-stocks': 10 * MINUTE,
   'update-events': 10 * MINUTE,
-  // OMDb quota (one call per film per pick) and weekly box-office data.
-  'update-entertainment': 24 * HOUR,
+  // Was 24h, which made the Refresh button silently (ok:true, skipped:true)
+  // no-op this job for the rest of any day it had already run on — no UI
+  // ever surfaced the skip (see App.jsx's handleRefresh, which only logs a
+  // jobs_skipped count to Mixpanel), so during an active opening weekend
+  // for a big release, repeated manual Refreshes looked like they weren't
+  // working. A full run costs ~56-85 OMDb calls (one per film with box
+  // office; noise/no-box-office credits are skipped — see isLikelyNoise),
+  // measured directly against this league's 24 current Actor/Actress picks
+  // (85 film_entries rows, 56 of them with box_office > 0). At 3h, the
+  // worst case is 8 manual-triggered runs/day (8 * 85 = 680 calls), well
+  // under OMDb's 1,000/day free-tier quota with the weekly scheduled run
+  // (vercel.json: Mondays) added on top, while still letting a commissioner
+  // force several corrections across a release day instead of waiting 24h.
+  // Hitting the quota anyway isn't destructive either way: getRTScore()
+  // treats OMDb's rate-limit response as a failed lookup (null), which
+  // falls back to the stored RT rather than zeroing it.
+  'update-entertainment': 3 * HOUR,
   // Billboard charts publish weekly.
   'update-billboard': 24 * HOUR,
   // GDP forecasts and Olympic medal counts move monthly at most.
