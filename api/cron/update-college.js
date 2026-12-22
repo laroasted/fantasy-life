@@ -383,10 +383,22 @@ async function syncCollegeRoundsInner(supabase, league, picks, rowsByPickId, loc
   // bonus, breakdown included, once they've locked it.
   if (isFieldLocked(locks, league, ownerName, 'bonus')) continue;
   var rows = (byPick[pick.id] || []).slice().sort(function(a, b) { return (Number(a.round_order) || 0) - (Number(b.round_order) || 0); });
-  var nextOrder = rows.reduce(function(m, r) { return Math.max(m, Number(r.round_order) || 0); }, 0);
   var claimed = {};
   var insertedNames = [];
-  for (var want of rowsByPickId[pick.id]) {
+  var wanted = rowsByPickId[pick.id];
+  for (var w = 0; w < wanted.length; w++) {
+   var want = wanted[w];
+   // Bracket position (1-based index within `wanted`, already in
+   // chronological/bracket order — see buildCollegeRoundRows) — not an
+   // append-after-existing-max counter. A pre-existing row set (manual
+   // entry predating this fix, or a round whose name didn't match on an
+   // earlier run) can hold only a LATER round; appending an earlier
+   // round after it would sort the breakdown out of bracket order
+   // forever, since nothing here ever revisits an already-matched row's
+   // order. Recomputed every run for every row, matched or new — only an
+   // unlocked pick's rows ever reach this loop, and round_order has no
+   // meaning beyond sort order.
+   var desiredOrder = w + 1;
    var idx = rows.findIndex(function(r, i) { return !claimed[i] && r.round_name === want.round_name; });
    if (idx >= 0) {
     claimed[idx] = true;
@@ -400,13 +412,13 @@ async function syncCollegeRoundsInner(supabase, league, picks, rowsByPickId, loc
      if (blankDashCollege(row[f]) !== blankDashCollege(want[f])) patch[f] = want[f];
     });
     if (!locks[league + '|' + ownerName + '|d' + idx + '|pts'] && Number(row.pts) !== Number(want.pts)) patch.pts = want.pts;
+    if (Number(row.round_order) !== desiredOrder) patch.round_order = desiredOrder;
     if (Object.keys(patch).length === 0) continue;
     var { error: upErr } = await supabase.from('sport_rounds').update(patch).eq('id', row.id);
     if (upErr) console.error(' ' + league + ': sport_rounds update failed for ' + ownerName + ' / ' + want.round_name + ':', upErr.message);
     else changed++;
    } else {
-    nextOrder += 1;
-    var { error: insErr } = await supabase.from('sport_rounds').insert({ pick_id: pick.id, round_order: nextOrder, ...want });
+    var { error: insErr } = await supabase.from('sport_rounds').insert({ pick_id: pick.id, round_order: desiredOrder, ...want });
     if (insErr) console.error(' ' + league + ': sport_rounds insert failed for ' + ownerName + ' / ' + want.round_name + ':', insErr.message);
     else { inserted++; insertedNames.push(want.round_name); }
    }
