@@ -185,14 +185,19 @@ async function fetchESPNTeams(sport, league) {
 // fy_end, and must still be active for the March 2027 Oscars) would have
 // the 2027 tournament overwrite the 2026 tournament bonus — NCAAB has no
 // auto-lock to stop it.
-async function fetchTeamPostseasonGames(sport, league, teamId, seasonYear) {
+// `rounds` is optional and NCAAF-only (NCAAF_ROUNDS) — pass it to also get
+// a `firstRoundBye` flag on the returned array (see its own comment
+// below). NCAAB has no equivalent scoring gap (every NCAAB_ROUNDS tier a
+// team could skip into already pays the same as the round before it), so
+// no caller needs to pass NCAAB_ROUNDS here.
+async function fetchTeamPostseasonGames(sport, league, teamId, seasonYear, rounds) {
  try {
   var url = 'https://site.api.espn.com/apis/site/v2/sports/' + sport + '/' + league + '/teams/' + teamId + '/schedule?seasontype=3' + (seasonYear ? '&season=' + seasonYear : '');
   var res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
   if (!res.ok) return [];
   var data = await res.json();
   var events = data?.events || [];
-  return events.map(function(e) {
+  var mapped = events.map(function(e) {
    var comp = e?.competitions?.[0];
    var statusObj = comp?.status || e?.status;
    var completed = !!statusObj?.type?.completed;
@@ -207,7 +212,23 @@ async function fetchTeamPostseasonGames(sport, league, teamId, seasonYear) {
    var textParts = [e?.name, e?.shortName, e?.week?.text].concat(notes.map(function(n) { return n?.headline; })).filter(Boolean);
    var dateMs = e?.date ? new Date(e.date).getTime() : 0;
    return { completed: completed, won: won, opponent: opponent, score: score, opponentScore: opponentScore, text: textParts.join(' | '), noteHeadline: noteHeadline, dateMs: dateMs };
-  }).filter(function(g) { return g.completed; }).sort(function(a, b) { return a.dateMs - b.dateMs; });
+  });
+  var completedGames = mapped.filter(function(g) { return g.completed; }).sort(function(a, b) { return a.dateMs - b.dateMs; });
+  // Bye detection (see computeNCAAFTier/buildCollegeRoundRows) — a team
+  // that skipped the CFP's First Round outright (a top-4 seed's bye)
+  // never generates a "CFP First Round" event at all, so `completedGames`
+  // alone looks identical whether this team has a bye or simply hasn't
+  // played yet: empty either way, until its own first game is completed.
+  // The tell is in the FULL schedule, completed or not — look at every
+  // event ESPN returned for this team this postseason; if the earliest
+  // one by date classifies to a later round than the first, this team
+  // skipped straight past it.
+  if (rounds && mapped.length > 0) {
+   var earliest = mapped.slice().sort(function(a, b) { return a.dateMs - b.dateMs; })[0];
+   var classified = classifyRound(earliest.text, rounds);
+   if (classified && classified.index > 0) completedGames.firstRoundBye = true;
+  }
+  return completedGames;
  } catch (err) { console.error('  Team schedule fetch failed for team ' + teamId + ':', err.message); return []; }
 }
 
@@ -255,7 +276,21 @@ function computeNCAABTier(games) {
 function computeNCAAFTier(games) {
  var bracketResult = computeBracketTier(games, NCAAF_ROUNDS);
  if (bracketResult) return bracketResult;
- if (!games || games.length === 0) return null;
+ if (!games || games.length === 0) {
+  // A top-4 CFP seed's bye skips the First Round outright — there's no
+  // completed game yet to resolve a tier from, but the bye itself
+  // already earned that round's own credit by seeding merit, so this
+  // shouldn't sit at "no signal" (null) the way a team that genuinely
+  // hasn't played anything yet correctly does. `firstRoundBye` (set by
+  // fetchTeamPostseasonGames from the team's full schedule, completed or
+  // not) is the only way to tell the two apart — the completed-only
+  // `games` list looks identical either way until the bye team's own
+  // first game is played. Superseded automatically once it is: that game
+  // becomes `last` above and resolves its own, necessarily-higher tier
+  // through computeBracketTier.
+  if (games && games.firstRoundBye) return { tier: NCAAF_ROUNDS[0].loseTier, label: 'Bye Week' };
+  return null;
+ }
  var last = games[games.length - 1];
  var headline = (last.noteHeadline || '').toLowerCase();
  if (headline.indexOf('college football playoff') !== -1) return null;
@@ -304,8 +339,29 @@ function collegeGameSeries(g) {
 }
 
 function buildCollegeRoundRows(games, rounds, bonusResult, isNCAAF) {
- if (!bonusResult || !games || games.length === 0) return [];
+ if (!bonusResult) return [];
  var rows = [];
+ // Surface the bye itself as its own row — see computeNCAAFTier's own
+ // comment on `firstRoundBye`. Without this, a bye team's breakdown sat
+ // empty (no row at all) while a team that actually played — and maybe
+ // lost — an actual First Round game already had its own line and
+ // points; the bye team looked stalled even though reaching the
+ // tournament as a top-4 seed is no worse. `pts` only lands here while
+ // it's still the only credit this pick has (no completed game yet) —
+ // once the bye team's own first game completes, that row's result and
+ // points take over and this one goes to 0, informational only, same
+ // convention as every other already-cleared round below.
+ if (isNCAAF && games && games.firstRoundBye) {
+  rows.push({
+   round_name: rounds[0].label,
+   opponent: null,
+   result: 'Bye',
+   series: '\u2014',
+   pts: games.length === 0 ? bonusResult.tier : 0,
+   note: 'Bye Week',
+  });
+ }
+ if (!games || games.length === 0) return rows;
  for (var i = 0; i < games.length; i++) {
   var g = games[i];
   var isLast = i === games.length - 1;
@@ -662,7 +718,7 @@ module.exports = async function handler(req, res) {
     var teamMatch = teamById[m.id] || matchTeam(m.pick, fullTeams);
     if (!teamMatch) { unmatchedPicks.push({ member: m.member_id, pick: m.pick }); console.warn(' ' + league + ': could not match "' + m.pick + '" to any team'); }
     if (!teamMatch || !teamMatch.id) continue;
-    var games = await fetchTeamPostseasonGames(config.sport, config.league, teamMatch.id, seasonYear);
+    var games = await fetchTeamPostseasonGames(config.sport, config.league, teamMatch.id, seasonYear, league === 'NCAAF' ? rounds : undefined);
     var result = league === 'NCAAF' ? computeNCAAFTier(games) : computeNCAABTier(games);
     if (result) bonusByPickId[m.id] = result;
     var rows = buildCollegeRoundRows(games, rounds, result, league === 'NCAAF');
