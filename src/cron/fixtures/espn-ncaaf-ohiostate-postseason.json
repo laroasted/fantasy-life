@@ -29,7 +29,8 @@
         "id": "194",
         "displayName": "Ohio State Buckeyes"
        },
-       "winner": true
+       "winner": true,
+       "score": { "value": 42.0, "displayValue": "42" }
       },
       {
        "id": "2633",
@@ -37,7 +38,8 @@
         "id": "2633",
         "displayName": "Tennessee Volunteers"
        },
-       "winner": false
+       "winner": false,
+       "score": { "value": 17.0, "displayValue": "17" }
       }
      ]
     }
@@ -69,7 +71,8 @@
         "id": "194",
         "displayName": "Ohio State Buckeyes"
        },
-       "winner": true
+       "winner": true,
+       "score": { "value": 41.0, "displayValue": "41" }
       },
       {
        "id": "2483",
@@ -77,7 +80,8 @@
         "id": "2483",
         "displayName": "Oregon Ducks"
        },
-       "winner": false
+       "winner": false,
+       "score": { "value": 21.0, "displayValue": "21" }
       }
      ]
     }
@@ -109,7 +113,8 @@
         "id": "194",
         "displayName": "Ohio State Buckeyes"
        },
-       "winner": true
+       "winner": true,
+       "score": { "value": 31.0, "displayValue": "31" }
       },
       {
        "id": "251",
@@ -117,7 +122,8 @@
         "id": "251",
         "displayName": "Texas Longhorns"
        },
-       "winner": false
+       "winner": false,
+       "score": { "value": 14.0, "displayValue": "14" }
       }
      ]
     }
@@ -149,7 +155,8 @@
         "id": "194",
         "displayName": "Ohio State Buckeyes"
        },
-       "winner": true
+       "winner": true,
+       "score": { "value": 34.0, "displayValue": "34" }
       },
       {
        "id": "87",
@@ -157,7 +164,8 @@
         "id": "87",
         "displayName": "Notre Dame Fighting Irish"
        },
-       "winner": false
+       "winner": false,
+       "score": { "value": 23.0, "displayValue": "23" }
       }
      ]
     }

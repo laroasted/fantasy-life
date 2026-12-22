@@ -68,6 +68,22 @@
 *   season and the NCAA tournament both run well past those dates, so
 *   bonus resolution must not be skipped just because base is frozen.
 *   Auto-lock is NOT added here — out of scope for this change.
+*
+* FIX (2026-12) — Automated breakdown rows (sport_rounds)
+*   Scoreboard.jsx renders a round-by-round breakdown for every league in
+*   SPORT_CATEGORIES — NCAAF/NCAAB included, same as the five sports in
+*   update-sports.js — but this file only ever wrote the single aggregate
+*   `picks.bonus`/`bonus_note`, never a row to `sport_rounds`. An unlocked
+*   NCAAF/NCAAB pick therefore always showed the generic "Regular season
+*   in progress" placeholder, no matter how far its team had advanced,
+*   while any pick with rows the commissioner had typed in by hand before
+*   this fix (back when bonus was manual-entry — see note above) just sat
+*   there unchanged, which could look "live" purely by coincidence. See
+*   buildCollegeRoundRows/syncCollegeRounds below — same shape and the
+*   same per-pick bonus lock guardrail as update-sports.js's
+*   buildPlayoffRoundRows/syncSportRounds, simplified for a single-
+*   elimination bracket (every CFP/NCAA-tournament round is exactly one
+*   game, never a best-of-N series).
 */
 
 const { createClient } = require('@supabase/supabase-js');
@@ -156,7 +172,10 @@ async function fetchESPNTeams(sport, league) {
 // One team's completed postseason games, oldest first. `noteHeadline` is
 // kept separate from the broader `text` classification blob — it's the
 // clean bowl-game name used for NCAAF's "Other Bowl" label when a game
-// doesn't classify as a CFP round. Never throws.
+// doesn't classify as a CFP round. `opponent`/`score`/`opponentScore` feed
+// the sport_rounds breakdown row (see buildCollegeRoundRows below) —
+// unused by the tier computation itself, so their absence (an unexpected
+// ESPN shape) never blocks a bonus tier from resolving. Never throws.
 // Pinned to ESPN's `season` = the fantasy season year, never "whatever
 // ESPN considers current". League rule (commissioner, 2026-11): the 2026
 // fantasy season's NCAAB bonus is the March 2026 tournament (ESPN season
@@ -178,12 +197,16 @@ async function fetchTeamPostseasonGames(sport, league, teamId, seasonYear) {
    var statusObj = comp?.status || e?.status;
    var completed = !!statusObj?.type?.completed;
    var competitor = (comp?.competitors || []).find(function(c) { return String(c?.team?.id ?? c?.id) === String(teamId); });
+   var opponentCompetitor = (comp?.competitors || []).find(function(c) { return String(c?.team?.id ?? c?.id) !== String(teamId); });
    var won = !!competitor?.winner;
+   var opponent = opponentCompetitor?.team?.displayName || opponentCompetitor?.team?.name || null;
+   var score = competitor?.score?.displayValue ?? (competitor?.score?.value != null ? String(competitor.score.value) : null);
+   var opponentScore = opponentCompetitor?.score?.displayValue ?? (opponentCompetitor?.score?.value != null ? String(opponentCompetitor.score.value) : null);
    var notes = comp?.notes || [];
    var noteHeadline = notes[0]?.headline || '';
    var textParts = [e?.name, e?.shortName, e?.week?.text].concat(notes.map(function(n) { return n?.headline; })).filter(Boolean);
    var dateMs = e?.date ? new Date(e.date).getTime() : 0;
-   return { completed: completed, won: won, text: textParts.join(' | '), noteHeadline: noteHeadline, dateMs: dateMs };
+   return { completed: completed, won: won, opponent: opponent, score: score, opponentScore: opponentScore, text: textParts.join(' | '), noteHeadline: noteHeadline, dateMs: dateMs };
   }).filter(function(g) { return g.completed; }).sort(function(a, b) { return a.dateMs - b.dateMs; });
  } catch (err) { console.error('  Team schedule fetch failed for team ' + teamId + ':', err.message); return []; }
 }
@@ -239,6 +262,170 @@ function computeNCAAFTier(games) {
  if (headline.indexOf('bowl') === -1) return null;
  var bowlName = last.noteHeadline;
  return last.won ? { tier: 1, label: 'Won ' + bowlName } : { tier: 0, label: 'Lost ' + bowlName };
+}
+
+// FIX (2026-12) — Automated breakdown rows (sport_rounds)
+//   The frontend's expanded Scoreboard row already renders a round-by-round
+//   breakdown for every league in SPORT_CATEGORIES (NFL/MLB/NBA/NHL/MLS
+//   *and* NCAAF/NCAAB — categories.js makes no distinction), reading rows
+//   from the `sport_rounds` table. update-sports.js writes those rows for
+//   its five leagues (buildPlayoffRoundRows/syncSportRounds), but this file
+//   only ever wrote the single aggregate `picks.bonus`/`bonus_note` — never
+//   a row. So an unlocked NCAAF/NCAAB pick fell through Scoreboard.jsx's
+//   `d.rounds.length > 0` check and showed the generic "Regular season in
+//   progress" placeholder no matter how far the team had actually advanced,
+//   while a pick with manually-entered (commissioner, pre-automation) rows
+//   looked like it was "keeping up" purely because nothing was overwriting
+//   those old rows — not because anything was keeping them current.
+//   buildCollegeRoundRows below is the same shape update-sports.js's
+//   buildPlayoffRoundRows produces, simplified for a single-elimination
+//   bracket: every CFP/NCAA-tournament round here is exactly one game, never
+//   a best-of-N series, so there's no winsToAdvance/roundClearedStatus tally
+//   to resolve — a completed game's own win/loss result IS the round's
+//   result. `pts` always lives on the LAST completed game — the same one
+//   computeNCAAFTier/computeNCAABTier (bonusResult) resolved its tier from —
+//   never an earlier, already-cleared round; an earlier round showing "Won"
+//   is informational only (0 pts), matching update-sports.js's own
+//   reasoning. For NCAAF, a last game that doesn't classify against
+//   NCAAF_ROUNDS at all is the "Other Bowl" case computeNCAAFTier itself
+//   already resolved — shown as its own row using bonusResult's own label
+//   rather than silently dropped.
+// Unlike update-sports.js's best-of-N series (where a "1-0"/"2-0" win
+// tally is the only thing that makes sense across multiple games), every
+// college round here is exactly one game — so the real final score is
+// both available (ESPN's schedule endpoint carries each competitor's own
+// `score`) and far more informative than a tally that's always "1-0" or
+// "0-1" anyway. Falls back to the win/loss tally only if ESPN didn't
+// return a score for either side (defensive — never seen live, but never
+// worth guessing a number).
+function collegeGameSeries(g) {
+ if (g.score != null && g.opponentScore != null) return g.score + '-' + g.opponentScore;
+ return g.won ? '1-0' : '0-1';
+}
+
+function buildCollegeRoundRows(games, rounds, bonusResult, isNCAAF) {
+ if (!bonusResult || !games || games.length === 0) return [];
+ var rows = [];
+ for (var i = 0; i < games.length; i++) {
+  var g = games[i];
+  var isLast = i === games.length - 1;
+  var classified = classifyRound(g.text, rounds);
+  if (classified) {
+   var isFinalBracketRound = classified.index === rounds.length - 1;
+   rows.push({
+    round_name: classified.round.label,
+    opponent: g.opponent ? (g.won ? 'd. ' : 'vs ') + g.opponent : null,
+    result: g.won ? 'Won' : 'Lost',
+    series: collegeGameSeries(g),
+    pts: isLast ? bonusResult.tier : 0,
+    note: g.won && isFinalBracketRound ? ('Won ' + classified.round.label + '!') : null,
+   });
+  } else if (isNCAAF && isLast) {
+   rows.push({
+    round_name: 'Bowl Game',
+    opponent: g.opponent ? (g.won ? 'd. ' : 'vs ') + g.opponent : null,
+    result: g.won ? 'Won' : 'Lost',
+    series: collegeGameSeries(g),
+    pts: bonusResult.tier,
+    note: bonusResult.label,
+   });
+  }
+ }
+ return rows;
+}
+
+// Settings' "—" placeholder and a blank/null value are the same thing for
+// comparison purposes (same reasoning as blankDashSport in
+// update-sports.js) — otherwise a Settings save and the next cron run
+// would keep flipping a field between them.
+function blankDashCollege(v) { return v === null || v === undefined || v === '' || v === '\u2014' ? null : v; }
+
+// `sport_rounds` has no unique key, so two overlapping runs (the scheduled
+// cron and a visitor's manual Refresh) can both see a missing row and both
+// insert it — same race update-sports.js's own dedupeInsertedSportRows
+// handles for its five leagues. After inserting, keep only the lowest-id
+// copy per round name; both racing runs make the same choice, so they
+// converge.
+async function dedupeInsertedCollegeRounds(supabase, league, pickId, roundNames) {
+ var { data: rows, error } = await supabase.from('sport_rounds').select('id, round_name').eq('pick_id', pickId).in('round_name', roundNames);
+ if (error || !rows) return;
+ var keep = {}, extra = [];
+ rows.slice().sort(function(a, b) { return a.id < b.id ? -1 : 1; }).forEach(function(r) {
+  if (keep[r.round_name]) extra.push(r.id); else keep[r.round_name] = r.id;
+ });
+ if (extra.length === 0) return;
+ var { error: delErr } = await supabase.from('sport_rounds').delete().in('id', extra);
+ if (delErr) console.error(' ' + league + ': duplicate round row cleanup failed for pick ' + pickId + ':', delErr.message);
+ else console.log(' ' + league + ': removed ' + extra.length + ' duplicate round row(s) from a concurrent run');
+}
+
+// Display-only, same guardrail as update-sports.js's syncSportRounds: a
+// failure here is logged and must never stop the base/bonus scoring above.
+async function syncCollegeRounds(supabase, league, picks, rowsByPickId, locks, memberNameById) {
+ try { await syncCollegeRoundsInner(supabase, league, picks, rowsByPickId, locks, memberNameById); }
+ catch (err) { console.error(' ' + league + ': breakdown row sync failed:', err.message); }
+}
+
+async function syncCollegeRoundsInner(supabase, league, picks, rowsByPickId, locks, memberNameById) {
+ var picksWithRows = picks.filter(function(p) { return rowsByPickId[p.id] && rowsByPickId[p.id].length > 0; });
+ if (picksWithRows.length === 0) return;
+ var pickIds = picksWithRows.map(function(p) { return p.id; });
+ var { data: existing, error: exErr } = await supabase.from('sport_rounds')
+  .select('id, pick_id, round_name, round_order, opponent, result, series, pts, note').in('pick_id', pickIds);
+ if (exErr) { console.error(' ' + league + ': sport_rounds read failed, skipping breakdown sync:', exErr.message); return; }
+ var byPick = {};
+ (existing || []).forEach(function(row) { (byPick[row.pick_id] = byPick[row.pick_id] || []).push(row); });
+
+ var inserted = 0, changed = 0;
+ for (var pick of picksWithRows) {
+  var ownerName = memberNameById[pick.member_id] || pick.member_id;
+  // Same guardrail as update-sports.js: the commissioner owns this pick's
+  // bonus, breakdown included, once they've locked it.
+  if (isFieldLocked(locks, league, ownerName, 'bonus')) continue;
+  var rows = (byPick[pick.id] || []).slice().sort(function(a, b) { return (Number(a.round_order) || 0) - (Number(b.round_order) || 0); });
+  var claimed = {};
+  var insertedNames = [];
+  var wanted = rowsByPickId[pick.id];
+  for (var w = 0; w < wanted.length; w++) {
+   var want = wanted[w];
+   // Bracket position (1-based index within `wanted`, already in
+   // chronological/bracket order — see buildCollegeRoundRows) — not an
+   // append-after-existing-max counter. A pre-existing row set (manual
+   // entry predating this fix, or a round whose name didn't match on an
+   // earlier run) can hold only a LATER round; appending an earlier
+   // round after it would sort the breakdown out of bracket order
+   // forever, since nothing here ever revisits an already-matched row's
+   // order. Recomputed every run for every row, matched or new — only an
+   // unlocked pick's rows ever reach this loop, and round_order has no
+   // meaning beyond sort order.
+   var desiredOrder = w + 1;
+   var idx = rows.findIndex(function(r, i) { return !claimed[i] && r.round_name === want.round_name; });
+   if (idx >= 0) {
+    claimed[idx] = true;
+    var row = rows[idx];
+    if (locks[league + '|' + ownerName + '|row' + idx]) continue;
+    // Field-level locks (`<League>|<owner>|d<idx>|<field>`), same
+    // convention Settings/Scoreboard already use for sport_rounds.
+    var patch = {};
+    ['opponent', 'result', 'series', 'note'].forEach(function(f) {
+     if (locks[league + '|' + ownerName + '|d' + idx + '|' + f]) return;
+     if (blankDashCollege(row[f]) !== blankDashCollege(want[f])) patch[f] = want[f];
+    });
+    if (!locks[league + '|' + ownerName + '|d' + idx + '|pts'] && Number(row.pts) !== Number(want.pts)) patch.pts = want.pts;
+    if (Number(row.round_order) !== desiredOrder) patch.round_order = desiredOrder;
+    if (Object.keys(patch).length === 0) continue;
+    var { error: upErr } = await supabase.from('sport_rounds').update(patch).eq('id', row.id);
+    if (upErr) console.error(' ' + league + ': sport_rounds update failed for ' + ownerName + ' / ' + want.round_name + ':', upErr.message);
+    else changed++;
+   } else {
+    var { error: insErr } = await supabase.from('sport_rounds').insert({ pick_id: pick.id, round_order: desiredOrder, ...want });
+    if (insErr) console.error(' ' + league + ': sport_rounds insert failed for ' + ownerName + ' / ' + want.round_name + ':', insErr.message);
+    else { inserted++; insertedNames.push(want.round_name); }
+   }
+  }
+  if (insertedNames.length > 0) await dedupeInsertedCollegeRounds(supabase, league, pick.id, insertedNames);
+ }
+ if (inserted > 0 || changed > 0) console.log(' ' + league + ': breakdown rows — ' + inserted + ' added, ' + changed + ' updated');
 }
 
 // Pick name → ESPN's own naming. ESPN calls Connecticut "UConn" in every
@@ -460,11 +647,17 @@ module.exports = async function handler(req, res) {
   // well under a second during the offseason, same cost class as the base
   // AP-rankings fetch already does unconditionally above.
   var bonusByPickId = {};
+  // Breakdown rows (sport_rounds) built alongside the aggregate tier —
+  // see buildCollegeRoundRows above. Keyed the same as bonusByPickId so
+  // both read off the exact same per-team `games` fetch, never a second
+  // independent ESPN call.
+  var roundRowsByPickId = {};
   // Picks not in the league's full team list at all (and not resolved by
   // a stored id): a name problem, since an unranked team is still in this
   // list. Only known when the list loaded (fetched above).
   var unmatchedPicks = [];
   if (fullTeams) {
+   var rounds = league === 'NCAAF' ? NCAAF_ROUNDS : NCAAB_ROUNDS;
    for (var m of matched) {
     var teamMatch = teamById[m.id] || matchTeam(m.pick, fullTeams);
     if (!teamMatch) { unmatchedPicks.push({ member: m.member_id, pick: m.pick }); console.warn(' ' + league + ': could not match "' + m.pick + '" to any team'); }
@@ -472,8 +665,17 @@ module.exports = async function handler(req, res) {
     var games = await fetchTeamPostseasonGames(config.sport, config.league, teamMatch.id, seasonYear);
     var result = league === 'NCAAF' ? computeNCAAFTier(games) : computeNCAABTier(games);
     if (result) bonusByPickId[m.id] = result;
+    var rows = buildCollegeRoundRows(games, rounds, result, league === 'NCAAF');
+    if (rows.length > 0) roundRowsByPickId[m.id] = rows;
    }
    if (Object.keys(bonusByPickId).length === 0) console.log(' ' + league + ': No bonus changes resolved this run');
+   // Runs regardless of whether bonusByPickId gained anything new this run
+   // — a pick whose tier was already correct from a prior run can still be
+   // missing its rows (e.g. the first run after this fix ships), and this
+   // diffs against what's already stored either way. Never gates on
+   // `espnTeams`/base data — same reasoning as the bonus tier resolution
+   // above: this is independent of base scoring.
+   await syncCollegeRounds(supabase, league, picks, roundRowsByPickId, locks, memberNameById);
   } else {
    console.log(' ' + league + ': Could not fetch team list — bonus unchanged');
   }
@@ -594,6 +796,7 @@ module.exports.classifyRound = classifyRound;
 module.exports.computeNCAABTier = computeNCAABTier;
 module.exports.computeNCAAFTier = computeNCAAFTier;
 module.exports.fetchTeamPostseasonGames = fetchTeamPostseasonGames;
+module.exports.buildCollegeRoundRows = buildCollegeRoundRows;
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.

@@ -22,6 +22,7 @@ const {
   computeNCAAFTier,
   fetchTeamPostseasonGames,
   fetchESPNTeams,
+  buildCollegeRoundRows,
 } = college;
 
 const apRankings = require('./fixtures/espn-ncaaf-ap-rankings.json');
@@ -276,5 +277,78 @@ describe('computeNCAABTier / computeNCAAFTier (ESPN team schedule fixtures)', ()
   test('fetch failure returns [] rather than throwing', async () => {
     stubFetch({}, { ok: false });
     expect(await fetchTeamPostseasonGames('football', 'college-football', '194', 2026)).toEqual([]);
+  });
+});
+
+describe('buildCollegeRoundRows (sport_rounds breakdown, parity with update-sports.js)', () => {
+  test('NCAAB: every round gets a row; pts only on the furthest (last) round', async () => {
+    stubFetch(dukePostseason);
+    const games = await fetchTeamPostseasonGames('basketball', 'mens-college-basketball', '150', 2026);
+    const result = computeNCAABTier(games); // { tier: 5, label: 'Lost Final Four' }
+    const rows = buildCollegeRoundRows(games, NCAAB_ROUNDS, result, false);
+    expect(rows).toEqual([
+      { round_name: 'Round of 64', opponent: "d. Mount St. Mary's", result: 'Won', series: '92-67', pts: 0, note: null },
+      { round_name: 'Round of 32', opponent: 'd. Baylor Bears', result: 'Won', series: '77-69', pts: 0, note: null },
+      { round_name: 'Sweet 16', opponent: 'd. Arizona Wildcats', result: 'Won', series: '80-70', pts: 0, note: null },
+      { round_name: 'Elite 8', opponent: 'd. Alabama', result: 'Won', series: '85-75', pts: 0, note: null },
+      { round_name: 'Final Four', opponent: 'vs Houston Cougars', result: 'Lost', series: '63-67', pts: 5, note: null },
+    ]);
+  });
+
+  test('NCAAB: a single-elimination round shows the real final score, not a win-count tally', async () => {
+    stubFetch(dukePostseason);
+    const games = await fetchTeamPostseasonGames('basketball', 'mens-college-basketball', '150', 2026);
+    expect(games[0].score).toBe('92');
+    expect(games[0].opponentScore).toBe('67');
+  });
+
+  test('NCAAF: won it all — the title row carries both the points and the "Won ...!" note', async () => {
+    stubFetch(ohioStatePostseason);
+    const games = await fetchTeamPostseasonGames('football', 'college-football', '194', 2026);
+    const result = computeNCAAFTier(games); // { tier: 10, label: 'Won National Championship' }
+    const rows = buildCollegeRoundRows(games, NCAAF_ROUNDS, result, true);
+    expect(rows).toEqual([
+      { round_name: 'CFP First Round', opponent: 'd. Tennessee Volunteers', result: 'Won', series: '42-17', pts: 0, note: null },
+      { round_name: 'CFP Quarterfinal', opponent: 'd. Oregon Ducks', result: 'Won', series: '41-21', pts: 0, note: null },
+      { round_name: 'CFP Semifinal', opponent: 'd. Texas Longhorns', result: 'Won', series: '31-14', pts: 0, note: null },
+      { round_name: 'National Championship', opponent: 'd. Notre Dame Fighting Irish', result: 'Won', series: '34-23', pts: 10, note: 'Won National Championship!' },
+    ]);
+  });
+
+  test('NCAAF: furthest-round-reached — a cleared earlier round is informational only (0 pts, no "!" note)', async () => {
+    stubFetch(ohioStatePostseason);
+    const games = (await fetchTeamPostseasonGames('football', 'college-football', '194', 2026)).slice(0, 3);
+    const result = computeNCAAFTier(games); // { tier: 5, label: 'Advanced past CFP Semifinal' }
+    const rows = buildCollegeRoundRows(games, NCAAF_ROUNDS, result, true);
+    expect(rows).toHaveLength(3);
+    expect(rows[2]).toEqual({ round_name: 'CFP Semifinal', opponent: 'd. Texas Longhorns', result: 'Won', series: '31-14', pts: 5, note: null });
+  });
+
+  test('NCAAF: non-CFP bowl game gets its own row, labeled from the bonus tier\'s own note', () => {
+    const bowl = (won) => [{ text: 'Duke\'s Mayo Bowl', noteHeadline: "Duke's Mayo Bowl", won, opponent: 'NC State' }];
+    const won = bowl(true);
+    const wonResult = computeNCAAFTier(won); // { tier: 1, label: "Won Duke's Mayo Bowl" }
+    expect(buildCollegeRoundRows(won, NCAAF_ROUNDS, wonResult, true)).toEqual([
+      { round_name: 'Bowl Game', opponent: 'd. NC State', result: 'Won', series: '1-0', pts: 1, note: "Won Duke's Mayo Bowl" },
+    ]);
+    const lost = bowl(false);
+    const lostResult = computeNCAAFTier(lost); // { tier: 0, label: "Lost Duke's Mayo Bowl" }
+    expect(buildCollegeRoundRows(lost, NCAAF_ROUNDS, lostResult, true)).toEqual([
+      { round_name: 'Bowl Game', opponent: 'vs NC State', result: 'Lost', series: '0-1', pts: 0, note: "Lost Duke's Mayo Bowl" },
+    ]);
+  });
+
+  test('a game missing a score on either side falls back to the win/loss tally, never a guessed number', () => {
+    const noScore = [{ text: 'College Football Playoff First Round Game', won: true, opponent: 'Some Team' }];
+    const result = computeNCAAFTier(noScore);
+    expect(buildCollegeRoundRows(noScore, NCAAF_ROUNDS, result, true)).toEqual([
+      { round_name: 'CFP First Round', opponent: 'd. Some Team', result: 'Won', series: '1-0', pts: result.tier, note: null },
+    ]);
+  });
+
+  test('no resolved bonus tier (null/unclassifiable/empty) → no rows, never a guess', () => {
+    expect(buildCollegeRoundRows([], NCAAB_ROUNDS, null, false)).toEqual([]);
+    const fcs = [{ text: 'FCS Championship - Quarterfinals', noteHeadline: 'FCS Championship - Quarterfinals', won: true }];
+    expect(buildCollegeRoundRows(fcs, NCAAF_ROUNDS, computeNCAAFTier(fcs), true)).toEqual([]);
   });
 });
