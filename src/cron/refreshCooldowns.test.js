@@ -46,7 +46,7 @@ describe("decideCooldown", () => {
   });
 
   test("intervals match the roadmap", () => {
-    expect(JOB_MIN_INTERVAL_MS["update-entertainment"]).toBe(24 * 60 * MIN);
+    expect(JOB_MIN_INTERVAL_MS["update-entertainment"]).toBe(3 * 60 * MIN);
     expect(JOB_MIN_INTERVAL_MS["update-billboard"]).toBe(24 * 60 * MIN);
     expect(JOB_MIN_INTERVAL_MS["update-country"]).toBe(7 * 24 * 60 * MIN);
     ["update-sports", "update-college", "update-stocks", "update-events"].forEach((job) => {
@@ -225,7 +225,7 @@ describe("api/refresh-all.js with per-job cooldowns", () => {
     expect(ran).toContain("update-sports");
     expect(ran).toContain("snapshot-scores");
     const ent = body.jobs.find((j) => j.name === "entertainment");
-    expect(ent).toMatchObject({ ok: true, skipped: true, reason: "cooldown", last_run_trigger: "schedule", min_interval_minutes: 1440 });
+    expect(ent).toMatchObject({ ok: true, skipped: true, reason: "cooldown", last_run_trigger: "schedule", min_interval_minutes: 180 });
     expect(Date.parse(ent.next_eligible_at)).toBeGreaterThan(now);
     expect(body.jobs_skipped).toBe(2);
     expect(body.success).toBe(true);
