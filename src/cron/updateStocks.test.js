@@ -122,7 +122,8 @@ test('every ticker unknown → noneMatched; a Yahoo outage is not reported as un
 // A read error or a stock_prices table with no usable open price used to
 // end as a 200 "No prices fetched" skip, so Stock froze with nothing in
 // the run log or Health saying so. Now those runs fail (500) and write
-// nothing; a few picks missing a price are reported as unmatched.
+// nothing; a few picks missing a price are reported as missingOpenPrice,
+// not unmatched (that list means an unknown ticker and alerts "check spelling").
 describe('stock_prices problems fail the run instead of skipping quietly', () => {
   test('a stock_prices read error (phase23 columns missing) is a 500 and touches nothing', async () => {
     const tables = seed(['AAPL', 'MSFT']);
@@ -160,7 +161,7 @@ describe('stock_prices problems fail the run instead of skipping quietly', () =>
     expect(global.__fakeDb.tables.picks.map((p) => p.base)).toEqual([5, 5]);
   });
 
-  test('one pick missing its open price is unmatched; the rest still score', async () => {
+  test('one pick missing its open price is reported apart from unmatched; the rest still score', async () => {
     const tables = seed(['AAPL', 'MSFT', 'NVDA']);
     PRICES.NVDA = 150;
     tables.stock_prices = tables.stock_prices.filter((r) => r.pick_id !== 3);
@@ -169,7 +170,7 @@ describe('stock_prices problems fail the run instead of skipping quietly', () =>
     const res = await runCron();
     delete PRICES.NVDA;
     expect(res.statusCode).toBe(200);
-    expect(res.body.results.Stock).toMatchObject({ status: 'updated', total: 3, unmatched: [{ member: 'm2', pick: 'NVDA' }] });
+    expect(res.body.results.Stock).toMatchObject({ status: 'updated', total: 3, unmatched: [], missingOpenPrice: [{ member: 'm2', pick: 'NVDA' }] });
     expect(global.__fakeDb.tables.picks.find((p) => p.pick === 'NVDA').base).toBe(5);
   });
 });

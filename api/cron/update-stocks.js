@@ -158,9 +158,12 @@ module.exports = async function handler(req, res) {
   // Tickers Yahoo doesn't know (see fetchPrice). Reported in results.Stock
   // for Settings → Health and the cron_runs alerts (api/_lib/cronRuns.js).
   var unmatchedPicks = [];
-  // Picks with no usable draft-day price. One or two is a data gap on
-  // those picks (reported as unmatched so Health lists them); all of them
-  // means the table itself is wrong, which is a failed run.
+  // Picks with no usable draft-day price. One or two is a data gap in
+  // stock_prices for those picks, reported as missingOpenPrice (not
+  // unmatched, which means Yahoo doesn't know the ticker and drives the
+  // "check spelling" alert); all of them means the table itself is wrong,
+  // which is a failed run.
+  var noOpenPricePicks = [];
   var missingOpenPrice = picks.filter(function(p) { var o = openPriceByPickId[p.id]; return o == null || o === 0 || isNaN(o); });
   if (missingOpenPrice.length === picks.length) {
     return failRun(res, 'no Stock pick has an open price', { message: 'stock_prices has no usable open_price for any of ' + picks.length + ' Stock picks' });
@@ -171,7 +174,7 @@ module.exports = async function handler(req, res) {
     var openPrice = openPriceByPickId[pick.id];
     if (openPrice == null || openPrice === 0 || isNaN(openPrice)) {
       console.warn('  ' + ticker + ': No open price or open price is 0 — skipping (check stock_prices table)');
-      unmatchedPicks.push({ member: pick.member_id, pick: ticker });
+      noOpenPricePicks.push({ member: pick.member_id, pick: ticker });
       continue;
     }
     // Where to start looking for splits: right after the last one this
@@ -206,7 +209,7 @@ module.exports = async function handler(req, res) {
   if (priceResults.length === 0) {
     return res.status(200).json({
       message: 'No prices fetched, existing scores preserved',
-      results: { Stock: { status: 'skipped', reason: 'no prices fetched', total: picks.length, unmatched: unmatchedPicks,
+      results: { Stock: { status: 'skipped', reason: 'no prices fetched', total: picks.length, unmatched: unmatchedPicks, missingOpenPrice: noOpenPricePicks,
         noneMatched: unmatchedPicks.length > 0 && unmatchedPicks.length === picks.length } },
     });
   }
@@ -308,7 +311,7 @@ module.exports = async function handler(req, res) {
 
   console.log('\n✅ Updated ' + updated + '/' + priceResults.length + ' stock scores');
   return res.status(200).json({ message: 'Updated ' + updated + '/' + priceResults.length + ' stock scores', season: seasonYear, timestamp: new Date().toISOString(), rankings: rankings,
-    results: { Stock: { status: 'updated', updated: updated, total: picks.length, unmatched: unmatchedPicks } } });
+    results: { Stock: { status: 'updated', updated: updated, total: picks.length, unmatched: unmatchedPicks, missingOpenPrice: noOpenPricePicks } } });
 };
 
 module.exports.fetchPrice = fetchPrice;
