@@ -993,8 +993,17 @@ async function findMarketProbabilitiesForPicks(titleKeyword, picksWithNameVarian
  * — a pick whose real actualBonus already exceeds every modeled tier
  * keeps whatever note (if any) it already had, since the tier ladder
  * isn't what's driving their number.
+ *
+ * opts.accumulate (Tennis's Australian Open): the bonus rule pays out
+ * once per event and adds up across the season (French Open, Wimbledon,
+ * US Open, then the next January's AO each add their own 5/3/2), so the
+ * projected slot is ADDED to what's already banked instead of taking the
+ * max. Same whole-field ranking as above; only the combine step differs.
+ * The note shows whenever the slot adds anything, since it's then always
+ * part of the number.
  */
-function rankIntoTierBonus(models, probs, tierValues, tierLabels, fieldRanks) {
+function rankIntoTierBonus(models, probs, tierValues, tierLabels, fieldRanks, opts) {
+  const accumulate = !!(opts && opts.accumulate);
   // Whole-field mode (normal): the bracket is projected off EVERY team in
   // the market, drafted or not, and each pick just takes the slot its own
   // team landed in. Slots that belong to undrafted teams go unused, so if
@@ -1028,8 +1037,9 @@ function rankIntoTierBonus(models, probs, tierValues, tierLabels, fieldRanks) {
   }
   return models.map((m) => {
     const tier = tierByPickId[m.id] !== undefined ? tierByPickId[m.id] : 0;
-    const projected = Math.max(m.actualBonus, tier);
-    const note = (tier > m.actualBonus && labelByPickId[m.id]) ? labelByPickId[m.id] : m.bonusNote;
+    const projected = accumulate ? m.actualBonus + tier : Math.max(m.actualBonus, tier);
+    const drivesNumber = accumulate ? tier > 0 : tier > m.actualBonus;
+    const note = (drivesNumber && labelByPickId[m.id]) ? labelByPickId[m.id] : m.bonusNote;
     return Object.assign({}, m, { bonusSampler: () => projected, bonusNote: note });
   });
 }
@@ -1426,9 +1436,15 @@ module.exports = async function handler(req, res) {
             try { lookup = await findMarketProbabilitiesForPicks(bonusConfig.titleKeyword, picksWithVariants, bonusConfig.eventFilter, lookupOpts); }
             catch (e) { lookup = { probs: {}, reason: 'exception:' + e.message }; }
           }
+          // 'add': rank the drafted picks against each other and add on
+          // top (F1's featured races, Grammys). 'addRanked': whole-field
+          // bracket slot added on top of the banked total (Tennis's AO).
+          // 'replace': whole-field bracket slot, max with banked (every
+          // single-bracket league).
           models = bonusConfig.mode === 'add'
             ? addTierBonus(models, lookup.probs, bonusConfig.tierValues, bonusConfig.tierLabels)
-            : rankIntoTierBonus(models, lookup.probs, bonusConfig.tierValues, bonusConfig.tierLabels, lookup.fieldRanks);
+            : rankIntoTierBonus(models, lookup.probs, bonusConfig.tierValues, bonusConfig.tierLabels, lookup.fieldRanks,
+                { accumulate: bonusConfig.mode === 'addRanked' });
           models = models.map((m) => Object.assign({}, m, {
             sourceNote: m.sourceNote + '|bonus_tier_ladder(' + bonusConfig.tierValues.join('/') + ')|odds_lookup:' + (lookup.reason || 'matched'),
           }));
@@ -1587,9 +1603,27 @@ module.exports = async function handler(req, res) {
   // target event — hasn't happened yet and is still fully live to model.
   // Bracket-ranked the same as the pro sports' championships, using this
   // category's own real bonus ladder (CATEGORY_BONUS_RULES.Tennis).
+  //
+  // Tennis bonuses add up across the season's four majors (update-events.js
+  // fetchTennisMajorBonus sums them), so the AO slot is added on top of
+  // what the French Open, Wimbledon and US Open already banked, not maxed
+  // against it. Once this season's AO has been scored (its breakdown row
+  // reads anything but "Not yet played"), its points are already in the
+  // banked total, so adding the market slot again would count it twice
+  // (the AO market can stay open for a while after the final). Then, or if
+  // the rows can't be read, fall back to 'replace', which never overstates.
+  const tennisPickIds = (picksByCategory['Tennis'] || []).map((p) => p.id);
+  let tennisAoRows = [];
+  let tennisAoReadError = null;
+  if (tennisPickIds.length > 0) {
+    const { data, error } = await supabase
+      .from('event_majors').select('pick_id, event_name, result').in('pick_id', tennisPickIds);
+    tennisAoRows = data || [];
+    tennisAoReadError = error || null;
+  }
   await runCategory('Tennis', 'desc', (picks) => buildRankingPointsModel(picks, 'Tennis', ownerNameById),
     { kind: 'tierLadder', titleKeyword: 'Australian Open', tierValues: TENNIS_AO_BRACKET.tierValues,
-      tierLabels: TENNIS_AO_BRACKET.tierLabels, mode: 'replace' });
+      tierLabels: TENNIS_AO_BRACKET.tierLabels, mode: tennisAoBonusMode(tennisAoRows, tennisAoReadError) });
   await runCategory('Golf', 'asc', (picks) => buildRankingPointsModel(picks, 'Golf', ownerNameById), null);
   // F1's real bonus rule (CATEGORY_BONUS_RULES.F1) is per-podium across 4
   // SPECIFIC featured races (AUS/MIA/ATX/LV) — modeled properly now via
@@ -1694,6 +1728,22 @@ const TENNIS_AO_BRACKET = bracketLadder([
   [5, 1, 'Projected to win the Australian Open'], [3, 1, 'Projected to lose the Australian Open Final'],
   [2, 2, 'Projected to lose in the Australian Open Semifinal']]);
 
+// 'addRanked' while this season's Australian Open is still to be played,
+// 'replace' once any pick's AO breakdown row (event_majors, written by
+// update-events.js) shows a result, or when those rows couldn't be read.
+// A row reading "Not yet played" (pendingMajorEvent) or with no result is
+// unplayed; "Winner", "Runner-up", "Semifinal" or "Before SF" means the AO
+// is over and already counted in the pick's banked bonus.
+function tennisAoBonusMode(rows, readError) {
+  if (readError) return 'replace';
+  const isAoRow = (r) => /australian open|\baus open\b/i.test((r && r.event_name) || '');
+  const isPlayed = (r) => {
+    const result = String((r && r.result) || '').trim();
+    return result !== '' && result !== '-' && !/^not yet played$/i.test(result);
+  };
+  return (rows || []).some((r) => isAoRow(r) && isPlayed(r)) ? 'replace' : 'addRanked';
+}
+
 // Same ladder, past tense — for NBA/NHL's bonus-locked case, where the
 // real outcome (from the PRECEDING season) is already known rather than
 // projected. Reverse-matched against a pick's actualBonus value in the
@@ -1746,7 +1796,7 @@ function bonusConfigFor(league, seasonYear) {
 
 // Exported for local unit testing of the pure math core (see
 // scripts/test-projections-math.js) — not used by the Vercel handler.
-module.exports.__testing = { rankIntoTierBonus, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
+module.exports.__testing = { rankIntoTierBonus, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.
