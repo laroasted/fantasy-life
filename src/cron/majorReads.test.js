@@ -108,6 +108,28 @@ test("Tennis: a finished major with no completed final fails the whole read", as
   expect(r).toEqual({ byAthlete: {}, events: [], ok: false });
 });
 
+test("Tennis: a completed final with no players fails the whole read", async () => {
+  const emptyFinal = { ...match("7", "x", "y"), competitors: [] };
+  mockEspn({ scoreboard: { [THIS_YEAR]: { events: [tennisMajor([singles([match("6", "Jannik Sinner", "Novak Djokovic"), emptyFinal])])] } } });
+  const r = await fetchTennisMajorBonus(WINDOW);
+  expect(r).toEqual({ byAthlete: {}, events: [], ok: false });
+});
+
+test("Tennis: a completed final with no winner marked fails the whole read", async () => {
+  const noWinner = match("7", "Jannik Sinner", "Carlos Alcaraz");
+  noWinner.competitors[0].winner = false;
+  mockEspn({ scoreboard: { [THIS_YEAR]: { events: [tennisMajor([singles([match("6", "Jannik Sinner", "Novak Djokovic"), noWinner])])] } } });
+  const r = await fetchTennisMajorBonus(WINDOW);
+  expect(r).toEqual({ byAthlete: {}, events: [], ok: false });
+});
+
+test("Tennis: a completed semifinal with no players fails the whole read", async () => {
+  const emptySemi = { ...match("6", "x", "y"), competitors: [] };
+  mockEspn({ scoreboard: { [THIS_YEAR]: { events: [tennisMajor([singles([emptySemi, match("7", "Jannik Sinner", "Carlos Alcaraz")])])] } } });
+  const r = await fetchTennisMajorBonus(WINDOW);
+  expect(r).toEqual({ byAthlete: {}, events: [], ok: false });
+});
+
 test("Tennis: a scoreboard year that has started but returns no events fails the whole read", async () => {
   mockEspn({ scoreboard: { [THIS_YEAR]: { events: [] } } });
   const r = await fetchTennisMajorBonus(WINDOW);

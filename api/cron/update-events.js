@@ -532,6 +532,15 @@ async function fetchTennisMajorBonus(win) {
         var isFinal = roundId === TENNIS_ROUND_ID.FINAL;
         var isSemi = roundId === TENNIS_ROUND_ID.SEMIFINAL;
         if (!isFinal && !isSemi) continue;
+        // A completed final or semifinal names both players and one winner.
+        // Without that, scoring it would drop or lower those players'
+        // bonuses, so it's a bad read like a missing final.
+        var named = (c.competitors || []).filter(function (ct) { return ct?.athlete?.displayName || ct?.athlete?.name; });
+        if (named.length !== 2 || named.filter(function (ct) { return !!ct?.winner; }).length !== 1) {
+          ok = false;
+          console.error('  Tennis: finished major ' + def.label + ' has a ' + (isFinal ? 'final' : 'semifinal') + ' without both players and one winner');
+          continue;
+        }
         if (isFinal) bucket.finalSeen = true;
 
         for (var ct of c.competitors || []) {

@@ -87,7 +87,8 @@ partial totals would lower the bonus of someone whose major didn't load.
 Everything stays as it was until a complete read. An empty answer counts as
 a failure too: a calendar year that has started but returns no events, a
 finished Golf major whose leaderboard has no winner, or a finished Tennis
-major with no singles draw or no completed final.
+major with no singles draw, no completed final, or a final or semifinal
+without both players and one winner.
 
 When the source was read successfully, two cleanups keep a season from
 carrying the previous window's results:
