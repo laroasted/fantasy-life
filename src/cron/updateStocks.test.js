@@ -26,6 +26,8 @@ function createFakeDb(tables) {
       then(resolve, reject) { return Promise.resolve(run()).then(resolve, reject); },
     });
     function run() {
+      // tables.__errors[table]: that table's reads fail with this error.
+      if (op === 'select' && tables.__errors && tables.__errors[table]) return { data: null, error: tables.__errors[table] };
       const rows = tables[table] || (tables[table] = []);
       const match = (r) => filters.every((f) => f(r));
       if (op === 'insert') { (Array.isArray(payload) ? payload : [payload]).forEach((r) => rows.push({ ...r })); return { data: null, error: null }; }
@@ -115,6 +117,61 @@ test('every ticker unknown → noneMatched; a Yahoo outage is not reported as un
   res = await runCron();
   expect(res.body.results.Stock).toMatchObject({ status: 'skipped', unmatched: [], noneMatched: false });
   expect(extractUnmatched('update-stocks', res.body)).toEqual([]);
+});
+
+// A read error or a stock_prices table with no usable open price used to
+// end as a 200 "No prices fetched" skip, so Stock froze with nothing in
+// the run log or Health saying so. Now those runs fail (500) and write
+// nothing; a few picks missing a price are reported as unmatched.
+describe('stock_prices problems fail the run instead of skipping quietly', () => {
+  test('a stock_prices read error (phase23 columns missing) is a 500 and touches nothing', async () => {
+    const tables = seed(['AAPL', 'MSFT']);
+    tables.__errors = { stock_prices: { code: '42703', message: 'column stock_prices.split_adjusted_through does not exist' } };
+    global.__fakeDb = createFakeDb(tables);
+    installFetch();
+    const res = await runCron();
+    expect(res.statusCode).toBe(500);
+    expect(res.body.error).toBe('update-stocks: stock_prices read failed');
+    expect(res.body.detail).toMatch(/split_adjusted_through/);
+    expect(res.body.detail).toMatch(/phase23_stock_split_adjustments\.sql/);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expect(global.__fakeDb.tables.picks.map((p) => p.base)).toEqual([5, 5]);
+  });
+
+  test('a picks read error is a 500, not "No Stock picks found"', async () => {
+    const tables = seed(['AAPL']);
+    tables.__errors = { picks: { code: '57014', message: 'canceling statement due to statement timeout' } };
+    global.__fakeDb = createFakeDb(tables);
+    installFetch();
+    const res = await runCron();
+    expect(res.statusCode).toBe(500);
+    expect(res.body.error).toBe('update-stocks: picks read failed');
+    expect(res.body.detail).not.toMatch(/phase23/);
+  });
+
+  test('no pick has an open price → 500, nothing written', async () => {
+    const tables = seed(['AAPL', 'MSFT']);
+    tables.stock_prices = [];
+    global.__fakeDb = createFakeDb(tables);
+    installFetch();
+    const res = await runCron();
+    expect(res.statusCode).toBe(500);
+    expect(res.body.error).toBe('update-stocks: no Stock pick has an open price');
+    expect(global.__fakeDb.tables.picks.map((p) => p.base)).toEqual([5, 5]);
+  });
+
+  test('one pick missing its open price is unmatched; the rest still score', async () => {
+    const tables = seed(['AAPL', 'MSFT', 'NVDA']);
+    PRICES.NVDA = 150;
+    tables.stock_prices = tables.stock_prices.filter((r) => r.pick_id !== 3);
+    global.__fakeDb = createFakeDb(tables);
+    installFetch();
+    const res = await runCron();
+    delete PRICES.NVDA;
+    expect(res.statusCode).toBe(200);
+    expect(res.body.results.Stock).toMatchObject({ status: 'updated', total: 3, unmatched: [{ member: 'm2', pick: 'NVDA' }] });
+    expect(global.__fakeDb.tables.picks.find((p) => p.pick === 'NVDA').base).toBe(5);
+  });
 });
 
 // api/_lib/refreshCooldowns.js treats an HTTP-200 run whose summary.message

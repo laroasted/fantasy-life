@@ -307,7 +307,10 @@ async function fetchTeamPostseasonGames(sport, league, teamId) {
     const isSoccer = sport === 'soccer';
     const url = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/teams/${teamId}/schedule${isSoccer ? '' : '?seasontype=3'}`;
     const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
-    if (!res.ok) return [];
+    // null, not [], on a failed read: [] means "no postseason games", which
+    // during a live bracket writes the "missed playoffs" sentinel for a
+    // team that may well be alive. The caller skips the pick on null.
+    if (!res.ok) return null;
     const data = await res.json();
     const events = data?.events || [];
     return events
@@ -327,7 +330,7 @@ async function fetchTeamPostseasonGames(sport, league, teamId) {
       .sort((a, b) => a.dateMs - b.dateMs);
   } catch (err) {
     console.error(`  Team schedule fetch failed for team ${teamId}:`, err.message);
-    return [];
+    return null;
   }
 }
 
@@ -1049,6 +1052,12 @@ module.exports = async function handler(req, res) {
         for (const m of ranked) {
           if (!m.espnTeamId) continue;
           const allGames = await fetchTeamPostseasonGames(config.sport, config.league, m.espnTeamId);
+          // Failed read: leave this pick's bonus and breakdown rows exactly
+          // as stored this run (no tier, no rows, no sentinel).
+          if (allGames === null) {
+            console.warn(`  ${league}: schedule read failed for ${m.pick} — bonus and breakdown unchanged`);
+            continue;
+          }
           const completedGames = allGames.filter((g) => g.completed);
           const result = computePlayoffTier(completedGames, PLAYOFF_ROUNDS[league]);
           if (result) bonusByPickId[m.id] = result;

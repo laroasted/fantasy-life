@@ -100,6 +100,18 @@ async function fetchPrice(ticker, sinceUnix) {
   } catch (err) { console.error('Failed to fetch ' + ticker + ':', err.message); return null; }
 }
  
+// Ends the run as a failure: HTTP 500, so withRunLog records ok=false
+// with this error text, refresh-all reports the job as failed, and no
+// Refresh cooldown starts. Nothing has been written when this is called.
+// Postgres 42703 (undefined column) on stock_prices almost always means
+// supabase/phase23_stock_split_adjustments.sql hasn't been run.
+function failRun(res, what, err) {
+  var detail = (err && err.message) || String(err);
+  if (err && err.code === '42703') detail += ' (run supabase/phase23_stock_split_adjustments.sql)';
+  console.error('❌ update-stocks: ' + what + ': ' + detail + ' — existing scores preserved');
+  return res.status(500).json({ error: 'update-stocks: ' + what, detail: detail });
+}
+
 module.exports = async function handler(req, res) {
   var authHeader = req.headers['authorization'], cronSecret = process.env.CRON_SECRET;
   if (!cronSecret || authHeader !== 'Bearer ' + cronSecret) return res.status(401).json({ error: 'Unauthorized' });
@@ -122,10 +134,19 @@ module.exports = async function handler(req, res) {
   (membersArr || []).forEach(function(m) { memberNameById[m.id] = m.name; });
  
   var { data: picks, error: pickErr } = await supabase.from('picks').select('id, member_id, pick, base').eq('season_year', seasonYear).eq('category', 'Stock');
-  if (pickErr || !picks || picks.length === 0) return res.status(200).json({ message: 'No Stock picks found, skipping' });
+  // A read error is a failed run (non-200, so cron_runs logs ok=false,
+  // Settings → Health shows it and two in a row push the commissioner),
+  // not "no picks". Only a real empty result skips quietly.
+  if (pickErr) return failRun(res, 'picks read failed', pickErr);
+  if (!picks || picks.length === 0) return res.status(200).json({ message: 'No Stock picks found, skipping' });
  
   var pickIds = picks.map(function(p) { return p.id; });
-  var { data: stockRows } = await supabase.from('stock_prices').select('pick_id, open_price, split_adjusted_through, pre_split_open_price').in('pick_id', pickIds);
+  var { data: stockRows, error: stockErr } = await supabase.from('stock_prices').select('pick_id, open_price, split_adjusted_through, pre_split_open_price').in('pick_id', pickIds);
+  // Before this check, any error here (e.g. phase23's columns missing)
+  // left stockRows null, every pick then hit "No open price" below, and
+  // the run ended as an ordinary 200 "No prices fetched" skip: Stock
+  // scores froze with nothing anywhere saying so.
+  if (stockErr) return failRun(res, 'stock_prices read failed', stockErr);
   var openPriceByPickId = {}, splitAdjustedThroughByPickId = {}, preSplitOpenPriceByPickId = {};
   (stockRows || []).forEach(function(s) {
     openPriceByPickId[s.pick_id] = Number(s.open_price);
@@ -137,11 +158,22 @@ module.exports = async function handler(req, res) {
   // Tickers Yahoo doesn't know (see fetchPrice). Reported in results.Stock
   // for Settings → Health and the cron_runs alerts (api/_lib/cronRuns.js).
   var unmatchedPicks = [];
+  // Picks with no usable draft-day price. One or two is a data gap on
+  // those picks (reported as unmatched so Health lists them); all of them
+  // means the table itself is wrong, which is a failed run.
+  var missingOpenPrice = picks.filter(function(p) { var o = openPriceByPickId[p.id]; return o == null || o === 0 || isNaN(o); });
+  if (missingOpenPrice.length === picks.length) {
+    return failRun(res, 'no Stock pick has an open price', { message: 'stock_prices has no usable open_price for any of ' + picks.length + ' Stock picks' });
+  }
 
   for (var pick of picks) {
     var ticker = pick.pick;
     var openPrice = openPriceByPickId[pick.id];
-    if (openPrice == null || openPrice === 0) { console.warn('  ' + ticker + ': No open price or open price is 0 — skipping (check stock_prices table)'); continue; }
+    if (openPrice == null || openPrice === 0 || isNaN(openPrice)) {
+      console.warn('  ' + ticker + ': No open price or open price is 0 — skipping (check stock_prices table)');
+      unmatchedPicks.push({ member: pick.member_id, pick: ticker });
+      continue;
+    }
     // Where to start looking for splits: right after the last one this
     // pick already folded in, or its draft date if it's never had one.
     var splitCheckSince = splitAdjustedThroughByPickId[pick.id] || draftDateUnix;
