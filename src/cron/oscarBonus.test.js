@@ -4,7 +4,7 @@
 // Oscar nomination scoring, on the acting categories copied from the real
 // 98th Academy Awards article.
 jest.mock("@supabase/supabase-js", () => ({ createClient: () => ({}) }));
-const { computeOscarCategoryResults, resolveOscarBonusForPick, OSCAR_CATEGORIES } = require("../../api/cron/update-entertainment");
+const { computeOscarCategoryResults, resolveOscarBonusForPick, resolveOscars, OSCAR_CATEGORIES } = require("../../api/cron/update-entertainment");
 const { addSingleWinnerTier, onlyNominees, leadOscarBanked } = require("../../api/cron/update-projections").__testing;
 
 const AIRED = `| {{Award category|#F9EFAA|[[Academy Award for Best Actor|Best Actor in a Leading Role]]}}
@@ -63,4 +63,26 @@ test("projections consider only nominees once nominations are out", () => {
   const models = [{ id: 1, bonusSampler: () => 5 }, { id: 2, bonusSampler: () => 0 }];
   const out = addSingleWinnerTier(models, onlyNominees({ 1: 0.1, 2: 0.9 }, banked), 10, "Projected", banked);
   expect(out.map((m) => m.bonusSampler())).toEqual([12, 0]);
+});
+
+test("a nomination missing from a full category is cleared; from a partial one it's kept", () => {
+  const note = "Nominated Best Actor (Joker)";
+  const full = NOMS.replace("* [[Ethan Hawke]]", "* [[Leonardo DiCaprio]] – ''[[X]]'' as Bob\n* [[Wagner Moura]] – ''[[Y]]'' as A\n* [[Ethan Hawke]]");
+  expect(score("Actor", "Joaquin Phoenix", full, false, note)).toEqual({ tier: 0, label: "" });
+  expect(score("Actor", "Joaquin Phoenix", NOMS, false, note)).toEqual({ tier: 3, label: note });
+  // Notes this job didn't write, and a page that didn't load, change nothing.
+  expect(score("Actor", "Joaquin Phoenix", full, false, "Commissioner's gift")).toBeNull();
+  expect(resolveOscarBonusForPick("Joaquin Phoenix", [], note)).toBeNull();
+});
+
+test("winners need a readable ceremony date that has passed", async () => {
+  const page = async (date) => {
+    const text = `{{Infobox film awards\n| date = ${date}\n}}\n${AIRED}`;
+    global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ parse: { wikitext: { "*": text } } }), text: async () => text });
+    return (await resolveOscars(2026)).allowWinner;
+  };
+  expect(await page("{{Start date|2020|3|14}}")).toBe(true);
+  expect(await page("March 14, 2020")).toBe(true);
+  expect(await page("{{Start date|2999|3|14}}")).toBe(false);
+  expect(await page("TBD")).toBe(false);
 });

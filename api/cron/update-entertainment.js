@@ -474,22 +474,6 @@ function computeOscarCategoryResults(wikitext, categories, allowWinner) {
   });
 }
 
-// The ceremony's own infobox date (e.g. "| date = March 2, 2025"), not
-// which year's ARTICLE happened to resolve — needed because "the most
-// recent ceremony with a winner" is wrong the moment a new season starts
-// (new picks drafted) before THAT season's own ceremony has aired: the
-// prior, already-decided ceremony would otherwise get silently credited
-// to the new season's unrelated picks (Codex review on PR #55).
-function extractCeremonyDate(wikitext) {
-  var m = wikitext.match(/\{\{Infobox[^\n]*/);
-  if (!m) return null;
-  var block = wikitext.slice(m.index, m.index + 3000); // date field lives near the top
-  var dm = block.match(/\|\s*date\s*=\s*([^\n|]+)/);
-  if (!dm) return null;
-  var parsed = new Date(dm[1].trim());
-  return isNaN(parsed.getTime()) ? null : parsed;
-}
-
 // League rule (confirmed by the commissioner, 2026-11): the Oscars are
 // always the LAST scored event of a fantasy year, so a season's Oscars are
 // the ceremony held in the FOLLOWING calendar year, e.g. the 99th Academy
@@ -507,9 +491,10 @@ async function resolveOscars(seasonYear) {
   var title = (Number(seasonYear) + 1) + ' Academy Awards';
   var wikitext = await fetchWikipediaWikitext(title);
   if (!wikitext) { console.log('  Oscar: no Wikipedia page resolved for "' + title + '"'); return null; }
-  var ceremonyDate = extractCeremonyDate(wikitext);
+  var ceremonyDate = parseInfoboxDate(wikitext);
   var dateStr = ceremonyDate ? ceremonyDate.toISOString().slice(0, 10) : 'unknown';
-  var allowWinner = !ceremonyDate || Date.now() >= ceremonyDate.getTime();
+  // Unknown date: nominations still score, winners wait until it's readable.
+  var allowWinner = !!ceremonyDate && Date.now() >= ceremonyDate.getTime();
   var hasNominees = computeOscarCategoryResults(wikitext, allCategories, allowWinner).some(function (r) { return r.nominees; });
   if (hasNominees) { console.log('  Oscar: using "' + title + '" (ceremony ' + dateStr + ') for the ' + seasonYear + ' season'); return { wikitext: wikitext, allowWinner: allowWinner }; }
   console.log('  Oscar: "' + title + '" has no nominees listed yet (ceremony ' + dateStr + ')');
@@ -529,7 +514,7 @@ async function settlePriorSeasonOscars(supabase, activeYear, memberNameById, sco
   var oscars = await resolveOscars(prevYear);
   if (!oscars) return { status: 'skipped', reason: 'no ' + activeYear + ' Academy Awards nominees yet' };
   var wikitext = oscars.wikitext;
-  var ceremony = parseInfoboxDate(wikitext) || extractCeremonyDate(wikitext);
+  var ceremony = parseInfoboxDate(wikitext);
   var ageDays = ceremony ? (Date.now() - ceremony.getTime()) / 864e5 : Infinity;
   if (!(ageDays >= -1 && ageDays <= 30)) return { status: 'skipped', reason: 'outside 30-day carry-over window' };
 
@@ -548,7 +533,7 @@ async function settlePriorSeasonOscars(supabase, activeYear, memberNameById, sco
       if (isFieldLocked(prevLocks, category, own, 'bonus')) { console.log('  ' + prevYear + ' ' + own + ': Oscar bonus locked, skipping'); continue; }
       var oldBonus = Number(pp.bonus) || 0;
       if (oldBonus === entry.tier) continue;
-      var q = supabase.from('picks').update({ bonus: entry.tier, bonus_note: entry.label }).eq('id', pp.id);
+      var q = supabase.from('picks').update({ bonus: entry.tier, bonus_note: entry.label || null }).eq('id', pp.id);
       q = pp.bonus === null || pp.bonus === undefined ? q.is('bonus', null) : q.eq('bonus', pp.bonus);
       var { data: rows, error } = await q.select('id');
       if (error || !rows || rows.length === 0) continue; // failed or a concurrent run already applied it
@@ -558,7 +543,7 @@ async function settlePriorSeasonOscars(supabase, activeYear, memberNameById, sco
         member_id: pp.member_id,
         category: category,
         delta: Math.round((entry.tier - oldBonus) * 10) / 10,
-        cause: pp.pick + ' — ' + entry.label,
+        cause: pp.pick + ' — ' + (entry.label || 'Oscar credit removed'),
         source: 'update-entertainment',
       });
     }
@@ -578,10 +563,12 @@ async function settlePriorSeasonOscars(supabase, activeYear, memberNameById, sco
 // one category (allowed since the 99th Oscars) still score once.
 //
 // `storedNote` is the pick's current bonus_note, written by this function on
-// an earlier run. A category the page currently doesn't resolve keeps its
-// stored credit, and a stored win isn't undone by a page showing no winner.
+// an earlier run. A category the page doesn't list in full (five entries)
+// keeps its stored credit, and a stored win isn't undone by a page showing no
+// winner. A full category without this pick clears it: tier 0, empty label.
+// Null means nothing to write, so a bonus this function never set is left alone.
 function resolveOscarBonusForPick(pickName, categoryResults, storedNote) {
-  var total = 0, labels = [], anyFresh = false;
+  var total = 0, labels = [], anyCredit = false;
   var stored = String(storedNote || '').split(' | ');
   var storedLabel = function (verb, cat) {
     return stored.find(function (l) { return l === verb + cat.label || l.startsWith(verb + cat.label + ' ('); });
@@ -590,18 +577,20 @@ function resolveOscarBonusForPick(pickName, categoryResults, storedNote) {
   for (var r of categoryResults) {
     var decided = !!r.winners && r.winners.length > 0;
     var won = (r.winners || []).filter(matches), nominated = (r.nominees || []).filter(matches);
-    var keptWin = !decided && storedLabel('Won ', r.cat);
-    var keptNom = !r.nominees && storedLabel('Nominated ', r.cat);
-    if (won.length + nominated.length > 0) anyFresh = true;
+    var isFull = (r.winners || []).length + (r.nominees || []).length >= 5;
+    var storedWin = storedLabel('Won ', r.cat), storedNom = storedLabel('Nominated ', r.cat);
+    var keptWin = !decided && storedWin;
+    var keptNom = !isFull && storedNom;
+    if (won.length + nominated.length > 0 || storedWin || storedNom) anyCredit = true;
     if (won.length > 0 || keptWin) {
       total += r.cat.winTier;
       labels.push(keptWin || oscarLabel('Won ', r.cat, won));
     } else if (nominated.length > 0 || keptNom) {
       total += r.cat.nomTier;
-      labels.push(keptNom || oscarLabel('Nominated ', r.cat, nominated));
+      labels.push(nominated.length > 0 ? oscarLabel('Nominated ', r.cat, nominated) : keptNom);
     }
   }
-  return anyFresh ? { tier: total, label: labels.join(' | ') } : null;
+  return anyCredit ? { tier: total, label: labels.join(' | ') } : null;
 }
 
 // "Nominated Best Actor (Marty Supreme)"
@@ -1269,7 +1258,7 @@ async function handler(req, res) {
         var updateObj = {};
         if (!baseLocked) updateObj.base = r.base;
         else console.log('    ' + own + ': base is locked, skipping');
-        if (bonusWritable) { updateObj.bonus = bonusEntry.tier; updateObj.bonus_note = bonusEntry.label; }
+        if (bonusWritable) { updateObj.bonus = bonusEntry.tier; updateObj.bonus_note = bonusEntry.label || null; }
         else if (bonusEntry && bonusLocked) console.log('    ' + own + ': bonus is locked, skipping');
 
         // newBaseVal/newBonusVal/writeFailed feed the score_events diff
@@ -1292,7 +1281,7 @@ async function handler(req, res) {
           // run already applied it, so this one must not record it again.
           var updateQuery = supabase.from('picks').update(updateObj).eq('id', matchingPick.id);
           if (!baseLocked) updateQuery = updateQuery.eq('base', matchingPick.base);
-          if (bonusWritable) updateQuery = updateQuery.eq('bonus', matchingPick.bonus);
+          if (bonusWritable) updateQuery = matchingPick.bonus == null ? updateQuery.is('bonus', null) : updateQuery.eq('bonus', matchingPick.bonus);
           var { data: updatedPickRows, error } = await updateQuery.select('id');
           if (!error && updatedPickRows && updatedPickRows.length > 0) {
             updated++;
@@ -1326,7 +1315,7 @@ async function handler(req, res) {
             if (!baseLocked) causeParts.push((Math.round((r.totalScore || 0) * 100) / 100) + ' pts' +
               (r.filmCount ? ' (' + r.filmCount + ' film' + (r.filmCount === 1 ? '' : 's') + ')' : '') +
               (r.status ? ' [' + r.status + ']' : ''));
-            if (bonusWritable) causeParts.push(bonusEntry.label);
+            if (bonusWritable) causeParts.push(bonusEntry.label || 'Oscar credit removed');
             scoreEvents.push({
               season_year: seasonYear,
               member_id: matchingPick.member_id,
@@ -1372,6 +1361,7 @@ module.exports.mapWithConcurrency = mapWithConcurrency;
 module.exports.resolvePerson = resolvePerson;
 module.exports.computeOscarCategoryResults = computeOscarCategoryResults;
 module.exports.resolveOscarBonusForPick = resolveOscarBonusForPick;
+module.exports.resolveOscars = resolveOscars;
 module.exports.OSCAR_CATEGORIES = OSCAR_CATEGORIES;
 // Test hook: run with different concurrency (1/1 = the old one-at-a-time order).
 module.exports.setConcurrency = function(picks, films) { PICK_CONCURRENCY = picks; FILM_CONCURRENCY = films; };

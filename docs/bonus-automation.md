@@ -167,8 +167,9 @@ difference over what a category already paid.
 **Oscar nominations work the same way**, with the breakdown in the bonus note
 ("Nominated Best Actor (Marty Supreme)") since films have no awards table.
 Only the name before the dash on a line counts as the nominee: films and roles
-can link to other people. A stored win, or a category the page currently
-doesn't resolve, keeps its credit. An actor nominated twice in one category
+can link to other people. A stored win, or a category the page doesn't
+currently list in full, keeps its credit; a full category without the pick
+clears it. An actor nominated twice in one category
 (allowed since the 99th Oscars) scores that category once. Once nominations
 are out, projections for both awards consider only real nominees.
 
