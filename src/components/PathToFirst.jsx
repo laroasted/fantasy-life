@@ -103,7 +103,15 @@ export default function PathToFirst({ seasonData, memberId, isMobile }) {
   const misses = results.filter((r) => r.kind === "miss");
   const goal = place === 1 ? "to win it all" : `to finish ${ordinal(place)}`;
 
-  const title = safe ? `${me.name} is on course ${goal}` : `What ${me.name} needs ${goal}`;
+  // Not "What X needs" — base points (a rival's in-season NBA/NHL team,
+  // a not-yet-decided Stock pick, etc.) now get a real modeled up/down
+  // swing (buildSeason's swing/downSwing, from each category's own
+  // simulated p90/p10), but any category still listed WITHOUT a result
+  // below is still assumed to land exactly at today's projection, not a
+  // guarantee. So the listed results are the LIKELIEST way there given
+  // today's numbers, not the unconditional requirement. See "Path to
+  // 1st" in docs/projections-feature-plan.md.
+  const title = safe ? `${me.name} is on course ${goal}` : `${me.name}'s likeliest path ${goal}`;
   const gap = Math.abs(projectedGap);
   const standing = gap === 0 ? `Projected level with ${target.name}`
     : `Projected ${gap} ${projectedGap > 0 ? "behind" : "ahead of"} ${target.name}`;
@@ -129,8 +137,12 @@ export default function PathToFirst({ seasonData, memberId, isMobile }) {
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: twoColumns ? "minmax(0, 1fr) minmax(0, 1fr)" : "minmax(0, 1fr)", gap: twoColumns ? space.lg : space.md }}>
-        <ResultList heading={anyOne ? "If this happens" : "Has to happen"} color={HIT} results={hits} events={events} />
-        <ResultList heading={anyOne ? "If this falls short" : "Has to fall short"} color={MISS} results={misses} events={events} showOwner />
+        {/* Always "If this happens", never "Has to happen" — same reasoning
+          as the title above: these are real, concrete outcomes, but not an
+          unconditional requirement once other still-live categories (not
+          listed here) are also free to move. */}
+        <ResultList heading="If this happens" color={HIT} results={hits} events={events} />
+        <ResultList heading="If this falls short" color={MISS} results={misses} events={events} showOwner />
       </div>
     </div>
   );

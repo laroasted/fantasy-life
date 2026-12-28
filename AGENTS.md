@@ -343,8 +343,13 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   endpoints for championship/major/awards bonus EV, ESPN power-index for
   sports base projection, TMDB upcoming-release discovery for
   Actor/Actress (reuses `TMDB_API_KEY`), and the league's own cached
-  `billboard_weeks`/`music_songs` history for Musician. Country and Stock
-  are deliberately NOT simulated — see the design doc for why.
+  `billboard_weeks`/`music_songs` history for Musician, and Yahoo
+  Finance's own trailing daily-close history for Stock's volatility
+  (same host `update-stocks.js` already uses). Country is deliberately
+  NOT simulated — see the design doc for why; Stock now is (2026-12,
+  real historical volatility, not an invented trend — see the design
+  doc's own "Stock: real volatility-based swing" section for why this
+  doesn't cross that line).
 - Frontend: `src/utils/storage.js`'s `fetchProjectionsFromSupabase()` →
   `seasonData.projections`, consumed by the "Current / Projected Final"
   toggle in `src/components/Scoreboard.jsx`. Degrades to hiding the toggle

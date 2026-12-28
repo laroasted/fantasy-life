@@ -58,7 +58,7 @@ and awards shows are still live).
 | Actor/Actress | TMDB upcoming-release discovery (reusing the existing `TMDB_API_KEY`) for titles releasing inside the remaining Fantasy Year window; box office is a wide log-normal band **anchored on the film's own disclosed TMDB budget** when a studio has registered one (median guess ≈ 2.2× budget — a rough industry rule of thumb, still a guess) and falls back to a flat $40M median otherwise; RT is centered on the actor's **own already-scored films this season** (`film_entries`, real data) rather than a flat number, falling back to a generic 55 only when they have no scored films yet | Polymarket "Academy Awards" market search, only ever populated close to the ceremony | **Low** — explicitly labeled as such in the stored record (`confidence: "low"`). Still a genuine guess, not a forecast — real signals (budget, own RT history) narrow and center the guess where available, they don't turn it into one. Don't let the UI present it with the same visual confidence as the sports numbers. |
 | Musician | Decay-curve regression fit to the artist's **own already-cached** `billboard_weeks`/`music_songs` history (this is the one category where we already have months of real, collected data — no new external dependency) | Polymarket "Grammy" market search | **Medium-high for base** (real historical data), **low for bonus** (depends entirely on whether a Grammy market exists yet) |
 | Country | None needed — `update-country.js` now fetches GDP growth live from the IMF DataMapper API every run (`gdp_forecasts` is a cache/fallback, not the source), but IMF only republishes WEO forecasts twice a year, so the "projection" is still just the current value with zero variance | Olympics bonus = 0 unless the season window contains an Olympics | **Deterministic** (correctly reflects that this number doesn't move intra-season) |
-| Stock | **Explicitly not modeled as a projection.** Stored as `method: "trend_only"`, `confidence: "not_a_projection"` — an annualized extrapolation of the realized return so far, shown in the UI as a plain trend arrow, never a Monte Carlo band | n/a (category has no bonus) | **N/A by design** — I'm not building a fake-confident model for individual stock price movement. A trend line is fine; presenting it with the same visual weight as the sports simulations would be dishonest. If you want this changed, that's a product call, but I'd push back on it. |
+| Stock | **(2026-12, superseded — see "Stock: real volatility-based swing" below)** Originally not modeled at all: `method: "trend_only"`, `confidence: "not_a_projection"`, held flat. The product call this row used to defer to a human for ("if you want this changed, that's a product call") was made explicitly — now runs through the real Monte Carlo pipeline with a zero-mean spread sized from the pick's own historical daily volatility, confidence held at `"low"` rather than presented at sports-model weight | n/a (category has no bonus) | **Low** — a real, data-derived spread, not an invented trend, but still a short-horizon normal-return approximation of something genuinely fat-tailed, so it's deliberately not shown with the same confidence as a sports win% model |
 
 ## Schema (`supabase/phase5_projections.sql`)
 
@@ -120,8 +120,8 @@ procedure.
   genuine guesses with wide uncertainty bands, not real forecasts — labeled
   `confidence: "low"` deliberately so the UI can (and should) visually
   de-emphasize them relative to the sports numbers.
-- Stock is intentionally excluded from Monte Carlo projection. See table
-  above.
+- Stock now runs through Monte Carlo too (2026-12) — see "Stock: real
+  volatility-based swing" below and the table above.
 - **Bonus EV models a single binary event** (win the title, or don't)
   against one odds market's probability. The real bonus schedule
   (`CATEGORY_BONUS_RULES`) pays out smaller tiers for a conference
@@ -489,8 +489,9 @@ problem — not an odds-matching bug, a methodology gap:
 - **`isSportBaseActive(league)`** — a direct duplicate of
   update-sports.js's own `ESPN_LEAGUES[...].activeMonths` table. When a
   sport's base is out of season, the category is routed through
-  `runStatic` entirely (same deterministic path already used for
-  Country/Stock) instead of `runCategory`'s Monte Carlo — base AND bonus
+  `runStatic` entirely (same deterministic path used for Country; Stock
+  used it too until the 2026-12 volatility-model fix) instead of
+  `runCategory`'s Monte Carlo — base AND bonus
   both hold flat at the real actual values, full stop. This is what
   fixes MLB.
 - **`bonusConfigFor(league)`** returns `null` for NBA/NHL specifically
@@ -991,6 +992,51 @@ title game, Notre Dame out before the semifinal".
 - **Leader:** if they need nothing, it shows the simplest way a rival passes
   them. If any single result is enough, the options are listed together.
 
+## Audit: the panel overclaimed certainty, softened instead of rearchitected (2026-12)
+
+User audit, from a screenshot: Marsh's panel read "What Marsh needs to win
+it all" with a short, fully concrete bracket checklist (Georgia wins the
+title, Seahawks win the Super Bowl, three rivals' picks get eliminated).
+Every individual item IS a real, binary, single-elimination fact — that
+part isn't invented. The actual problem, confirmed in code: "rivals'
+unlisted picks are assumed to land as projected" (above) means a rival's
+still-live BASE points (an in-season NBA/NHL team, an Actor/Actress pick
+with movies still to release) are held as a FIXED, certain number with
+**no modeled variance in either direction** — only the viewed member's own
+base gets a modeled upside (`swing`, the p90 spread). So "needs X, Y, Z"
+silently assumed every other live score holds exactly at today's snapshot,
+when real-world variance left in those categories could make the shown
+path either harder than stated (a rival's live score comes in above
+projection) or unnecessary (it comes in below, and a cheaper path existed
+that was never computed because rivals' base points aren't treated as
+a search variable at all).
+
+Considered and rejected: (1) model rivals' base variance properly — this
+collides with a design rule this feature already has ("never show the
+coin-flip cost as odds — it's not a real probability"); doing it right
+makes the output probabilistic, which the user explicitly doesn't want.
+(2) Narrow scope to only compute a path when every rival's OTHER picks
+are also fully settled (bracket-eliminated, or `confidence` is `final`/
+`deterministic` — see "Confidence stayed medium forever" below for what
+those mean). Checked against live data before deciding: as of 2026-12-28,
+NFL/NBA/NHL/NCAAF/NCAAB/MLS/Tennis/Musician are ALL `confidence: medium`
+for all 12 picks apiece — meaning literally every member has at least one
+volatile pick right now, so this option would blank the panel for nearly
+everyone for most of an active season (roughly Sept–June), not just an
+edge case. Flagged this directly before building it.
+
+**Shipped instead: soften the framing, change nothing about the
+algorithm or the search.** "What X needs to win it all" implies an
+unconditional, provable requirement; "X's likeliest path to win it all"
+states the same real, concrete results without claiming they're the only
+way there. Headings changed the same way: always "If this happens" / "If
+this falls short" (previously only used for the already-hedged
+multiple-equivalent-paths case), never the flat imperative "Has to
+happen" / "Has to fall short". No change to `pathToFirst.js`'s search,
+costs, or assumptions — the underlying simplification (documented above)
+is unchanged and still real; only the copy in `PathToFirst.jsx` no longer
+overstates what it means.
+
 ## Grammy bonus could project a real non-nominee to win (2026-12)
 
 User audit: the live Scoreboard showed Drake "Projected to win Best Rap
@@ -1211,3 +1257,109 @@ actually asked for as the season moves along. There's no principled
 simulation's own p10/p90 spread relative to the category's scale, or
 games/events remaining) chosen deliberately, not invented ad hoc; left
 for the user to decide which signal should drive it before building it.
+
+## Tennis/F1 base: replaced the guessed month table with real schedule data (2026-12)
+
+`EVENTS_REMAINING_BY_MONTH` was a rough, hand-picked `{month: eventsLeft}`
+table driving the base-projection extrapolation rate (not just a display
+label — see "Ranking paths" above). Replaced with real data for both:
+
+- **Tennis:** `tennisMajorsRemaining()` reuses `seasonTemplate()`
+  (`api/_lib/calendarTemplate.js`) — the same real major dates
+  calendarSync.js already trusts for the Calendar tab — instead of
+  re-guessing them as a month bucket. Confirmed live: the old table read
+  0 majors remaining every September–December, even though the
+  Australian Open (this fantasy year's 4th major) doesn't happen until
+  the following January and hadn't occurred yet — the exact bug this
+  category's bonus gating was already fixed for (see "Individual-ranking
+  sports" in the handler), just not in the base model until now. Real
+  dates fix it the same way: majors remaining stays 1 through the whole
+  AO wait instead of falsely freezing at 0.
+- **F1:** `fetchF1RacesRemaining()` hits the same Jolpica/Ergast
+  `races.json` endpoint `update-events.js`'s featured-GP bonus already
+  uses — one live schedule, not a second hand-maintained copy that could
+  drift from the real calendar (which moves by weeks every year). Falls
+  back to the old month table on any fetch/parse failure, so this never
+  trades a working fallback for a hard failure.
+
+Both take an optional `now` parameter (unused in production, always the
+real date) purely for deterministic tests — same pattern already
+established by `cfpDecidedPickIds`'s own `now` argument. New tests:
+`src/cron/rankingPointsModel.test.js`.
+
+## Stock: real volatility-based swing, not zero movement either way (2026-12)
+
+Stock used to go through `runStatic('Stock', 'trend_only', 'not_a_projection')`
+— p10/p50/p90 always null, the only category in the app with literally no
+modeled variance in either direction. That also meant Stock contributed
+nothing to `me.swing` in Path to 1st (`proj.p90 === null` there is
+treated as "no real spread to show").
+
+Replaced with `buildStockVolatilityModel()`, now run through the same
+Monte Carlo pipeline (`runCategory`) every other continuous category
+uses:
+
+- **Spread, not direction.** Each pick's own trailing 3-month daily
+  closes (Yahoo Finance, same host/ticker convention `update-stocks.js`
+  already uses) give a real historical daily volatility (stdev of daily
+  log returns). That's scaled to the trading days remaining until the
+  season ends and used as the standard deviation of a **zero-mean**
+  normal draw added to the pick's current % change. Zero mean is
+  deliberate: this file has no real signal for which way a stock moves,
+  only a real, measured fact about how much it typically moves — the
+  same "never invent a probability or trend" line this doc already draws
+  for every other category.
+- **Unclamped.** Every accumulation-style base model above floors its
+  delta at 0 (points only go up). A stock can fall, so this is the one
+  model allowed to return a negative delta.
+- Falls back to held-flat (delta always 0, not a guess) when a ticker's
+  history can't be fetched or there are fewer than 10 daily bars —
+  confidence stays `low` either way, since even a successful fetch is a
+  short-horizon normal-return approximation of something genuinely
+  fat-tailed, not a forecast to trust the way, say, a sports win% model
+  is.
+- Once the season is over (no trading days remain), held flat with
+  `static:` sourceNote — picks up `categoryIsFinal` for free, same as
+  every other category using that convention.
+
+New tests: `src/cron/stockVolatility.test.js`.
+
+## Path to 1st: rival base-points variance, both directions (2026-12)
+
+Flagged earlier in this doc's own "Path to 1st" audit: rivals' still-live
+base points (an in-season NBA/NHL team, an undecided Stock pick, etc.)
+were assumed to land exactly at today's projection, with zero modeled
+upside or downside — only MY OWN base points got a real swing ("Beat
+projection by X+", from `buildSeason`'s `swing`, built off each category's
+simulated `p90`). That's the gap this closes, without crossing the
+feature's own hard rule: never show a probability, only concrete,
+factual if-then results.
+
+**Why this doesn't cross that line:** the existing "Beat projection by
+X+" result for ME is already exactly this kind of claim — a real,
+simulated threshold, not a percentage, with the actual cost/likelihood
+math (`baseCost`) used only to RANK candidate paths against each other
+and never displayed. A rival falling short of THEIR OWN projection by a
+real, simulated amount is the same kind of claim from the other side —
+not a new category of risk, just the mirror image of a result this
+feature already ships.
+
+**What changed:**
+- `buildSeason` now also computes `downSwing` (root-sum-of-squares of
+  each live category's `projectedTotal - p10`), the same way `swing`
+  already uses `p90 - projectedTotal` — both real Monte Carlo output,
+  never an invented trend. `p10` already existed in every projection row;
+  it just wasn't used here before.
+- `solve()`'s rival "slips" now also range over a rival's own `downSwing`,
+  alongside their existing per-pick bonus slips, producing a real
+  "Falls short of projection by N+" miss result (shown in the existing
+  "If this falls short" column, next to misses like "Don't win the Super
+  Bowl" — same framing, same column, same honesty bar) when that's
+  cheaper than relying only on bonus-category misses.
+- `baseCost()` is reused unchanged for both directions — it's calibrated
+  off `swing`/`downSwing`, not off which side of the distribution it's
+  describing, and a roughly-symmetric spread around the projected mean is
+  what the simulation already assumes either way.
+
+New tests: `src/utils/pathToFirst.test.js` ("a rival's still-live base
+points can fall short too", "a rival's base downside has a real limit").
