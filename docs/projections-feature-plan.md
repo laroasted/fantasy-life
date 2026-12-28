@@ -1256,3 +1256,32 @@ actually asked for as the season moves along. There's no principled
 simulation's own p10/p90 spread relative to the category's scale, or
 games/events remaining) chosen deliberately, not invented ad hoc; left
 for the user to decide which signal should drive it before building it.
+
+## Tennis/F1 base: replaced the guessed month table with real schedule data (2026-12)
+
+`EVENTS_REMAINING_BY_MONTH` was a rough, hand-picked `{month: eventsLeft}`
+table driving the base-projection extrapolation rate (not just a display
+label — see "Ranking paths" above). Replaced with real data for both:
+
+- **Tennis:** `tennisMajorsRemaining()` reuses `seasonTemplate()`
+  (`api/_lib/calendarTemplate.js`) — the same real major dates
+  calendarSync.js already trusts for the Calendar tab — instead of
+  re-guessing them as a month bucket. Confirmed live: the old table read
+  0 majors remaining every September–December, even though the
+  Australian Open (this fantasy year's 4th major) doesn't happen until
+  the following January and hadn't occurred yet — the exact bug this
+  category's bonus gating was already fixed for (see "Individual-ranking
+  sports" in the handler), just not in the base model until now. Real
+  dates fix it the same way: majors remaining stays 1 through the whole
+  AO wait instead of falsely freezing at 0.
+- **F1:** `fetchF1RacesRemaining()` hits the same Jolpica/Ergast
+  `races.json` endpoint `update-events.js`'s featured-GP bonus already
+  uses — one live schedule, not a second hand-maintained copy that could
+  drift from the real calendar (which moves by weeks every year). Falls
+  back to the old month table on any fetch/parse failure, so this never
+  trades a working fallback for a hard failure.
+
+Both take an optional `now` parameter (unused in production, always the
+real date) purely for deterministic tests — same pattern already
+established by `cfpDecidedPickIds`'s own `now` argument. New tests:
+`src/cron/rankingPointsModel.test.js`.

@@ -39,6 +39,7 @@
 
 const { createClient } = require('@supabase/supabase-js');
 const { mlsSeason } = require('../_lib/mlsSeason');
+const { seasonTemplate } = require('../_lib/calendarTemplate');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -501,13 +502,15 @@ function buildPointsRateModel(picks, league, seasonYear, ownerNameById) {
  * year per the league's own calendar, so held static (see design doc). */
 const EVENTS_REMAINING_BY_MONTH = {
   // Rough, documented-approximate remaining-majors/races count by current
-  // month — this drives simulation variance, not a displayed fact.
+  // month — used only as a FALLBACK now, when the real schedule lookups
+  // below (tennisMajorsRemaining, fetchF1RacesRemaining) can't run. Kept
+  // so this still degrades to something defensible instead of failing.
   Tennis: { 1: 3, 2: 3, 3: 2, 4: 2, 5: 2, 6: 1, 7: 1, 8: 1, 9: 0, 10: 0, 11: 0, 12: 0 },
   F1: { 1: 24, 2: 24, 3: 22, 4: 20, 5: 18, 6: 15, 7: 13, 8: 11, 9: 8, 10: 6, 11: 3, 12: 0 },
 };
 
 /**
- * Shared by buildRankingPointsModel (base projection) AND the handler's
+ * Shared by buildRankingPointsModel's own fallback path AND the handler's
  * category registration below (deciding whether to even attempt a
  * bonus-odds lookup). Tennis previously searched for a "remaining major"
  * bonus market unconditionally, even in months with zero majors left —
@@ -515,13 +518,70 @@ const EVENTS_REMAINING_BY_MONTH = {
  * live-testing pass. No remaining events means no bonus-earning
  * opportunity left to model, not just a smaller one.
  */
-function remainingEventsThisMonth(category) {
-  const month = new Date().getMonth() + 1;
+function remainingEventsThisMonth(category, now) {
+  const month = (now || new Date()).getMonth() + 1;
   return (EVENTS_REMAINING_BY_MONTH[category] || {})[month] ?? 0;
 }
 
-function buildRankingPointsModel(picks, category, ownerNameById) {
-  const eventsRemaining = remainingEventsThisMonth(category);
+/**
+ * Real Tennis major dates — the same rules calendarSync.js already trusts
+ * for the Calendar tab (api/_lib/calendarTemplate.js), reused rather than
+ * re-guessed as a month bucket. seasonYear is the draft year; the
+ * Australian Open falls in January of seasonYear+1 but is still within
+ * this fantasy year, which EVENTS_REMAINING_BY_MONTH's old table got
+ * wrong every Sep–Dec (it read 0 majors left even though the AO, still
+ * months away, hadn't happened yet) — the exact bug already fixed for
+ * this category's BONUS gating below; this closes the same gap in the
+ * base projection. Throws if seasonTemplate's inputs are malformed; the
+ * caller catches that and falls back to the month table. `now` is for
+ * tests only — production always uses the real date.
+ */
+function tennisMajorsRemaining(seasonYear, fyStart, now) {
+  const today = (now || new Date()).toISOString().slice(0, 10);
+  return seasonTemplate(seasonYear, fyStart || (seasonYear + '-01-01'))
+    .filter((r) => r.category === 'Tennis' && r.event_key !== 'tennis_aus_open_final')
+    .filter((r) => r.event_date >= today).length;
+}
+
+/**
+ * Real F1 race count for this season, from the same Jolpica/Ergast
+ * endpoint update-events.js already trusts for the featured-GP bonus
+ * (one live source of truth, not a second copy that could drift) —
+ * replaces the old hardcoded ~24-race month table with the actual
+ * published schedule. Returns null on any fetch/parse failure so the
+ * caller falls back to the month table instead of guessing further.
+ * `now` is for tests only — production always uses the real date.
+ */
+async function fetchF1RacesRemaining(seasonYear, now) {
+  const data = await fetchJsonWithTimeout('https://api.jolpi.ca/ergast/f1/' + seasonYear + '/races.json?limit=40', 8000);
+  const races = data && data.MRData && data.MRData.RaceTable && data.MRData.RaceTable.Races;
+  if (!Array.isArray(races) || races.length === 0) return null;
+  const today = (now || new Date()).toISOString().slice(0, 10);
+  return { total: races.length, remaining: races.filter((r) => r.date && r.date >= today).length };
+}
+
+async function buildRankingPointsModel(picks, category, ownerNameById, seasonYear, fyStart, now) {
+  let eventsRemaining, totalEvents, remainingSourceNote;
+  if (category === 'Tennis') {
+    totalEvents = 4;
+    try {
+      eventsRemaining = tennisMajorsRemaining(seasonYear, fyStart, now);
+      remainingSourceNote = 'real_major_dates';
+    } catch (e) {
+      eventsRemaining = remainingEventsThisMonth(category, now);
+      remainingSourceNote = 'fallback:month_table(real_major_dates_failed)';
+    }
+  } else if (category === 'F1') {
+    totalEvents = 24;
+    const live = await fetchF1RacesRemaining(seasonYear, now);
+    if (live) {
+      eventsRemaining = live.remaining; totalEvents = live.total;
+      remainingSourceNote = 'real_schedule(jolpica)';
+    } else {
+      eventsRemaining = remainingEventsThisMonth(category, now);
+      remainingSourceNote = 'fallback:month_table(jolpica_unreachable)';
+    }
+  }
 
   return picks.map((pick) => {
     const ownerName = ownerNameById[pick.member_id] || pick.member_id;
@@ -536,15 +596,16 @@ function buildRankingPointsModel(picks, category, ownerNameById) {
     }
 
     // Approximate "events elapsed" from current points vs. a generic
-    // per-event scale, just to get a per-event rate — not exact.
-    const assumedEventsElapsed = category === 'F1' ? Math.max(1, 24 - eventsRemaining) : Math.max(1, 4 - eventsRemaining);
+    // per-event scale, just to get a per-event rate — not exact, even
+    // with a real eventsRemaining/totalEvents now.
+    const assumedEventsElapsed = Math.max(1, totalEvents - eventsRemaining);
     const ratePerEvent = currentPoints / assumedEventsElapsed;
     const meanDelta = ratePerEvent * eventsRemaining;
     return {
       id: pick.id, ownerName, pickName: pick.pick, currentMetric: currentPoints,
       deltaSampler: (rng) => Math.max(0, sampleNormal(rng, meanDelta, meanDelta * 0.5 + 1)),
       bonusSampler: () => 0,
-      sourceNote: 'fallback:points_per_event_rate,eventsRemaining=' + eventsRemaining,
+      sourceNote: remainingSourceNote + ',eventsRemaining=' + eventsRemaining,
     };
   });
 }
@@ -1830,7 +1891,7 @@ module.exports = async function handler(req, res) {
     tennisAoRows = data || [];
     tennisAoReadError = error || null;
   }
-  await runCategory('Tennis', 'desc', (picks) => buildRankingPointsModel(picks, 'Tennis', ownerNameById),
+  await runCategory('Tennis', 'desc', (picks) => buildRankingPointsModel(picks, 'Tennis', ownerNameById, seasonYear, fyStart),
     { kind: 'tierLadder', titleKeyword: 'Australian Open', tierValues: TENNIS_AO_BRACKET.tierValues,
       tierLabels: TENNIS_AO_BRACKET.tierLabels, mode: tennisAoBonusMode(tennisAoRows, tennisAoReadError) });
   await runCategory('Golf', 'asc', (picks) => buildRankingPointsModel(picks, 'Golf', ownerNameById), null);
@@ -1838,7 +1899,7 @@ module.exports = async function handler(req, res) {
   // SPECIFIC featured races (AUS/MIA/ATX/LV) — modeled properly now via
   // applyF1FeaturedRaceBonus, which tries each race's own market and adds
   // whichever one(s) are still live on top of the already-banked total.
-  await runCategory('F1', 'desc', (picks) => buildRankingPointsModel(picks, 'F1', ownerNameById),
+  await runCategory('F1', 'desc', (picks) => buildRankingPointsModel(picks, 'F1', ownerNameById, seasonYear, fyStart),
     // finalWhenBaseStatic: 0 F1 races remaining this calendar year (the
     // same table buildRankingPointsModel itself reads for "static:") means
     // every one of the season's 24 races, the 4 featured ones included,
@@ -2044,7 +2105,7 @@ function bonusConfigFor(league, seasonYear, now) {
 
 // Exported for local unit testing of the pure math core (see
 // scripts/test-projections-math.js) — not used by the Vercel handler.
-module.exports.__testing = { isSportBaseActive, bonusConfigFor, buildPointsRateModel, addSingleWinnerTier, combinedAwardTierBonus, isNominationShaped, onlyNominees, leadOscarBanked, rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
+module.exports.__testing = { isSportBaseActive, bonusConfigFor, buildPointsRateModel, addSingleWinnerTier, combinedAwardTierBonus, isNominationShaped, onlyNominees, leadOscarBanked, rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix, buildRankingPointsModel, tennisMajorsRemaining, fetchF1RacesRemaining, remainingEventsThisMonth };
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.
