@@ -39,7 +39,7 @@
 
 const { createClient } = require('@supabase/supabase-js');
 const { mlsSeason } = require('../_lib/mlsSeason');
-const { seasonTemplate } = require('../_lib/calendarTemplate');
+const { seasonTemplate, addDays } = require('../_lib/calendarTemplate');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -538,9 +538,23 @@ function remainingEventsThisMonth(category, now) {
  */
 function tennisMajorsRemaining(seasonYear, fyStart, now) {
   const today = (now || new Date()).toISOString().slice(0, 10);
-  return seasonTemplate(seasonYear, fyStart || (seasonYear + '-01-01'))
-    .filter((r) => r.category === 'Tennis' && r.event_key !== 'tennis_aus_open_final')
-    .filter((r) => r.event_date >= today).length;
+  const rows = seasonTemplate(seasonYear, fyStart || (seasonYear + '-01-01')).filter((r) => r.category === 'Tennis');
+  // calendarTemplate's own event_date is each major's START (confirmed
+  // live: 2026's tennis_french is 2026-05-24, the French Open's real
+  // opening Sunday, not its final) — ranking points for that major don't
+  // settle until roughly two weeks later. Caught live: treating the raw
+  // event_date as "done" meant a major still being played (its fortnight
+  // between start and final) was wrongly counted as already over. The
+  // Australian Open already carries its own explicit final-date row
+  // (tennis_aus_open_final = start + 14); mirrored here for the other
+  // three, which calendarTemplate only marks by their start.
+  const aoFinal = rows.find((r) => r.event_key === 'tennis_aus_open_final');
+  return rows
+    .filter((r) => r.event_key !== 'tennis_aus_open_final')
+    .filter((r) => {
+      const settles = r.event_key === 'tennis_aus_open' && aoFinal ? aoFinal.event_date : addDays(r.event_date, 14);
+      return settles >= today;
+    }).length;
 }
 
 /**

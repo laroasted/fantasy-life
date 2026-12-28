@@ -58,7 +58,7 @@ and awards shows are still live).
 | Actor/Actress | TMDB upcoming-release discovery (reusing the existing `TMDB_API_KEY`) for titles releasing inside the remaining Fantasy Year window; box office is a wide log-normal band **anchored on the film's own disclosed TMDB budget** when a studio has registered one (median guess ≈ 2.2× budget — a rough industry rule of thumb, still a guess) and falls back to a flat $40M median otherwise; RT is centered on the actor's **own already-scored films this season** (`film_entries`, real data) rather than a flat number, falling back to a generic 55 only when they have no scored films yet | Polymarket "Academy Awards" market search, only ever populated close to the ceremony | **Low** — explicitly labeled as such in the stored record (`confidence: "low"`). Still a genuine guess, not a forecast — real signals (budget, own RT history) narrow and center the guess where available, they don't turn it into one. Don't let the UI present it with the same visual confidence as the sports numbers. |
 | Musician | Decay-curve regression fit to the artist's **own already-cached** `billboard_weeks`/`music_songs` history (this is the one category where we already have months of real, collected data — no new external dependency) | Polymarket "Grammy" market search | **Medium-high for base** (real historical data), **low for bonus** (depends entirely on whether a Grammy market exists yet) |
 | Country | None needed — `update-country.js` now fetches GDP growth live from the IMF DataMapper API every run (`gdp_forecasts` is a cache/fallback, not the source), but IMF only republishes WEO forecasts twice a year, so the "projection" is still just the current value with zero variance | Olympics bonus = 0 unless the season window contains an Olympics | **Deterministic** (correctly reflects that this number doesn't move intra-season) |
-| Stock | **Explicitly not modeled as a projection.** Stored as `method: "trend_only"`, `confidence: "not_a_projection"` — an annualized extrapolation of the realized return so far, shown in the UI as a plain trend arrow, never a Monte Carlo band | n/a (category has no bonus) | **N/A by design** — I'm not building a fake-confident model for individual stock price movement. A trend line is fine; presenting it with the same visual weight as the sports simulations would be dishonest. If you want this changed, that's a product call, but I'd push back on it. |
+| Stock | **(2026-12, superseded — see "Stock: real volatility-based swing" below)** Originally not modeled at all: `method: "trend_only"`, `confidence: "not_a_projection"`, held flat. The product call this row used to defer to a human for ("if you want this changed, that's a product call") was made explicitly — now runs through the real Monte Carlo pipeline with a zero-mean spread sized from the pick's own historical daily volatility, confidence held at `"low"` rather than presented at sports-model weight | n/a (category has no bonus) | **Low** — a real, data-derived spread, not an invented trend, but still a short-horizon normal-return approximation of something genuinely fat-tailed, so it's deliberately not shown with the same confidence as a sports win% model |
 
 ## Schema (`supabase/phase5_projections.sql`)
 
@@ -120,8 +120,8 @@ procedure.
   genuine guesses with wide uncertainty bands, not real forecasts — labeled
   `confidence: "low"` deliberately so the UI can (and should) visually
   de-emphasize them relative to the sports numbers.
-- Stock is intentionally excluded from Monte Carlo projection. See table
-  above.
+- Stock now runs through Monte Carlo too (2026-12) — see "Stock: real
+  volatility-based swing" below and the table above.
 - **Bonus EV models a single binary event** (win the title, or don't)
   against one odds market's probability. The real bonus schedule
   (`CATEGORY_BONUS_RULES`) pays out smaller tiers for a conference
@@ -489,8 +489,9 @@ problem — not an odds-matching bug, a methodology gap:
 - **`isSportBaseActive(league)`** — a direct duplicate of
   update-sports.js's own `ESPN_LEAGUES[...].activeMonths` table. When a
   sport's base is out of season, the category is routed through
-  `runStatic` entirely (same deterministic path already used for
-  Country/Stock) instead of `runCategory`'s Monte Carlo — base AND bonus
+  `runStatic` entirely (same deterministic path used for Country; Stock
+  used it too until the 2026-12 volatility-model fix) instead of
+  `runCategory`'s Monte Carlo — base AND bonus
   both hold flat at the real actual values, full stop. This is what
   fixes MLB.
 - **`bonusConfigFor(league)`** returns `null` for NBA/NHL specifically

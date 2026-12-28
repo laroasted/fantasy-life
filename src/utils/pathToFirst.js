@@ -295,7 +295,12 @@ function describe(me, best) {
     });
     const extra = r.downSwing - slip.baseIdx;
     if (extra > 0) {
-      results.push({ kind: "miss", owner: r.id, ownerName: r.name, category: "base", pick: "Base points", idx: slip.baseIdx, text: `Falls short of projection by ${extra}+`, cost: baseCost(extra, r.downSwing) });
+      // idx stored as baseIdx+1, not baseIdx itself, so a later
+      // alternatives() block (isBlocked's generic "miss" rule: candidate
+      // < b.idx) excludes this exact slip too, not just a worse one —
+      // baseIdx can legitimately be 0 (the most severe modeled slip),
+      // where blocking only "worse than 0" would exclude nothing at all.
+      results.push({ kind: "miss", owner: r.id, ownerName: r.name, category: "base", pick: "Base points", idx: slip.baseIdx + 1, text: `Falls short of projection by ${extra}+`, cost: baseCost(extra, r.downSwing) });
     }
   });
   return { cost: best.cost, results };

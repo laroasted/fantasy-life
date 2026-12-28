@@ -45,6 +45,14 @@ describe("tennisMajorsRemaining — real major dates, not a month bucket", () =>
   test("after this season's Australian Open final: zero majors remain", () => {
     expect(tennisMajorsRemaining(seasonYear, fyStart, at("2027-02-01"))).toBe(0);
   });
+
+  test("a major still being played (between its start and its final) still counts — not done at its opening date", () => {
+    // US Open 2026 starts 2026-08-31 per calendarTemplate; mid-fortnight,
+    // before its real final, ranking points haven't settled yet. Only the
+    // AO (next January) should ALSO still be ahead, giving 2, not 1 — a
+    // caught-live bug where the raw start date was treated as "done".
+    expect(tennisMajorsRemaining(seasonYear, fyStart, at("2026-09-05"))).toBe(2);
+  });
 });
 
 describe("buildRankingPointsModel — Tennis uses real major dates", () => {
