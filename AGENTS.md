@@ -839,6 +839,11 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   Don't auto-lock NBA/NHL base on regular-season end (see `AUTO_LOCK_RULES`).
   NBA/NHL base scores Oct–Feb plus March through Oscar night, the latter
   only while the ending season is still active (`extendBaseToOscarNight`).
+- **MLS changes by fantasy year** (`api/_lib/mlsSeason.js`). 2027 scores only
+  the February-May 2027 sprint season, for both base and bonus; the July 2027
+  regular season is never scored. From 2028 on it works like NBA/NHL: bonus is
+  that May's MLS Cup, base is the season starting that July, through Oscar
+  night.
 
 ## Build-time season snapshot (first-paint content for visitors, crawlers, link previews)
 

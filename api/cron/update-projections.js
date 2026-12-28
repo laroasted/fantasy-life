@@ -38,6 +38,7 @@
  */
 
 const { createClient } = require('@supabase/supabase-js');
+const { mlsSeason } = require('../_lib/mlsSeason');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -57,7 +58,8 @@ const RUN_BUDGET_MS = 40000;
 // ── Approximate regular-season game counts, for parsing "W-L" records
 // into games-played / games-remaining. Approximate by design — this
 // drives a Monte Carlo *variance* estimate, not a scoreboard number. ──
-const SEASON_LENGTH = { NFL: 17, NBA: 82, MLB: 162, NHL: 82, MLS: 34 };
+// MLS varies by fantasy year: see api/_lib/mlsSeason.js.
+const SEASON_LENGTH = { NFL: 17, NBA: 82, MLB: 162, NHL: 82 };
 
 // Mirrors update-sports.js's ESPN_LEAGUES[...].activeMonths exactly — the
 // real base-scoring cron freezes these months already (e.g. MLB goes
@@ -72,18 +74,17 @@ const SPORTS_ACTIVE_MONTHS = {
   NBA: [10, 11, 12, 1, 2],
   NHL: [10, 11, 12, 1, 2],
   MLB: [4, 5, 6, 7, 8, 9],
-  // MLS: this table had drifted from update-sports.js's own ESPN_LEAGUES
-  // entry despite this file's header comment claiming an exact mirror —
-  // missing Nov/Dec meant isSportBaseActive('MLS') went false the moment
-  // the regular season ended, routing the whole category through
-  // runStatic (base AND bonus both held flat, no odds lookup at all) for
-  // the entire MLS Cup playoff window the real bonus is actually decided
-  // in. Found via user audit ("no projections for MLS Cup bonus points").
-  // Corrected to match update-sports.js's real ESPN_LEAGUES.MLS.activeMonths.
-  MLS: [4, 5, 6, 7, 8, 9, 10, 11, 12],
+  // MLS comes from api/_lib/mlsSeason.js, shared with update-sports.js: it
+  // depends on the fantasy year. Its window must cover the MLS Cup in years
+  // where that's still to be decided, or no title odds are looked up.
 };
-function isSportBaseActive(league, now) {
-  const month = (now || new Date()).getMonth() + 1;
+function isSportBaseActive(league, seasonYear, now) {
+  const date = now || new Date();
+  const month = date.getMonth() + 1;
+  if (league === 'MLS') {
+    const mls = mlsSeason(seasonYear);
+    return mls.activeMonths.includes(month) && (!mls.activeYear || mls.activeYear === date.getFullYear());
+  }
   return SPORTS_ACTIVE_MONTHS[league].includes(month);
 }
 
@@ -353,7 +354,7 @@ async function fetchEspnPowerIndex(league, year) {
  * played. NFL/NBA/MLB are plain "W-L". NHL has no dash at all ("82
  * pts") and correctly falls through to null (caller's generic fallback).
  */
-function parseRecordToGamesPlayed(record, league) {
+function parseRecordToGamesPlayed(record, league, seasonYear) {
   const str = record || '';
   const three = /(\d+)\s*-\s*(\d+)\s*-\s*(\d+)/.exec(str);
   const two = three ? null : /(\d+)\s*-\s*(\d+)/.exec(str);
@@ -371,7 +372,7 @@ function parseRecordToGamesPlayed(record, league) {
     played = wins + losses;
   }
 
-  const total = SEASON_LENGTH[league];
+  const total = league === 'MLS' ? mlsSeason(seasonYear).games : SEASON_LENGTH[league];
   if (!total || played > total) return null;
   return { wins, losses, played, remaining: total - played };
 }
@@ -455,11 +456,11 @@ function estimateNhlGamesPlayed(now) {
 }
 
 /** NHL/MLS — metric is cumulative points, not win%. Simpler linear-rate model. */
-function buildPointsRateModel(picks, league, ownerNameById) {
+function buildPointsRateModel(picks, league, seasonYear, ownerNameById) {
   return picks.map((pick) => {
     const ownerName = ownerNameById[pick.member_id] || pick.member_id;
     const currentPoints = Number(pick.metric) || 0;
-    let games = parseRecordToGamesPlayed(pick.record, league);
+    let games = parseRecordToGamesPlayed(pick.record, league, seasonYear);
     let sourceNote = 'points_per_game_rate(parsed_record)';
     if (!games && league === 'NHL') {
       games = estimateNhlGamesPlayed(new Date());
@@ -468,9 +469,8 @@ function buildPointsRateModel(picks, league, ownerNameById) {
 
     let deltaSampler;
     if (games && games.played > 0 && games.remaining === 0) {
-      // A fully-parsed record with zero games remaining (MLS past
-      // Decision Day, in particular, now that SPORTS_ACTIVE_MONTHS.MLS
-      // correctly stays "active" through the Dec MLS Cup window below) —
+      // A fully-parsed record with zero games remaining (MLS during
+      // its playoffs, when its window is still "active") —
       // standings are genuinely done for the year, not merely missing
       // data. The generic fallback below is for the OPPOSITE case (no
       // games data at all) and would otherwise sample noise on top of a
@@ -1548,7 +1548,7 @@ module.exports = async function handler(req, res) {
 
   // ── Win%-based sports ──
   for (const league of ['NFL', 'NBA', 'MLB']) {
-    if (!isSportBaseActive(league)) {
+    if (!isSportBaseActive(league, seasonYear)) {
       // Real base-scoring cron (update-sports.js) is frozen this month —
       // the regular season (and for MLB, the postseason right behind it)
       // is over, nothing left to simulate. Hold the real actual values
@@ -1580,13 +1580,13 @@ module.exports = async function handler(req, res) {
   }
   // ── Points-based sports ──
   for (const league of ['NHL', 'MLS']) {
-    if (!isSportBaseActive(league)) {
+    if (!isSportBaseActive(league, seasonYear)) {
       await runStatic(league, 'static', 'deterministic', league.toLowerCase() + '_season_over_frozen', 'Season complete — locked');
       continue;
     }
     const bonusConfig = bonusConfigFor(league, seasonYear);
     await runCategory(league, 'desc', async (picks) => {
-      const models = await buildPointsRateModel(picks, league, ownerNameById);
+      const models = await buildPointsRateModel(picks, league, seasonYear, ownerNameById);
       return bonusConfig ? models : models.map((m, idx) => {
         const actualBonus = Number(picks[idx].bonus) || 0;
         const tierIdx = [10, 7, 5, 3, 2].indexOf(actualBonus);
@@ -1773,6 +1773,11 @@ const SPORT_BRACKETS = {
     [2, 10, 'Projected to lose in Round 1 or the Wild Card']]),
 };
 
+const MLS_16_TEAM_BRACKET = bracketLadder([
+  [10, 1, 'Projected to win the MLS Cup'], [7, 1, 'Projected to lose the MLS Cup Final'],
+  [5, 2, 'Projected to lose the Conference Final'], [3, 4, 'Projected to lose in the Conference Semifinals'],
+  [2, 8, 'Projected to lose in Round One']]);
+
 // 12-team CFP: 4 first-round losers (2), 4 quarterfinal losers (3), 2
 // semifinal losers (5). "1:Win Other Bowl" isn't projected (title odds say
 // nothing about non-CFP bowls).
@@ -1832,9 +1837,10 @@ function cfpDecidedPickIds(pickIds, rows, seasonYear, now) {
 const SPORT_TIER_LABELS_LOCKED = {
   NBA: ['Won the NBA Finals (already decided)', 'Lost the NBA Finals (already decided)', 'Lost the Conference Finals (already decided)', 'Lost in Round 2 (already decided)', 'Lost in Round 1 (already decided)'],
   NHL: ['Won the Stanley Cup (already decided)', 'Lost the Stanley Cup Final (already decided)', 'Lost the Conference Finals (already decided)', 'Lost in Round 2 (already decided)', 'Lost in Round 1 (already decided)'],
+  MLS: ['Won the MLS Cup (already decided)', 'Lost the MLS Cup (already decided)', 'Lost in the Semifinals (already decided)', 'Lost in the Quarterfinals (already decided)', 'Lost in the First Round (already decided)'],
 };
 
-function bonusConfigFor(league, seasonYear) {
+function bonusConfigFor(league, seasonYear, now) {
   // Each of these is a single-elimination bracket (CATEGORY_BONUS_RULES in
   // src/constants/categories.js): ONE champion (10), ONE runner-up (7),
   // two 5s, four 3s, then the first-round 2s (SPORT_BRACKETS). Ranked into
@@ -1853,7 +1859,9 @@ function bonusConfigFor(league, seasonYear) {
   // while that window is open: the real recorded actual_bonus (whatever
   // the commissioner already has in the picks table) is the final
   // answer, same as a commissioner-locked field.
-  if ((league === 'NBA' || league === 'NHL') && isSportBaseActive(league)) return null;
+  // MLS works the same way from the 2028 season on.
+  const bonusFromLastSeason = league === 'NBA' || league === 'NHL' || (league === 'MLS' && mlsSeason(seasonYear).extendBaseToOscarNight);
+  if (bonusFromLastSeason && isSportBaseActive(league, seasonYear, now)) return null;
   const title = CHAMPIONSHIP_TITLE[league];
   if (!title) return null;
   // Which championship a season's bonus is scored on (AGENTS.md,
@@ -1865,19 +1873,21 @@ function bonusConfigFor(league, seasonYear) {
   // 2027 World Series odds, and NBA/NHL in Jul–Sep would rank by the
   // following year's Finals/Cup.
   const targetYear = league === 'NFL' ? seasonYear + 1 : seasonYear;
+  // From 2027 MLS has 16 playoff teams: 8 first-round losers, not 10.
+  const bracket = league === 'MLS' && seasonYear >= 2027 ? MLS_16_TEAM_BRACKET : SPORT_BRACKETS[league];
   // strictWinner: these searches return plenty of non-winner events too
   // (confirmed live 2026-11: "World Series" leads with "Team to advance to
   // 2027 World Series"; "Stanley Cup" returns conference/division/advance
   // markets) — see matchMarketProbabilities.
   return {
-    kind: 'tierLadder', titleKeyword: title, tierValues: SPORT_BRACKETS[league].tierValues, tierLabels: SPORT_BRACKETS[league].tierLabels, mode: 'replace',
+    kind: 'tierLadder', titleKeyword: title, tierValues: bracket.tierValues, tierLabels: bracket.tierLabels, mode: 'replace',
     strictWinner: true, targetYear, eventFilter: (ev) => !/\bwomen'?s?\b|\bwnba\b/i.test(ev.title || ''),
   };
 }
 
 // Exported for local unit testing of the pure math core (see
 // scripts/test-projections-math.js) — not used by the Vercel handler.
-module.exports.__testing = { addSingleWinnerTier, onlyNominees, leadOscarBanked, rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
+module.exports.__testing = { isSportBaseActive, bonusConfigFor, buildPointsRateModel, addSingleWinnerTier, onlyNominees, leadOscarBanked, rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.

@@ -72,6 +72,7 @@
 const { createClient } = require('@supabase/supabase-js');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveOscarNight, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
+const { mlsSeason } = require('../_lib/mlsSeason');
 const { selectPicks, createBackfiller } = require('../_lib/externalIds');
 // Team-name matching is shared with the game-day push (api/_lib/pickMatch.js).
 const { NAME_ALIASES, stripPickPrefix, matchTeam, isExactTeamMatch, resolveTeamForPick } = require('../_lib/pickMatch');
@@ -120,6 +121,7 @@ const ESPN_LEAGUES = {
     // Standings don't move after Decision Day, and base auto-locks once MLS
     // Cup is decided (AUTO_LOCK_RULES). Jan–Mar stay frozen so the next
     // season's opening weeks can't overwrite end-of-year scores.
+    // This is the 2026 schedule; api/_lib/mlsSeason.js replaces it by year.
     activeMonths: [4, 5, 6, 7, 8, 9, 10, 11, 12],
     sport: 'soccer', league: 'usa.1',
   },
@@ -869,15 +871,18 @@ module.exports = async function handler(req, res) {
     }
   }
  
-  for (const [league, config] of Object.entries(ESPN_LEAGUES)) {
+  for (const [league, leagueConfig] of Object.entries(ESPN_LEAGUES)) {
     console.log(`Processing ${league}...`);
+    const config = league === 'MLS' ? { ...leagueConfig, ...mlsSeason(seasonYear) } : leagueConfig;
+    const rounds = config.rounds || PLAYOFF_ROUNDS[league];
 
     // Base scoring can be frozen for the month (offseason / deliberate
     // cross-season gap, FIX 4) while the bonus-relevant postseason from
     // the OTHER side of that gap is still live — so a frozen base no
     // longer skips the league entirely; it only skips the base/metric/
     // record writes below. Bonus resolution always runs.
-    const baseFrozen = !!(config.activeMonths && !config.activeMonths.includes(currentMonth))
+    const wrongYear = !!config.activeYear && new Date().getFullYear() !== config.activeYear;
+    const baseFrozen = (wrongYear || !!(config.activeMonths && !config.activeMonths.includes(currentMonth)))
       && !(config.extendBaseToOscarNight && oscarNightExtension);
     if (baseFrozen) console.log(` ${league}: Offseason — base frozen, bonus still evaluated`);
 
@@ -933,7 +938,7 @@ module.exports = async function handler(req, res) {
     // same `games` fetch, never a second independent ESPN call.
     const roundRowsByPickId = {};
     let hasPostseason = false;
-    if (PLAYOFF_ROUNDS[league]) {
+    if (rounds) {
       hasPostseason = await fetchPostseasonExists(config.sport, config.league);
       if (hasPostseason) {
         for (const m of ranked) {
@@ -946,9 +951,9 @@ module.exports = async function handler(req, res) {
             continue;
           }
           const completedGames = allGames.filter((g) => g.completed);
-          const result = computePlayoffTier(completedGames, PLAYOFF_ROUNDS[league]);
+          const result = computePlayoffTier(completedGames, rounds);
           if (result) bonusByPickId[m.id] = result;
-          const rows = buildPlayoffRoundRows(completedGames, PLAYOFF_ROUNDS[league], result, allGames);
+          const rows = buildPlayoffRoundRows(completedGames, rounds, result, allGames);
           // hasPostseason (this branch) + zero rows here (no completed AND
           // no scheduled game for this team) together mean this pick
           // genuinely missed the bracket — write that verdict explicitly
@@ -960,7 +965,8 @@ module.exports = async function handler(req, res) {
         }
       } else if (hasPostseason === false) {
         console.log(` ${league}: No postseason bracket live yet — bonus unchanged`);
-        if (!config.extendBaseToOscarNight) {
+        // activeYear + frozen base: the 2027 MLS playoffs ended in May.
+        if (!config.extendBaseToOscarNight && !(config.activeYear && baseFrozen)) {
           await clearStaleMissedPlayoffsSentinels(supabase, league, picks);
         } else {
           console.log(` ${league}: bonus comes from an earlier, already-settled postseason — leaving any "missed playoffs" sentinel as is`);
@@ -1083,14 +1089,14 @@ module.exports = async function handler(req, res) {
     // in the separate auto_lock_fired column, not `locks` itself — see
     // the comment on that variable's declaration above. Once fired, it
     // only fires again next season (a fresh seasons row).
-    const rule = AUTO_LOCK_RULES[league];
+    const rule = config.autoLock || AUTO_LOCK_RULES[league];
     if (rule) {
       const fieldsToLock = new Set();
       if (hasPostseason) {
         for (const f of (rule.onRegularSeasonEnd || [])) fieldsToLock.add(f);
       }
-      if (hasPostseason && PLAYOFF_ROUNDS[league]) {
-        const champDecided = await isChampionshipDecided(config.sport, config.league, PLAYOFF_ROUNDS[league]);
+      if (hasPostseason && rounds) {
+        const champDecided = await isChampionshipDecided(config.sport, config.league, rounds);
         if (champDecided) for (const f of (rule.onFinal || [])) fieldsToLock.add(f);
       }
       const newlyFired = [];

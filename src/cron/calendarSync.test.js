@@ -39,7 +39,8 @@ describe("seasonTemplate", () => {
     const titles = rows.map((r) => r.title);
     expect(titles).toEqual(expect.arrayContaining(["Super Bowl LXII", "100th Academy Awards (Oscars)", "Ryder Cup"]));
     expect(rows.find((r) => r.event_key === "mls_cup").event_date.slice(0, 7)).toBe("2027-05");
-    expect(rows.find((r) => r.event_key === "mls_open").event_date.slice(0, 7)).toBe("2027-07");
+    expect(rows.some((r) => r.event_key === "mls_open")).toBe(false); // July 2027 isn't scored
+    expect(seasonTemplate(2028, "2028-03-12").find((r) => r.event_key === "mls_open").event_date.slice(0, 7)).toBe("2028-07");
     expect(rows.filter((r) => !r.is_date_tbd).map((r) => r.event_key)).toEqual(["draft", "stock_close"]);
     expect(new Set(rows.map((r) => r.event_key)).size).toBe(rows.length);
     expect(rows.every((r) => r.event_date >= "2027-03-14")).toBe(true);
