@@ -519,9 +519,10 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   test call (`memberId` or `dryRun`) is not logged. A run where pushes were
   attempted but none was delivered (`sent` 0, `failed` > 0, e.g. every
   subscription expired) returns 500 so it logs as failed; a skip logs as ok
-  with `message: "Skipped: <reason>"`. Its `CRON_JOBS` entry carries
-  `tz: "America/New_York"` and slot 11:00 UTC Monday (the summer hour;
-  winter runs an hour later in UTC and still counts as on time).
+  with `message: "Skipped: <reason>"`. Its `CRON_JOBS` schedule carries
+  `tz: "America/New_York"` and slot 11:00 UTC Monday (the summer hour);
+  `previousExpectedSlot()` moves a `tz` slot an hour later on days the
+  zone is on standard time, so the winter grace window starts at 12:00 UTC.
 
 - **Daily game-day push** (`api/_lib/gameDay.js`, dispatched as
   `?action=game-day` in `api/push.js`, same `CRON_SECRET` gate; no new
@@ -546,7 +547,7 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   named in `message`; every read failing throws (500). Skips:
   `no_active_season`, `offseason`, `no_subscription`, `no_games_today`.
   Logged in `cron_runs` as job `game-day` (Health row "Game-day pushes",
-  `CRON_JOBS` slot 15:00 UTC, the summer hour); test calls (`memberId`,
+  `CRON_JOBS` slot 15:00 UTC in summer, 16:00 in winter); test calls (`memberId`,
   `dryRun`) aren't logged. Manual test: POST with the `CRON_SECRET`
   bearer and `{ "dryRun": true }`.
 - **Shared pick matching** (`api/_lib/pickMatch.js`): the team and athlete
