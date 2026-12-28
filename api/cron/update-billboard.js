@@ -54,8 +54,9 @@
  *        `applyGrammyBonus` (pre-outcome odds for the "Projected Final"
  *        toggle, never a real score). Evergreen: looked up by trying
  *        "{year} Grammy Awards" for the current year then the prior year;
- *        "has this ceremony happened" is answered by whether a winner can
- *        be parsed out, not a hardcoded date. Covers the FULL bonus rule
+ *        winners count from the article's own ceremony date on, nominees
+ *        as soon as they're listed. Each one also gets a music_grammys row
+ *        (the Scoreboard's breakdown lines). Covers the FULL bonus rule
  *        (Pop/Rock/Rap/New Artist all at tier 3, plus nomination-without-
  *        win) since it isn't limited to whatever market happens to exist.
  *        See docs/bonus-automation.md for the confidence-level writeup —
@@ -227,45 +228,75 @@ function isCreditLine(line) { return /\b(producers?|engineers?|mixers?|songwrite
 // performer is named on the `**` line beneath it), so that line has to
 // stay in the candidate pool. A producer or engineer's own name landing
 // in there too is harmless noise for the same reason a film/song title is.
-function extractWinnerAndNominees(sectionText) {
+//
+// Nominations score as soon as they're announced, so a category with no
+// bold winner yet returns every entry as a nominee and no winner.
+// `allowWinner: false` (ceremony hasn't happened) ignores bold text, so a
+// stray or premature edit can't pay out a win.
+function extractWinnerAndNominees(sectionText, allowWinner) {
   if (!sectionText) return null;
   var bulletLines = sectionText.split('\n').filter(function(l) { return /^\s*\*/.test(l); });
   if (bulletLines.length === 0) return null;
-  var winnerIdx = bulletLines.findIndex(function(l) { return l.includes("'''"); });
-  if (winnerIdx === -1) return null;
-  var winnerCandidates = extractWikiNames(bulletLines[winnerIdx]);
-  // The winner's own very-next bullet line is its own credit sub-line
-  // when it READS like one (producer/songwriter/engineer wording) —
-  // merge it into winnerCandidates (not the general nominee pool) since
-  // it's the same winner's own credit, not a competing entry. Checked by
-  // CONTENT, not by whether it's also bolded: verified live (Codex review
-  // on PR #55) that a winner's own credit sub-line isn't bolded with
-  // 100% consistency across every category on these pages, so relying
-  // on bold alone silently lost a real win in that case. A genuinely
-  // different nominee's plain `**` line right under the winner (the
-  // genre-category shape) correctly reads as not-a-credit-line and is
-  // left alone, going to the nominee pool instead.
-  var nextLine = bulletLines[winnerIdx + 1];
-  var nextIsOwnCredit = !!(nextLine && isCreditLine(nextLine));
-  if (nextIsOwnCredit) winnerCandidates = winnerCandidates.concat(extractWikiNames(nextLine));
-  if (winnerCandidates.length === 0) return null;
-
-  var nomineeSet = {};
-  for (var i = 0; i < bulletLines.length; i++) {
-    if (i === winnerIdx || (i === winnerIdx + 1 && nextIsOwnCredit)) continue;
-    for (var n of extractWikiNames(bulletLines[i])) nomineeSet[n] = true;
+  var winnerIdx = allowWinner === false ? -1 : bulletLines.findIndex(function(l) { return l.includes("'''"); });
+  var winnerCandidates = [], nextIsOwnCredit = false;
+  if (winnerIdx !== -1) {
+    winnerCandidates = extractWikiNames(bulletLines[winnerIdx]);
+    // The winner's own very-next bullet line is its own credit sub-line
+    // when it READS like one (producer/songwriter/engineer wording) —
+    // merge it into winnerCandidates (not the general nominee pool) since
+    // it's the same winner's own credit, not a competing entry. Checked by
+    // CONTENT, not by whether it's also bolded: verified live (Codex review
+    // on PR #55) that a winner's own credit sub-line isn't bolded with
+    // 100% consistency across every category on these pages, so relying
+    // on bold alone silently lost a real win in that case. A genuinely
+    // different nominee's plain `**` line right under the winner (the
+    // genre-category shape) correctly reads as not-a-credit-line and is
+    // left alone, going to the nominee pool instead.
+    var nextLine = bulletLines[winnerIdx + 1];
+    nextIsOwnCredit = !!(nextLine && isCreditLine(nextLine));
+    if (nextIsOwnCredit) winnerCandidates = winnerCandidates.concat(extractWikiNames(nextLine));
+    if (winnerCandidates.length === 0) return null;
   }
-  return { winnerCandidates: winnerCandidates, nomineeCandidates: Object.keys(nomineeSet) };
+
+  var nominees = []; // { name, work }, first mention of each name
+  var seen = {};
+  var parentWork = '';
+  bulletLines.forEach(function(line, i) {
+    var credit = isCreditLine(line);
+    if (!credit) parentWork = workTitle(line);
+    if (i === winnerIdx || (i === winnerIdx + 1 && nextIsOwnCredit)) return;
+    extractWikiNames(line).forEach(function(n) {
+      if (!seen[n]) { seen[n] = true; nominees.push({ name: n, work: parentWork }); }
+    });
+  });
+  if (winnerCandidates.length === 0 && nominees.length === 0) return null;
+  return {
+    winnerCandidates: winnerCandidates,
+    winnerWork: winnerIdx === -1 ? '' : workTitle(bulletLines[winnerIdx]),
+    nominees: nominees,
+  };
+}
+
+// The nominated song/album on an entry line, as plain text. '' when the line
+// is just an artist (Best New Artist).
+function workTitle(line) {
+  var text = line.replace(/^[\s*]+/, '')
+    .replace(/<ref[^>]*\/>|<ref[\s\S]*?<\/ref>/g, '')
+    .replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, '$1')
+    .replace(/'{2,}/g, '').trim();
+  var parts = text.split(/\s+[–—]\s+/);
+  if (parts.length < 2 && !/^["“]/.test(text)) return '';
+  return parts[0].replace(/^["“]([^"”]*)["”]/, '$1').trim();
 }
 
 // Each category's parsed result, cached for reuse across every pick
 // (parsing the wikitext per-pick would be redundant work).
-function computeGrammyCategoryResults(wikitext) {
+function computeGrammyCategoryResults(wikitext, allowWinner) {
   var results = [];
   for (var cat of GRAMMY_CATEGORIES) {
-    var parsed = extractWinnerAndNominees(extractCategoryBlock(wikitext, cat.keywords));
-    if (!parsed) { console.warn('  Grammy: could not resolve winner for "' + cat.label + '"'); continue; }
-    results.push({ cat: cat, winnerCandidates: parsed.winnerCandidates, nomineeCandidates: parsed.nomineeCandidates });
+    var parsed = extractWinnerAndNominees(extractCategoryBlock(wikitext, cat.keywords), allowWinner);
+    if (!parsed) { console.warn('  Grammy: could not resolve nominees for "' + cat.label + '"'); continue; }
+    results.push(Object.assign({ cat: cat }, parsed));
   }
   return results;
 }
@@ -291,12 +322,10 @@ function extractCeremonyDate(wikitext) {
 // calendar year this season's Fantasy Year window spans (newest first) —
 // not the wall-clock year, which can resolve to a real but WRONG
 // (already-scored, prior-season) ceremony. A candidate is only accepted
-// if its own ceremony date actually falls inside [fyStart, fyEnd]; "has
-// this ceremony happened yet" beyond that is answered by whether a
-// winner can actually be parsed out of it — live content state, not a
-// hardcoded date — so this still self-corrects before a given year's
-// ceremony has aired.
-async function resolveGrammyWikitext(fyStart, fyEnd) {
+// if its own ceremony date actually falls inside [fyStart, fyEnd]. Returns
+// the parsed categories: nominees once they're announced, winners from
+// ceremony day on, [] before either exists.
+async function resolveGrammyResults(fyStart, fyEnd) {
   var fyStartDate = new Date(fyStart), fyEndDate = new Date(fyEnd);
   var candidateYears = Array.from(new Set([fyEndDate.getFullYear(), fyStartDate.getFullYear()]));
   for (var year of candidateYears) {
@@ -308,11 +337,11 @@ async function resolveGrammyWikitext(fyStart, fyEnd) {
       console.log('  Grammy: "' + title + '" ceremony date (' + (ceremonyDate ? ceremonyDate.toISOString().slice(0, 10) : 'unknown') + ') is outside this season\'s Fantasy Year window (' + fyStart + ' to ' + fyEnd + ') — skipping');
       continue;
     }
-    var hasWinner = computeGrammyCategoryResults(wikitext).length > 0;
-    if (hasWinner) { console.log('  Grammy: using "' + title + '" (ceremony ' + ceremonyDate.toISOString().slice(0, 10) + ')'); return wikitext; }
-    console.log('  Grammy: "' + title + '" has no resolvable winners yet (ceremony likely not aired)');
+    var results = computeGrammyCategoryResults(wikitext, Date.now() >= ceremonyDate.getTime());
+    if (results.length > 0) { console.log('  Grammy: using "' + title + '" (ceremony ' + ceremonyDate.toISOString().slice(0, 10) + ', ' + results.length + ' categories)'); return results; }
+    console.log('  Grammy: "' + title + '" has no nominees listed yet');
   }
-  return null;
+  return [];
 }
 
 // SUMS credit across every DISTINCT category this pick's name matches —
@@ -323,21 +352,76 @@ async function resolveGrammyWikitext(fyStart, fyEnd) {
 // categories. An artist nominated in several Grammy categories the same
 // year is common (the "General Field" categories are explicitly
 // cross-nominated with genre categories), so this has to accumulate.
-// Within a single category a win always replaces a nomination — never
-// double-counted — because extractWinnerAndNominees() already excludes
-// the winner's own line(s) from that category's nomineeCandidates.
-function resolveGrammyBonusForPick(pickName, categoryResults) {
-  var total = 0, labels = [];
+// Within a single category a win always replaces a nomination, never
+// double-counted: one row per category, and the win is checked first.
+// Returns the pick's Scoreboard rows (music_grammys shape), one per category.
+function resolveGrammyRowsForPick(pickName, categoryResults) {
+  var rows = [];
   for (var r of categoryResults) {
-    if (r.winnerCandidates.some(function(c) { return artistMatches(pickName, c); })) {
-      total += r.cat.winTier;
-      labels.push('Won ' + r.cat.label);
-    } else if (r.nomineeCandidates.some(function(c) { return artistMatches(pickName, c); })) {
-      total += r.cat.nomTier;
-      labels.push('Nominated ' + r.cat.label);
-    }
+    var won = r.winnerCandidates.some(function(c) { return artistMatches(pickName, c); });
+    var nominee = won ? null : r.nominees.find(function(n) { return artistMatches(pickName, n.name); });
+    if (!won && !nominee) continue;
+    rows.push({
+      category: r.cat.label,
+      result: won ? 'win' : 'nom',
+      entry: (won ? r.winnerWork : nominee.work) || null,
+      pts: won ? r.cat.winTier : r.cat.nomTier,
+      // Not a table column: whether this category has a winner yet.
+      decided: r.winnerCandidates.length > 0,
+    });
   }
-  return labels.length > 0 ? { tier: total, label: labels.join(' | ') } : null;
+  return rows;
+}
+
+function grammyKey(category) { return String(category || '').toLowerCase().trim(); }
+
+/**
+ * Combines this run's rows with the pick's stored music_grammys rows (in id
+ * order, which is what Settings' row<idx> locks count by), and derives the
+ * bonus from the combined list so the total always equals the rows shown.
+ * Rows are updated in place or added, never deleted: a hand-added row for a
+ * category the cron doesn't cover keeps counting, and lock positions hold.
+ * Returns null when this run found nothing for the pick.
+ */
+function planGrammyRows(freshRows, storedRows, locks, ownerName) {
+  if (freshRows.length === 0) return null;
+  var updates = [], inserts = [], finalRows = [], claimed = {};
+  (storedRows || []).forEach(function(row, i) {
+    var key = grammyKey(row.category);
+    var scored = GRAMMY_CATEGORIES.some(function(c) { return grammyKey(c.label) === key; });
+    if (scored && claimed[key]) return; // duplicate row: count the category once
+    claimed[key] = true;
+    var out = Object.assign({}, row);
+    var fresh = freshRows.find(function(f) { return grammyKey(f.category) === key; });
+    var lockPrefix = 'Musician|' + ownerName + '|';
+    // A stored win isn't undone by a page that currently shows no winner.
+    var keepsWin = fresh && row.result === 'win' && !fresh.decided;
+    if (fresh && !keepsWin && !(locks || {})[lockPrefix + 'grammys|row' + i]) {
+      var patch = {};
+      ['result', 'pts', 'entry'].forEach(function(f) {
+        if ((locks || {})[lockPrefix + 'd' + i + '|' + f]) return;
+        if (f === 'entry' && !fresh.entry) return;
+        var same = f === 'pts' ? Number(row.pts) === fresh.pts : row[f] === fresh[f];
+        if (!same) patch[f] = fresh[f];
+      });
+      Object.assign(out, patch);
+      if (Object.keys(patch).length > 0) updates.push({ id: row.id, patch: patch });
+    }
+    finalRows.push(out);
+  });
+  freshRows.forEach(function(f) {
+    if (claimed[grammyKey(f.category)]) return;
+    var row = { category: f.category, result: f.result, entry: f.entry, pts: f.pts, note: null };
+    inserts.push(row);
+    finalRows.push(row);
+  });
+  var counted = finalRows.filter(function(r) { return Number(r.pts) > 0; });
+  return {
+    tier: counted.reduce(function(sum, r) { return sum + Number(r.pts); }, 0),
+    label: counted.map(function(r) { return (r.result === 'win' ? 'Won ' : 'Nominated ') + r.category; }).join(' | '),
+    updates: updates,
+    inserts: inserts,
+  };
 }
 
 /**
@@ -787,9 +871,16 @@ module.exports = async function handler(req, res) {
 
   // Grammy bonus (see GRAMMY_CATEGORIES/computeGrammyCategoryResults
   // above) — fetched once per run, independent of the chart-data
-  // pagination below.
-  var grammyWikitext = await resolveGrammyWikitext(FY_START, FY_END);
-  var grammyCategoryResults = grammyWikitext ? computeGrammyCategoryResults(grammyWikitext) : [];
+  // pagination below. Stored rows are read too: without them a run could
+  // duplicate a row or miss a hand-added one, so a failed read skips the
+  // Grammy bonus this run and leaves what's stored.
+  var grammyCategoryResults = await resolveGrammyResults(FY_START, FY_END);
+  var { data: storedGrammys, error: grammyReadErr } = await supabase
+    .from('music_grammys').select('id, pick_id, category, result, entry, pts').in('pick_id', picks.map(function(p) { return p.id; })).order('id');
+  if (grammyReadErr) {
+    console.error('  Could not read music_grammys; skipping the Grammy bonus this run:', grammyReadErr.message);
+    grammyCategoryResults = [];
+  }
 
   // Paginate all chart entries in FY window
   // rank <= 100 is belt-and-suspenders: never score rank > 100 rows
@@ -908,7 +999,10 @@ module.exports = async function handler(req, res) {
     var metricLocked = isFieldLocked(locks, 'Musician', ownerName, 'metric');
     var bonusLocked = isFieldLocked(locks, 'Musician', ownerName, 'bonus');
 
-    var bonusEntry = resolveGrammyBonusForPick(r.pick, grammyCategoryResults);
+    var bonusEntry = planGrammyRows(
+      resolveGrammyRowsForPick(r.pick, grammyCategoryResults),
+      (storedGrammys || []).filter(function(g) { return g.pick_id === r.id; }),
+      locks, ownerName);
     var bonusWritable = !!bonusEntry && !bonusLocked;
     var newBonusVal = bonusWritable ? bonusEntry.tier : (Number(r.bonus) || 0);
 
@@ -954,6 +1048,19 @@ module.exports = async function handler(req, res) {
     if (!updatedPickRows || updatedPickRows.length === 0) {
       console.log('  ' + r.member_id + ': base/bonus changed under us (a concurrent run already applied this) — skipping duplicate score event');
       continue;
+    }
+
+    // Scoreboard's Grammy lines. A failed write is retried next run, since
+    // the plan is always made against what's stored.
+    if (bonusWritable) {
+      for (var gu of bonusEntry.updates) {
+        var { error: guErr } = await supabase.from('music_grammys').update(gu.patch).eq('id', gu.id);
+        if (guErr) console.error('✗ Grammy row update error for ' + r.member_id + ':', guErr.message);
+      }
+      if (bonusEntry.inserts.length > 0) {
+        var { error: giErr } = await supabase.from('music_grammys').insert(bonusEntry.inserts.map(function(g) { return Object.assign({ pick_id: r.id }, g); }));
+        if (giErr) console.error('✗ Grammy rows insert error for ' + r.member_id + ':', giErr.message);
+      }
     }
 
     await supabase.from('music_songs').delete().eq('pick_id', r.id);
@@ -1030,6 +1137,8 @@ module.exports = async function handler(req, res) {
   if (failedDates.length > 0) console.log('⚠ Failed: ' + failedDates.join(', '));
   return res.status(200).json(summary);
 };
+
+module.exports.__testing = { computeGrammyCategoryResults, resolveGrammyRowsForPick, planGrammyRows };
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.
