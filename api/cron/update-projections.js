@@ -1691,11 +1691,19 @@ module.exports = async function handler(req, res) {
   for (const league of ['NFL', 'NBA', 'MLB']) {
     if (!isSportBaseActive(league)) {
       // Real base-scoring cron (update-sports.js) is frozen this month —
-      // the regular season (and for MLB, the postseason right behind it)
-      // is over, nothing left to simulate. Hold the real actual values
-      // flat rather than keep Monte-Carlo-projecting movement that cron
-      // would never actually write.
-      await runStatic(league, 'static', 'final', league.toLowerCase() + '_season_over_frozen', 'Season complete — locked');
+      // the regular season is over, nothing left to simulate for BASE.
+      // Hold the real actual values flat rather than keep
+      // Monte-Carlo-projecting movement that cron would never actually
+      // write. NOT labeled 'final', even though runCategory's own
+      // categoryIsFinal mechanism exists now (see below): this shortcut
+      // skips bonusConfigFor entirely, and isSportBaseActive going false
+      // does NOT mean the real championship (the actual bonus) is over
+      // too — review caught that MLB's "inactive" months (Oct onward)
+      // overlap the World Series itself, and NFL's overlap the Super
+      // Bowl's own month; same risk for NBA/the Finals. 'deterministic'
+      // only claims "not modeled, mirrors the live value", which is
+      // honest here even while a real bonus-deciding event is still live.
+      await runStatic(league, 'static', 'deterministic', league.toLowerCase() + '_season_over_frozen', 'Season complete — locked');
       continue;
     }
     const bonusConfig = bonusConfigFor(league, seasonYear);
@@ -1722,7 +1730,10 @@ module.exports = async function handler(req, res) {
   // ── Points-based sports ──
   for (const league of ['NHL', 'MLS']) {
     if (!isSportBaseActive(league)) {
-      await runStatic(league, 'static', 'final', league.toLowerCase() + '_season_over_frozen', 'Season complete — locked');
+      // Same reasoning as the Win%-based sports loop above: this
+      // shortcut skips the real bonus odds lookup entirely, and
+      // "base inactive" isn't proof the championship is also over.
+      await runStatic(league, 'static', 'deterministic', league.toLowerCase() + '_season_over_frozen', 'Season complete — locked');
       continue;
     }
     const bonusConfig = bonusConfigFor(league, seasonYear);

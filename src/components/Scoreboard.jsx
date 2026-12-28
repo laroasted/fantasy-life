@@ -817,14 +817,21 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
          padding: `${space.xs}px ${space.md}px`, fontSize: 11, fontWeight: 700, cursor: "pointer", border: "none",
          background: scoreView === "projected" ? theme.acc : "transparent", color: scoreView === "projected" ? "#1a1300" : theme.dim,
         }}>Projected Final</button>
-       {mySeasonMember && (
-        <button type="button" role="radio" aria-checked={scoreView === "path"}
-         onClick={function () { selectScoreView("path"); }}
-         style={{
-          padding: `${space.xs}px ${space.md}px`, fontSize: 11, fontWeight: 700, cursor: "pointer", border: "none",
-          background: scoreView === "path" ? theme.acc : "transparent", color: scoreView === "path" ? "#1a1300" : theme.dim,
-         }}>Path to 1st</button>
-       )}
+       {/* No mySeasonMember gate here — the app's login is for identity,
+         not access (AGENTS.md), and Path to 1st used to render inline for
+         ANY expanded row regardless of who was viewing. Gating this
+         button the same way the old "My path to 1st" shortcut button
+         was gated (a real regression a review caught) would have hidden
+         the whole feature from anyone without a claimed member identity,
+         not just that one shortcut. selectScoreView's own
+         auto-expand-and-scroll convenience below still only fires for a
+         signed-in member with their own row to jump to. */}
+       <button type="button" role="radio" aria-checked={scoreView === "path"}
+        onClick={function () { selectScoreView("path"); }}
+        style={{
+         padding: `${space.xs}px ${space.md}px`, fontSize: 11, fontWeight: 700, cursor: "pointer", border: "none",
+         background: scoreView === "path" ? theme.acc : "transparent", color: scoreView === "path" ? "#1a1300" : theme.dim,
+        }}>Path to 1st</button>
       </div>
      )}
      {(biggestRiser || biggestFaller) && (

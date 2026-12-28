@@ -1174,15 +1174,35 @@ functions don't set `finalWhenBaseStatic`, and their own base models
 never report `static:` either, so this can't accidentally mark a
 still-live awards race "final" mid-ceremony.
 
-Relabeled `runStatic`'s NFL/NBA/MLB/NHL/MLS confidence from
-`'deterministic'` to the same `'final'` value, and gave the Scoreboard
-a dedicated label for it — "(final)", not "(final confidence)" like
-every other tier, since there's no more confidence being estimated once
-a category reads final. Country's `'deterministic'` is untouched: it
-means "not modeled, mirrors the live value" (GDP/Olympics have no
-forecast at all, at any point in the season), which is a different claim
-from "the season is over" — conflating the two would have mislabeled an
-in-season Country pick as done.
+Gave the Scoreboard a dedicated label for `'final'` — "(final)", not
+"(final confidence)" like every other tier, since there's no more
+confidence being estimated once a category reads final.
+
+**First attempt also relabeled `runStatic`'s NFL/NBA/MLB/NHL/MLS
+confidence from `'deterministic'` to `'final'` — wrong, caught by a
+PR review before merge.** `runStatic`'s freeze fires once
+`isSportBaseActive(league)` goes false, but that's a BASE-only
+signal (the regular season), and it skips `bonusConfigFor`/the real
+bonus odds lookup entirely while it's active. "Base season over"
+doesn't imply "the championship that decides the bonus is also over":
+MLB's inactive months (Oct onward) are precisely when the World
+Series itself is being played, and NFL's (Feb onward) start right
+around Super Bowl week; same risk for NBA and the Finals. Labeling
+that "final" would have been actively wrong exactly while a real
+scoring event is still live — worse than the "medium forever" bug
+this was meant to fix, since "final" is a stronger, more confident
+claim than "medium" ever was. Reverted those five call sites back to
+`'deterministic'`, which only ever claimed "not modeled, mirrors the
+live value" — true regardless of whether a championship is still
+in progress. This also means MLB specifically does NOT get `'final'`
+from this change, despite being one of the categories the user named
+— getting it there safely needs a real "is the championship also
+decided" signal for `runStatic`'s shortcut, not just the calendar
+month, and that's left as follow-up work, not invented here under
+time pressure. Country's `'deterministic'` was never touched either
+way: it means "not modeled, mirrors the live value" for a reason
+unrelated to season timing (GDP/Olympics have no forecast at all, at
+any point in the season).
 
 **Not done, flagged instead**: this only gets categories to `final`,
 not the fuller "low → medium → high → final" progression the user
