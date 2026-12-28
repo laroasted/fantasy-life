@@ -232,9 +232,9 @@ async function runWeeklyDigest(supabase, { memberId = null, dryRun = false, now 
     supabase.from('members').select('id, name'),
     supabase.from('score_history').select('member_id, category, total')
       .eq('season_year', season.year).eq('snapshot_date', dates.baseline),
-    supabase.from('calendar_events').select('title, event_date')
+    supabase.from('calendar_events').select('*')
       .eq('season_year', season.year).gte('event_date', today).lte('event_date', addDays(today, 6))
-      .order('event_date').order('sort_order').limit(5),
+      .order('event_date').order('sort_order').limit(20),
   ]);
   if (pErr) throw new Error(`picks lookup failed: ${pErr.message}`);
   if (memErr) throw new Error(`members lookup failed: ${memErr.message}`);
@@ -250,7 +250,9 @@ async function runWeeklyDigest(supabase, { memberId = null, dryRun = false, now 
 
   const standings = computeOverallStandings(seasonMembers, picks);
   const lastWeekStandings = computeOverallStandings(seasonMembers, baselineRows);
-  const upcomingEvents = evErr ? [] : (events || []);
+  // Skip dates that are still estimates (calendarTemplate.js). A date changed
+  // by hand no longer equals auto_date, so it counts as confirmed.
+  const upcomingEvents = evErr ? [] : (events || []).filter((e) => !(e.is_date_tbd && e.event_date === e.auto_date));
 
   const lastWeekTotal = {};
   lastWeekStandings.forEach((s) => { lastWeekTotal[s.id] = s.totalPts; });

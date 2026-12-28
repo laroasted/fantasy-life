@@ -22,7 +22,8 @@ const { createClient } = require('@supabase/supabase-js');
 const { sendPushToAllSubscribers, sendPushToMember, isAllowedPushEndpoint } = require('./_lib/push');
 const { runWeeklyDigest } = require('./_lib/weeklyDigest');
 const { runGameDay } = require('./_lib/gameDay');
-const { withRunLog } = require('./_lib/cronRuns');
+const { runCalendarSync } = require('./_lib/calendarSync');
+const { withRunLog, notifyCommissioners } = require('./_lib/cronRuns');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -160,19 +161,7 @@ async function handleNotifyTurn(req, res, supabase) {
 // from a Vercel function instead of directly from the browser, since
 // sending a push has to happen server-side (VAPID_PRIVATE_KEY).
 async function handleTestMember(req, res, supabase) {
-  const authHeader = req.headers['authorization'] || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
-  if (!token) {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
-
-  const callerClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-    global: { headers: { Authorization: `Bearer ${token}` } },
-  });
-  const { data: isCommish, error: commishErr } = await callerClient.rpc('is_commissioner');
-  if (commishErr || !isCommish) {
-    return res.status(403).json({ error: 'Commissioner only' });
-  }
+  if (!(await requireCommissioner(req, res))) return undefined;
 
   const { memberId } = req.body || {};
   if (!memberId || typeof memberId !== 'string') {
@@ -185,6 +174,27 @@ async function handleTestMember(req, res, supabase) {
     url: '/',
   });
   return res.status(200).json(result);
+}
+
+// True when the caller's own session belongs to a commissioner. Otherwise
+// answers the request itself (401/403) and returns false.
+async function requireCommissioner(req, res) {
+  const authHeader = req.headers['authorization'] || '';
+  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+  if (!token) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return false;
+  }
+
+  const callerClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    global: { headers: { Authorization: `Bearer ${token}` } },
+  });
+  const { data: isCommish, error: commishErr } = await callerClient.rpc('is_commissioner');
+  if (commishErr || !isCommish) {
+    res.status(403).json({ error: 'Commissioner only' });
+    return false;
+  }
+  return true;
 }
 
 async function handleTest(req, res, supabase) {
@@ -309,6 +319,40 @@ function gameDayRoute(req, res, supabase) {
   return withRunLog('game-day', (rq, rs) => handleGameDay(rq, rs, supabase))(req, res);
 }
 
+// Fills in the Calendar (api/_lib/calendarSync.js). Two callers: vercel.json's
+// daily "calendar-sync" schedule (CRON_SECRET, logged in cron_runs), and the
+// commissioner's browser right after a draft is finalized (their own session),
+// so a new season's calendar doesn't wait for the next daily run.
+async function handleCalendarSync(req, res, supabase) {
+  try {
+    const result = await runCalendarSync(supabase);
+    if (result.skipped) {
+      console.log(`calendar-sync: skipped (${result.skipped})`);
+      return res.status(200).json(Object.assign(result, { message: `Skipped: ${result.skipped}` }));
+    }
+    result.message = `Added ${result.events_added} events; films: ${result.films_added} added, ${result.films_updated} updated, ${result.films_removed} removed`
+      + result.held.map((h) => `; held ${h.title} (${h.from} to ${h.to})`).join('');
+    // A held date stays held until someone fixes it, so remind weekly, not daily.
+    if (result.held.length > 0 && new Date().getUTCDay() === 1) {
+      const h = result.held[0];
+      await notifyCommissioners(supabase, { title: 'Calendar date needs a look', body: `${h.title}: source now says ${h.to}, calendar says ${h.from}.`, url: '/?tab=calendar' });
+    }
+    return res.status(200).json(result);
+  } catch (err) {
+    console.error('calendar-sync failed:', err.message);
+    return res.status(500).json({ error: 'Calendar sync failed', detail: err.message });
+  }
+}
+
+async function calendarSyncRoute(req, res, supabase) {
+  const cronSecret = process.env.CRON_SECRET;
+  if (cronSecret && req.headers['authorization'] === `Bearer ${cronSecret}`) {
+    return withRunLog('calendar-sync', (rq, rs) => handleCalendarSync(rq, rs, supabase))(req, res);
+  }
+  if (!(await requireCommissioner(req, res))) return undefined;
+  return handleCalendarSync(req, res, supabase);
+}
+
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed, use POST' });
@@ -341,6 +385,7 @@ module.exports = async function handler(req, res) {
     case 'test': return handleTest(req, res, supabase);
     case 'weekly-digest': return weeklyDigestRoute(req, res, supabase);
     case 'game-day': return gameDayRoute(req, res, supabase);
+    case 'calendar-sync': return calendarSyncRoute(req, res, supabase);
     default: return res.status(404).json({ error: 'Unknown push action' });
   }
 };

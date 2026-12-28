@@ -949,6 +949,11 @@ undrafted, no pick is projected the 10, and the second favorite, if drafted,
 is projected the 7. A team past the ladder length (e.g. 13th-best odds in
 a 12-team CFP) gets 0 and keeps whatever bonus it has already banked.
 
+NCAAF also checks real results (`cfpDecidedPickIds()`): a team that lost a
+CFP game, or has no CFP row in `sport_rounds` once the first round is over
+(Dec 24), is left out of the odds ranking and keeps its banked bonus. Title
+odds can still list teams that missed the field.
+
 Only winner-shaped questions (`WINNER_QUESTION_RE` / `NON_WINNER_QUESTION_RE`)
 count toward the field, so Tennis's non-strict lookup gets a field rank
 too, without "reach the semifinal"-type markets skewing it. If a market
@@ -960,3 +965,29 @@ that fallback. Not verified against a live Australian Open market
 NCAAB for season Y scores the March Y tournament, which is over (and its
 market closed) by the time the season's fall projections run, so this
 only starts affecting NCAAB for a season whose tournament is still ahead.
+
+## Path to 1st ("What do I need?")
+
+Client-side only (`src/utils/pathToFirst.js`). Turns the stored projections
+plus live results into a checklist of real outcomes: "Seahawks reach the NFC
+title game, Notre Dame out before the semifinal".
+
+- **Open picks:** NFL (projected or actual playoff teams), CFP teams still
+  alive in `sport_rounds`, every Australian Open pick until it's played,
+  projected Oscar nominees, projected Grammy winners. CFP teams come from
+  results because title odds can still list teams that missed the field.
+- **Search:** every combination of the member's own outcomes, plus rivals'
+  picks finishing below their projection, checked against everyone in the
+  league. The member's unlisted picks are assumed to add nothing more;
+  rivals' unlisted picks are assumed to land as projected.
+- **Bracket rules:** one champion per event, one Super Bowl team per
+  conference. Not modeled: who plays whom, or teams nobody drafted.
+- **Ranking paths:** each round still to win counts as a coin flip, plus a
+  small charge per result listed. That only orders paths. Never show it.
+- **Limits:** at most six results. If none reaches 1st, the panel shows the
+  best finish that can be reached.
+- **Base points:** held at projection, except the member may need to beat it
+  by a few, up to the simulated p90 swing (root sum of squares).
+- **Leader:** if they need nothing, it shows the simplest way a rival passes
+  them. If any single result is enough, the options are listed together.
+- **Not counted:** Stock moves and awards nobody projected.

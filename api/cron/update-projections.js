@@ -1090,8 +1090,12 @@ function addTierBonus(models, probs, tierValues, tierLabels) {
  * likely pick in this market gets credit (no 2nd/3rd place tier) — for
  * an award category that has exactly one winner and no partial-credit
  * placement, like a Grammy category. */
-function addSingleWinnerTier(models, probs, tier, label) {
-  return addTierBonus(models, probs, [tier], label ? [label] : undefined);
+function addSingleWinnerTier(models, probs, tier, label, bankedByPickId) {
+  // A win replaces what this category already paid (its nomination, or the
+  // win itself once settled), so only the difference is added.
+  const contenders = models.filter((m) => typeof probs[m.id] === 'number').sort((a, b) => probs[b.id] - probs[a.id]);
+  const banked = (contenders[0] && bankedByPickId && bankedByPickId[contenders[0].id]) || 0;
+  return addTierBonus(models, probs, [Math.max(0, tier - banked)], label ? [label] : undefined);
 }
 
 /**
@@ -1119,6 +1123,25 @@ function combinedAwardTierBonus(models, winProbs, winTier, winLabel, nomProbs, n
     else if (nomValue > m.actualBonus) note = nomLabel;
     return Object.assign({}, m, { bonusSampler: () => projected, bonusNote: note });
   });
+}
+
+/** Drops odds for picks that aren't nominated (keys of bankedByPickId). */
+function onlyNominees(probs, bankedByPickId) {
+  return Object.fromEntries(Object.entries(probs).filter(([id]) => id in bankedByPickId));
+}
+
+/** Pick id → points already paid for `awardLabel`, read from the bonus notes
+ * update-entertainment.js writes ("Nominated Best Actor (Film) | ..."). Null
+ * until any Actor or Actress pick has one, i.e. nominations aren't out. */
+function leadOscarBanked(filmPicks, awardLabel) {
+  const notes = filmPicks.map((p) => [p.id, String(p.bonus_note || '').split(' | ')]);
+  if (!notes.some(([, ls]) => ls.some((l) => /^(Nominated|Won) Best /.test(l)))) return null;
+  const banked = {};
+  notes.forEach(([id, ls]) => ls.forEach((l) => {
+    const m = l.match(/^(Nominated|Won) (.+?)(?: \(.*)?$/);
+    if (m && m[2] === awardLabel) banked[id] = m[1] === 'Won' ? 10 : 3;
+  }));
+  return banked;
 }
 
 /**
@@ -1153,7 +1176,11 @@ function combinedAwardTierBonus(models, winProbs, winTier, winLabel, nomProbs, n
  * "Supporting" — every real Oscars event here is literally titled
  * "Oscars 2027: ...", so this is a precise match, not a broadened guess.
  */
-async function applyOscarBonus(models, pastDeadline, awardLabel) {
+// leadBanked: null before nominations are out, else pick id → what the lead
+// category has already paid each nominee (see leadOscarBanked). From then on
+// only real nominees can be projected to win, and a win replaces the
+// nomination's points.
+async function applyOscarBonus(models, pastDeadline, awardLabel, leadBanked) {
   const oscarEventOnly = (ev) => /oscar/i.test(ev.title || '') && !/supporting/i.test(ev.title || '');
   let winProbs = {}, winReason = 'skipped:time_budget_exceeded';
   if (!pastDeadline()) {
@@ -1163,6 +1190,12 @@ async function applyOscarBonus(models, pastDeadline, awardLabel) {
       winProbs = lookup.probs; winReason = lookup.reason || 'matched';
     } catch (e) { winReason = 'exception:' + e.message; }
     await delay(150);
+  }
+  if (leadBanked) {
+    return {
+      models: addSingleWinnerTier(models, onlyNominees(winProbs, leadBanked), 10, 'Projected to win ' + awardLabel, leadBanked),
+      sourceNoteSuffix: 'oscar_bonus(win:' + winReason + '|nom:announced)',
+    };
   }
 
   let nomProbs = {}, nomReason = 'skipped:time_budget_exceeded';
@@ -1205,7 +1238,8 @@ const GRAMMY_MARKETS = [
   { title: 'Best New Artist Winner', tier: 3 },
 ];
 
-async function applyGrammyBonus(models, pastDeadline) {
+// grammyRows: the picks' music_grammys rows (points already in picks.bonus).
+async function applyGrammyBonus(models, pastDeadline, grammyRows) {
   let current = models;
   const reasonParts = [];
   for (const market of GRAMMY_MARKETS) {
@@ -1214,7 +1248,14 @@ async function applyGrammyBonus(models, pastDeadline) {
     let lookup;
     try { lookup = await findMarketProbabilitiesForPicks(market.title, picksWithVariants); }
     catch (e) { lookup = { probs: {}, reason: 'exception:' + e.message }; }
-    current = addSingleWinnerTier(current, lookup.probs, market.tier, 'Projected to win ' + market.title.replace(/ Winner$/, ''));
+    const award = market.title.replace(/ Winner$/, '');
+    const bankedByPickId = {};
+    (grammyRows || []).forEach((g) => {
+      if (String(g.category || '').toLowerCase().trim() === award.toLowerCase()) bankedByPickId[g.pick_id] = Number(g.pts) || 0;
+    });
+    // Rows exist once nominations are out: from then on only nominees can win.
+    const probs = (grammyRows || []).length > 0 ? onlyNominees(lookup.probs, bankedByPickId) : lookup.probs;
+    current = addSingleWinnerTier(current, probs, market.tier, 'Projected to win ' + award, bankedByPickId);
     reasonParts.push(market.title + ':' + (lookup.reason || 'matched'));
     await delay(150);
   }
@@ -1337,7 +1378,7 @@ module.exports = async function handler(req, res) {
   (membersArr || []).forEach((m) => { ownerNameById[m.id] = m.name; });
 
   const { data: allPicks, error: picksErr } = await supabase
-    .from('picks').select('id, member_id, category, pick, base, bonus, total, metric, record')
+    .from('picks').select('id, member_id, category, pick, base, bonus, bonus_note, total, metric, record')
     .eq('season_year', seasonYear);
   if (picksErr || !allPicks || allPicks.length === 0) {
     return res.status(200).json({ message: 'No picks found for season ' + seasonYear });
@@ -1422,10 +1463,13 @@ module.exports = async function handler(req, res) {
         // to win" note (Illinois showed "Lost in Final Four" next to "50%
         // projected to win NCAA Tournament"), and in the tier-ladder path
         // it would occupy a projected bracket slot a live pick should get.
-        const openModels = models.filter((m) => !m.lockedBonus);
+        // Same for a pick whose real result already rules it out
+        // (decidedPickIds, see cfpDecidedPickIds): it keeps what it banked.
+        const decided = bonusConfig.decidedPickIds || new Set();
+        const openModels = models.filter((m) => !m.lockedBonus && !decided.has(m.id));
         const picksWithVariants = openModels.map((m) => ({ id: m.id, nameVariants: nameVariants(m.pickName) }));
         const lookupOpts = { strictWinner: !!bonusConfig.strictWinner, targetYear: bonusConfig.targetYear || null };
-        const skippedLookup = () => ({ probs: {}, reason: openModels.length === 0 ? 'skipped:all_bonuses_locked' : 'skipped:time_budget_exceeded' });
+        const skippedLookup = () => ({ probs: {}, reason: openModels.length === 0 ? 'skipped:all_bonuses_locked_or_decided' : 'skipped:time_budget_exceeded' });
 
         if (bonusConfig.kind === 'tierLadder') {
           // Match on the PICKED TEAM/ATHLETE's name, never the league
@@ -1586,9 +1630,22 @@ module.exports = async function handler(req, res) {
   // its real recorded bonus; the ladder only matters for a season whose
   // tournament is still ahead.
   const notWomens = (ev) => !/\bwomen'?s?\b|\bwnba\b/i.test(ev.title || '');
+  //
+  // Once the real CFP field is known, results beat odds: the market can
+  // still list teams that missed the field, and ranking them handed out a
+  // phantom first-round +2 (seen Dec 2026: Oregon, Ohio State, LSU).
+  const ncaafPickIds = (picksByCategory['NCAAF'] || []).map((p) => p.id);
+  let cfpDecided = new Set();
+  if (ncaafPickIds.length > 0) {
+    const { data, error } = await supabase
+      .from('sport_rounds').select('pick_id, round_name, result').in('pick_id', ncaafPickIds);
+    if (error) console.error('  NCAAF: sport_rounds read failed, projecting from odds alone:', error.message);
+    else cfpDecided = cfpDecidedPickIds(ncaafPickIds, data, seasonYear, new Date());
+  }
   await runCategory('NCAAF', 'desc', (picks) => buildCollegeRankingModel(picks, 'NCAAF', ownerNameById),
     { kind: 'tierLadder', titleKeyword: 'College Football National Champion', tierValues: NCAAF_BRACKET.tierValues,
-      tierLabels: NCAAF_BRACKET.tierLabels, mode: 'replace', strictWinner: true, targetYear: seasonYear + 1, eventFilter: notWomens });
+      tierLabels: NCAAF_BRACKET.tierLabels, mode: 'replace', strictWinner: true, targetYear: seasonYear + 1, eventFilter: notWomens,
+      decidedPickIds: cfpDecided });
   await runCategory('NCAAB', 'desc', (picks) => buildCollegeRankingModel(picks, 'NCAAB', ownerNameById),
     { kind: 'tierLadder', titleKeyword: 'NCAA Basketball Champion', tierValues: NCAAB_BRACKET.tierValues,
       tierLabels: NCAAB_BRACKET.tierLabels, mode: 'replace', strictWinner: true, targetYear: seasonYear, eventFilter: notWomens });
@@ -1638,13 +1695,22 @@ module.exports = async function handler(req, res) {
   // generic "Academy Awards" EV search, which was too broad to
   // distinguish Best Actor from Best Supporting Actor and didn't model
   // nominations at all.
+  const filmPicks = (picksByCategory.Actor || []).concat(picksByCategory.Actress || []);
   await runCategory('Actor', 'desc', (picks) => buildFilmModel(picks, fyEnd, ownerNameById, pastDeadline, avgRtByPickId),
-    { kind: 'custom', apply: (models, pastDeadlineFn) => applyOscarBonus(models, pastDeadlineFn, 'Best Actor') });
+    { kind: 'custom', apply: (models, pastDeadlineFn) => applyOscarBonus(models, pastDeadlineFn, 'Best Actor', leadOscarBanked(filmPicks, 'Best Actor')) });
   await runCategory('Actress', 'desc', (picks) => buildFilmModel(picks, fyEnd, ownerNameById, pastDeadline, avgRtByPickId),
-    { kind: 'custom', apply: (models, pastDeadlineFn) => applyOscarBonus(models, pastDeadlineFn, 'Best Actress') });
+    { kind: 'custom', apply: (models, pastDeadlineFn) => applyOscarBonus(models, pastDeadlineFn, 'Best Actress', leadOscarBanked(filmPicks, 'Best Actress')) });
   // ── Musician ──
+  // A failed read throws inside runCategory, which logs it and keeps the
+  // stored projection rather than writing one that double counts.
+  const loadGrammyRows = async () => {
+    const { data, error } = await supabase.from('music_grammys').select('pick_id, category, pts')
+      .in('pick_id', (picksByCategory.Musician || []).map((p) => p.id));
+    if (error) throw new Error('music_grammys read failed: ' + error.message);
+    return data;
+  };
   await runCategory('Musician', 'desc', (picks) => buildMusicianModel(picks, fyStart, fyEnd, ownerNameById),
-    { kind: 'custom', apply: (models, pastDeadlineFn) => applyGrammyBonus(models, pastDeadlineFn) });
+    { kind: 'custom', apply: (models, pastDeadlineFn) => loadGrammyRows().then((rows) => applyGrammyBonus(models, pastDeadlineFn, rows)) });
   // ── Deterministic / explicitly-not-a-forecast categories ──
   await runStatic('Country', 'static', 'deterministic');
   await runStatic('Stock', 'trend_only', 'not_a_projection');
@@ -1744,6 +1810,21 @@ function tennisAoBonusMode(rows, readError) {
   return (rows || []).some((r) => isAoRow(r) && isPlayed(r)) ? 'replace' : 'addRanked';
 }
 
+// NCAAF picks whose CFP bonus can't change any more, from the round rows
+// update-college.js writes (sport_rounds): teams that lost a CFP game, and
+// teams that never made the field. A missing row only means "missed the
+// field" once the first round is over. Before that, a team in the field
+// without a bye has no row either, since rows are written after a game. The
+// first round is always finished by Christmas Eve, and at least one pick must
+// have a CFP row, so an empty table (cron down) never rules everyone out.
+function cfpDecidedPickIds(pickIds, rows, seasonYear, now) {
+  const cfpRows = (rows || []).filter((r) => /^CFP |^National Championship$/.test(r.round_name || ''));
+  const inField = new Set(cfpRows.map((r) => r.pick_id));
+  const fieldKnown = inField.size > 0 && now.getTime() >= Date.UTC(seasonYear, 11, 24);
+  const lost = new Set(cfpRows.filter((r) => r.result === 'Lost').map((r) => r.pick_id));
+  return new Set(pickIds.filter((id) => lost.has(id) || (fieldKnown && !inField.has(id))));
+}
+
 // Same ladder, past tense — for NBA/NHL's bonus-locked case, where the
 // real outcome (from the PRECEDING season) is already known rather than
 // projected. Reverse-matched against a pick's actualBonus value in the
@@ -1796,7 +1877,7 @@ function bonusConfigFor(league, seasonYear) {
 
 // Exported for local unit testing of the pure math core (see
 // scripts/test-projections-math.js) — not used by the Vercel handler.
-module.exports.__testing = { rankIntoTierBonus, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
+module.exports.__testing = { addSingleWinnerTier, onlyNominees, leadOscarBanked, rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.

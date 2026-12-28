@@ -188,7 +188,7 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
 | `tab_viewed` | app-wide | `tab_name`, `previous_tab`, `is_mobile` |
 | `push_notifications_toggled` | app-wide | `is_enabled`, `reason` (on failure) |
 | `category_filter_changed` | scoreboard, trends, settings, recap | `surface`, `category`, `previous_category` |
-| `member_row_expanded` | scoreboard | `surface`, `category`, `member_name` |
+| `member_row_expanded` | scoreboard | `surface`, `category`, `member_name`, `source` (`path_button` when opened by "My path to 1st") |
 | `data_fallback_used` | season, calendar, trends, activity_feed | `surface`, `fallback_level`, `reason` |
 | `app_loaded` | app | `data_source`, `is_mobile`, `archived_season_count` |
 | `season_loaded` | app | `data_source`, `year`, `is_refresh`, `trigger` (`initial`\|`manual_refresh`\|`realtime`\|`settings_resync`\|`resume`\|`reconnect`) |
@@ -350,6 +350,13 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   toggle in `src/components/Scoreboard.jsx`. Degrades to hiding the toggle
   entirely if no projections have loaded for the season — never blocks or
   errors the real scoreboard.
+- **Path to 1st** (`src/utils/pathToFirst.js`, `PathToFirst.jsx`): shown in
+  every member's expanded Overall row as a short list of real results they
+  need. The search's coin-flip costs only rank paths; never show them (or
+  p10/p90) as odds, since projected bonuses are one fixed bracket slot per
+  pick. Paywalled members get the paywall panel instead, a paywalled
+  comparison target hides the panel, and a paywalled rival is never named as
+  the threat to the leader. See "Path to 1st" in the design doc.
 
 ## Push notifications (Web Push via the PWA)
 
@@ -558,6 +565,29 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   still re-export them on `module.exports` for their tests. The loose
   `matchAthlete()` stays in `update-events.js`.
 
+## Calendar sync
+
+- `api/_lib/calendarSync.js`, run as `?action=calendar-sync` in `api/push.js`
+  (no new Serverless Function): daily from `vercel.json` (logged in
+  `cron_runs` as `calendar-sync`), and by the commissioner's browser right
+  after a draft is finalized (`syncCalendar()` in `src/utils/push.js`).
+  Needs `supabase/phase30_calendar_sync.sql`; until then it skips.
+- A season with no non-film rows gets the fixed list in
+  `api/_lib/calendarTemplate.js`. Its dates are estimates, stored with
+  `is_date_tbd` and shown as "TBD"; TBD rows are left out of the header's next
+  event, the Monday digest and Path to 1st dates. **Keep the titles stable:**
+  Path to 1st matches on them.
+- Film rows mirror `film_entries` (the films the scoreboard counts), including
+  date changes of any size. A film with no box office is dropped two weeks
+  after release. Oscar night comes from Wikipedia; once confirmed, a move of
+  more than 14 days is held and commissioners are told (Mondays).
+- **Hand edits win.** A row is only managed while `event_date` equals
+  `auto_date`. To set a date by hand, change `event_date` alone. To keep a
+  film off the Calendar, delete it in Settings; a row deleted from the
+  table comes back.
+- Not built yet: confirming sports dates from ESPN. Until then, sports rows
+  stay TBD unless edited.
+
 ## Draft-time pick lookup (autocomplete / "did you mean")
 
 - Fixes a real gap: the categories with no closed option list (Actor,
@@ -722,6 +752,11 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   Olympics, Stock close price) only sticks if the commissioner locks it.
 - Breakdown rows for Tennis/Golf/F1 (`event_majors`) are also written by
   `update-events.js`; see "Breakdown rows" in `docs/bonus-automation.md`.
+
+- Grammy lines (`music_grammys`) and the Musician bonus are written by
+  `update-billboard.js`, nominations as soon as they're announced; the bonus
+  is the sum of the pick's rows. Covers 7 categories (`GRAMMY_CATEGORIES`).
+  See "Grammy nominations score when announced" in `docs/bonus-automation.md`.
 
 ## Actor/Actress film rows (`update-entertainment.js`)
 

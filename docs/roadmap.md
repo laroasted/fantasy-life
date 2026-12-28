@@ -15,12 +15,14 @@ its status. Confidence levels are given where a claim is an estimate.
 | 6 | Store external IDs on picks (stop re-matching by name) | Correctness | ✅ Done (#117, #125, #126) · run phase26 SQL |
 | 7 | One-round-trip season query | Perf | ✅ Done (#114) · run phase27 SQL |
 | 8 | Monday morning digest push | Product | ✅ Done (#115) · first send Mon Dec 14 |
+| 9 | "What do I need?" (Path to 1st) on the Scoreboard | Product | ✅ Built |
 | — | Backlog: smaller perf items, cleanup, product ideas | Mixed | Backlog |
 
 Each item is built in its own Claude Code session and PR. Migrations:
 phase26 (6a), phase27 (7) and phase28 (3) have merged and must be run by
 hand in the Supabase SQL editor; each file is idempotent and the code
-works without it. phase29 is unused.
+works without it (except phase29, a policy-only fix that makes the live
+Calendar readable: `supabase/phase29_calendar_events_public_read.sql`).
 
 **SQL to run, in any order:** `supabase/phase26_pick_external_ids.sql`,
 `supabase/phase27_season_payload_rpc.sql`, `supabase/phase28_cron_runs.sql`.
@@ -275,7 +277,14 @@ must fit under the 12-function cap (see item 3).
   Calendar data). Tennis covers only matches ESPN has scheduled by 11am.
 - All-time league history: standings, titles per member, record book from
   archived seasons.
-- "What do I need?" view built on projections: per-member paths to first.
+- ✅ "What do I need?" view (Path to 1st): see `docs/projections-feature-plan.md`.
+- ✅ New seasons get a Calendar at the draft, and film dates stay current
+  (`api/_lib/calendarSync.js`; run `supabase/phase30_calendar_sync.sql`).
+- Confirm sports dates from ESPN, which would replace the "TBD" rows. Check
+  first how far ahead ESPN lists each event.
+- MLS scoring for 2027: the league plays a short February to May 2027 season,
+  then July to May. `update-sports.js` still assumes April to December. Decide
+  which season counts before the March draft.
 - Pro Bowl / All-Star bonus stays manual (1 point, once a year).
 
 ## Open questions

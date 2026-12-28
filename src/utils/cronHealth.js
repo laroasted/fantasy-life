@@ -26,6 +26,8 @@ export var CRON_JOBS = [
  // api/push.js?action=game-day, daily at 11:00 America/New_York: the 15:00
  // UTC hour in summer, 16:00 in winter (same handling as the digest).
  { job: "game-day", label: "Game-day pushes", cadence: "Daily", schedule: { hour: 15, minute: 0, tz: "America/New_York" } },
+ // Also not under api/cron/: api/push.js?action=calendar-sync.
+ { job: "calendar-sync", label: "Calendar", cadence: "Daily", schedule: { hour: 4, minute: 0 } },
 ];
 
 // Vercel Hobby fires a cron anywhere inside its scheduled hour, and a job

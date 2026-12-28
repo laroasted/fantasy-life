@@ -9,10 +9,10 @@ test("CRON_JOBS matches vercel.json's schedules", () => {
   const toCron = (s) =>
     [s.minute, s.hour, s.dayOfMonth != null ? s.dayOfMonth : "*", "*", s.daysOfWeek ? (s.daysOfWeek.length === 5 ? "1-5" : s.daysOfWeek.join(",")) : "*"].join(" ");
   // Every schedule wrapped by withRunLog(): the api/cron/* data jobs, plus
-  // the Monday digest and the daily game-day push (api/push.js).
+  // the Monday digest, the calendar sync and the daily game-day push
+  // (api/push.js actions).
   const loggedSchedules = Object.keys(vercel.schedules).filter((k) =>
-    vercel.schedules[k].path.startsWith("/api/cron/") ||
-    ["/api/push?action=weekly-digest", "/api/push?action=game-day"].includes(vercel.schedules[k].path));
+    vercel.schedules[k].path.startsWith("/api/cron/") || vercel.schedules[k].path.startsWith("/api/push?action="));
   expect(CRON_JOBS.map((j) => j.job).sort()).toEqual(loggedSchedules.sort());
   CRON_JOBS.forEach((j) => {
     const v = vercel.schedules[j.job];

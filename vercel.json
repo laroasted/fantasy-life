@@ -67,6 +67,11 @@
       "timezone": "America/New_York",
       "path": "/api/push?action=game-day",
       "requestMethod": "POST"
+    },
+    "calendar-sync": {
+      "schedule": "0 4 * * *",
+      "path": "/api/push?action=calendar-sync",
+      "requestMethod": "POST"
     }
   }
 }
