@@ -276,9 +276,13 @@ must fit under the 12-function cap (see item 3).
   (`api/_lib/calendarSync.js`; run `supabase/phase30_calendar_sync.sql`).
 - Confirm sports dates from ESPN, which would replace the "TBD" rows. Check
   first how far ahead ESPN lists each event.
-- MLS scoring for 2027: the league plays a short February to May 2027 season,
-  then July to May. `update-sports.js` still assumes April to December. Decide
-  which season counts before the March draft.
+- ✅ MLS scoring follows the league's 2027 calendar change
+  (`api/_lib/mlsSeason.js`).
+- Before the May 2028 MLS playoffs: the first two rounds become two-game,
+  total-goals series. Points come out right, but a team that wins one game and
+  loses the other would read "series live". Add goal totals once MLS publishes
+  its tiebreaker. Also check ESPN's round names, and update the MLS bonus text
+  in `src/constants/categories.js` (no more conference rounds).
 - Pro Bowl / All-Star bonus stays manual (1 point, once a year).
 
 ## Open questions

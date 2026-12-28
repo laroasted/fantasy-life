@@ -98,13 +98,16 @@ function seasonTemplate(y, draftDate) {
     ['oscars', oscars, 'Film', 'awards_show', true, `${oscarNumber} Academy Awards (Oscars)`, `Last scored event of the ${y} fantasy year (Actor/Actress bonus)`],
     ['season_end', oscars, 'General', 'other', false, `Fantasy Life ${y} Season Ends`, `Oscar night — ${y} season stays active until the ${next} draft`],
   ];
-  // MLS moves to a July-to-May season in 2027, after a short February-to-May
-  // 2027 season, so its title is decided in May from then on.
+  // From 2027 the MLS title is decided in May. The 2027 fantasy year scores only
+  // the short February-May season; from 2028 it also scores the season starting
+  // in July (mlsSeason.js).
   if (y >= 2027) {
     rows.push(
       ['mls_playoffs', nth(y, 5, SAT, 3), 'MLS', 'playoffs_start', true, 'MLS Playoffs Begin', 'First playoff matches'],
       ['mls_cup', last(y, 5, SAT), 'MLS', 'championship', true, 'MLS Cup Final', 'MLS title game'],
-      ['mls_open', nth(y, 7, SAT, 3), 'MLS', 'season_start', false, 'MLS Season Opens', `${season} MLS regular season begins`],
+      y === 2027
+        ? ['mls_season_end', '2027-05-08', 'MLS', 'season_end', false, 'MLS Regular Season Ends', 'Final day of the 2027 sprint season · standings freeze']
+        : ['mls_open', nth(y, 7, SAT, 3), 'MLS', 'season_start', false, 'MLS Season Opens', `${season} MLS regular season begins`],
     );
   }
 
