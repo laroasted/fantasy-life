@@ -1229,6 +1229,20 @@ async function applyOscarBonus(models, pastDeadline, awardLabel, leadBanked) {
  * that market's tier, added on top of whatever's already banked — an
  * artist can genuinely win more than one Grammy category in the same
  * ceremony, unlike a sports bracket's single champion.
+ *
+ * eventFilter, same idea as Oscar's oscarEventOnly: a loose full-text
+ * search for e.g. "Best Rap Album Winner" has no guarantee of staying
+ * inside the real ceremony's own events — confirmed live (via
+ * Alexandria) that the real markets are titled "Grammys 2027: <Award>
+ * Winner", so requiring "grammy" in the event title and excluding
+ * "latin" (the Latin Grammys run their own parallel categories, e.g.
+ * their own Album of the Year, which this search phrase could just as
+ * easily surface) keeps this scoped the same way the Oscar lookup is
+ * scoped to real Oscars events instead of Golden Globes ones. No live
+ * cross-match was found for the current GRAMMY_MARKETS searches (each
+ * one still returns exactly one event today), unlike the Oscar case —
+ * this is the same defensive scoping Oscar needed only after a live
+ * Golden Globes leak, added here before one is ever caught doing it.
  */
 const GRAMMY_MARKETS = [
   { title: 'Album of the Year Winner', tier: 7 },
@@ -1238,6 +1252,10 @@ const GRAMMY_MARKETS = [
   { title: 'Best New Artist Winner', tier: 3 },
 ];
 
+function grammyEventOnly(ev) {
+  return /grammy/i.test(ev.title || '') && !/latin/i.test(ev.title || '');
+}
+
 // grammyRows: the picks' music_grammys rows (points already in picks.bonus).
 async function applyGrammyBonus(models, pastDeadline, grammyRows) {
   let current = models;
@@ -1246,7 +1264,7 @@ async function applyGrammyBonus(models, pastDeadline, grammyRows) {
     if (pastDeadline()) { reasonParts.push(market.title + ':skipped:time_budget_exceeded'); break; }
     const picksWithVariants = current.map((m) => ({ id: m.id, nameVariants: [m.pickName] }));
     let lookup;
-    try { lookup = await findMarketProbabilitiesForPicks(market.title, picksWithVariants); }
+    try { lookup = await findMarketProbabilitiesForPicks(market.title, picksWithVariants, grammyEventOnly); }
     catch (e) { lookup = { probs: {}, reason: 'exception:' + e.message }; }
     const award = market.title.replace(/ Winner$/, '');
     const bankedByPickId = {};

@@ -990,4 +990,46 @@ title game, Notre Dame out before the semifinal".
   by a few, up to the simulated p90 swing (root sum of squares).
 - **Leader:** if they need nothing, it shows the simplest way a rival passes
   them. If any single result is enough, the options are listed together.
+
+## Grammy bonus could project a real non-nominee to win (2026-12)
+
+User audit: the live Scoreboard showed Drake "Projected to win Best Rap
+Album" — he isn't nominated this cycle (confirmed via Alexandria: the
+real `69th Annual GRAMMY Awards` nominees don't include him).
+
+Confirmed live, not guessed: `music_grammys` has zero rows for Drake's
+pick in any category, and `projections.computed_at` for that row was
+earlier the same day as the fix below — the stale note was written by a
+run that predates it, not a currently-reproducing bug by the time this
+was investigated. Root cause, traced through `applyGrammyBonus` and
+reproduced against the real Polymarket payload: before nominations are
+announced, every nominee's own winner-market question is its own binary
+Yes/No sub-market inside one event (e.g. "Grammys 2027: Best Rap Album
+Winner"), and once a pre-nomination name isn't actually nominated, *that
+one sub-market* resolves to "No" (price 0) immediately — while the
+*event* itself stays open (other nominees are still undecided). Drake's
+own sub-market had already resolved to 0 this way. Nothing in
+`addSingleWinnerTier`/`addTierBonus` requires a minimum probability to
+"win" a tier — it just ranks whoever matched and takes the top of the
+list — so with no other pick's name matching anything in that event at
+all, Drake's resolved-to-zero sub-market was the only, and therefore
+"top", contender. The same-day nominee gate (`onlyNominees`, keyed off
+real `music_grammys` rows) already closes this specific case going
+forward, independent of anything below.
+
+Separately, **and the actual ask here**: Grammy's lookups had no
+`eventFilter` at all, unlike Oscar's `oscarEventOnly` (added in the
+fourteenth iteration after a live Golden Globes cross-match). A loose
+full-text search for e.g. "Album of the Year Winner" has no structural
+guarantee it stays inside the real Grammy ceremony's own events — it
+just happened not to, for the current GRAMMY_MARKETS searches, when
+checked live today (each one came back with exactly one event, the real
+"Grammys 2027: ..." one). Added `grammyEventOnly` (requires "grammy" in
+the event title, excludes "latin" — the Latin Grammys run their own
+parallel Album/Song/Record of the Year categories this search phrase
+could just as easily surface) and passed it into every
+`findMarketProbabilitiesForPicks` call in `applyGrammyBonus`, the same
+shape as the Oscar fix. This is hardening against a cross-match that
+hasn't happened yet, not a fix for one that has — Oscar's equivalent
+filter wasn't added until Golden Globes actually leaked through.
 - **Not counted:** Stock moves and awards nobody projected.
