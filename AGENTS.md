@@ -188,7 +188,7 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
 | `tab_viewed` | app-wide | `tab_name`, `previous_tab`, `is_mobile` |
 | `push_notifications_toggled` | app-wide | `is_enabled`, `reason` (on failure) |
 | `category_filter_changed` | scoreboard, trends, settings, recap | `surface`, `category`, `previous_category` |
-| `member_row_expanded` | scoreboard | `surface`, `category`, `member_name` |
+| `member_row_expanded` | scoreboard | `surface`, `category`, `member_name`, `source` (`path_button` when opened by "My path to 1st") |
 | `data_fallback_used` | season, calendar, trends, activity_feed | `surface`, `fallback_level`, `reason` |
 | `app_loaded` | app | `data_source`, `is_mobile`, `archived_season_count` |
 | `season_loaded` | app | `data_source`, `year`, `is_refresh`, `trigger` (`initial`\|`manual_refresh`\|`realtime`\|`settings_resync`\|`resume`\|`reconnect`) |
@@ -350,6 +350,13 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   toggle in `src/components/Scoreboard.jsx`. Degrades to hiding the toggle
   entirely if no projections have loaded for the season — never blocks or
   errors the real scoreboard.
+- **Path to 1st** (`src/utils/pathToFirst.js`, `PathToFirst.jsx`): shown in
+  every member's expanded Overall row as a short list of real results they
+  need. The search's coin-flip costs only rank paths; never show them (or
+  p10/p90) as odds, since projected bonuses are one fixed bracket slot per
+  pick. Paywalled members get the paywall panel instead, a paywalled
+  comparison target hides the panel, and a paywalled rival is never named as
+  the threat to the leader. See "Path to 1st" in the design doc.
 
 ## Push notifications (Web Push via the PWA)
 
