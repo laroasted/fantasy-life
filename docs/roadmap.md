@@ -272,8 +272,13 @@ must fit under the 12-function cap (see item 3).
 - All-time league history: standings, titles per member, record book from
   archived seasons.
 - ✅ "What do I need?" view (Path to 1st): see `docs/projections-feature-plan.md`.
-- Seed 2027 `calendar_events` around the March 2027 draft; every current row
-  is 2026, so the Calendar would be blank for the new season.
+- ✅ New seasons get a Calendar at the draft, and film dates stay current
+  (`api/_lib/calendarSync.js`; run `supabase/phase30_calendar_sync.sql`).
+- Confirm sports dates from ESPN, which would replace the "TBD" rows. Check
+  first how far ahead ESPN lists each event.
+- MLS scoring for 2027: the league plays a short February to May 2027 season,
+  then July to May. `update-sports.js` still assumes April to December. Decide
+  which season counts before the March draft.
 - Pro Bowl / All-Star bonus stays manual (1 point, once a year).
 
 ## Open questions

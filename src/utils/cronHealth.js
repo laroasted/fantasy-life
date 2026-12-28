@@ -22,6 +22,8 @@ export var CRON_JOBS = [
  // 12:00 in winter. The slot is the start of the earlier hour (Hobby can
  // fire anywhere in the hour), so a winter run still counts as on time.
  { job: "weekly-digest", label: "Monday digest", cadence: "Weekly (Mon)", schedule: { hour: 11, minute: 0, daysOfWeek: [1] }, tz: "America/New_York" },
+ // Also not under api/cron/: api/push.js?action=calendar-sync.
+ { job: "calendar-sync", label: "Calendar", cadence: "Daily", schedule: { hour: 4, minute: 0 } },
 ];
 
 // Vercel Hobby fires a cron anywhere inside its scheduled hour, and a job

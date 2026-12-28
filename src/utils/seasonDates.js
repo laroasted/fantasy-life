@@ -22,6 +22,13 @@ export function localDateString(d) {
   return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
 }
 
+// A calendar_events row whose date is still the job's estimate
+// (api/_lib/calendarTemplate.js). A date changed by hand counts as confirmed.
+// api/_lib/weeklyDigest.js applies the same rule.
+export function isDateTbd(row) {
+  return !!row.is_date_tbd && row.event_date === row.auto_date;
+}
+
 export function newSeasonWindow(yearNum, draftedAt, existing) {
   return {
     fy_start: (existing && existing.fy_start) || localDateString(draftedAt),

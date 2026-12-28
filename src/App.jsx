@@ -13,6 +13,7 @@ import { theme } from "./constants/theme";
 import { build2025 } from "./data";
 import { withTimeout } from "./utils/helpers";
 import { useViewport } from "./utils/useViewport";
+import { isDateTbd } from "./utils/seasonDates";
 import {
   supabase,
   supabasePublic,
@@ -1355,15 +1356,16 @@ export default function App() {
         // lock (see that client's own comment in storage.js).
         const { data, error } = await supabasePublic
           .from("calendar_events")
-          .select("title, event_date")
+          .select("*") // not named columns: is_date_tbd/auto_date need phase30
           .eq("season_year", yr)
           .gte("event_date", todayStr)
           .order("event_date")
           .order("sort_order")
-          .limit(1);
+          .limit(100);
         if (cancelled || error) return; // fetch failed — leave whatever was already shown
-        if (!data || data.length === 0) { setNextEvent(null); return; } // succeeded: genuinely nothing upcoming (e.g. past the season's last event)
-        setNextEvent({ title: data[0].title, date: data[0].event_date });
+        const next = (data || []).find((e) => !isDateTbd(e));
+        if (!next) { setNextEvent(null); return; } // succeeded: genuinely nothing upcoming (e.g. past the season's last event)
+        setNextEvent({ title: next.title, date: next.event_date });
       } catch (e) {
         console.warn("Orientation strip: calendar_events fetch failed, omitting next event:", e);
       }
