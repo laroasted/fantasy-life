@@ -1422,10 +1422,13 @@ module.exports = async function handler(req, res) {
         // to win" note (Illinois showed "Lost in Final Four" next to "50%
         // projected to win NCAA Tournament"), and in the tier-ladder path
         // it would occupy a projected bracket slot a live pick should get.
-        const openModels = models.filter((m) => !m.lockedBonus);
+        // Same for a pick whose real result already rules it out
+        // (decidedPickIds, see cfpDecidedPickIds): it keeps what it banked.
+        const decided = bonusConfig.decidedPickIds || new Set();
+        const openModels = models.filter((m) => !m.lockedBonus && !decided.has(m.id));
         const picksWithVariants = openModels.map((m) => ({ id: m.id, nameVariants: nameVariants(m.pickName) }));
         const lookupOpts = { strictWinner: !!bonusConfig.strictWinner, targetYear: bonusConfig.targetYear || null };
-        const skippedLookup = () => ({ probs: {}, reason: openModels.length === 0 ? 'skipped:all_bonuses_locked' : 'skipped:time_budget_exceeded' });
+        const skippedLookup = () => ({ probs: {}, reason: openModels.length === 0 ? 'skipped:all_bonuses_locked_or_decided' : 'skipped:time_budget_exceeded' });
 
         if (bonusConfig.kind === 'tierLadder') {
           // Match on the PICKED TEAM/ATHLETE's name, never the league
@@ -1586,9 +1589,22 @@ module.exports = async function handler(req, res) {
   // its real recorded bonus; the ladder only matters for a season whose
   // tournament is still ahead.
   const notWomens = (ev) => !/\bwomen'?s?\b|\bwnba\b/i.test(ev.title || '');
+  //
+  // Once the real CFP field is known, results beat odds: the market can
+  // still list teams that missed the field, and ranking them handed out a
+  // phantom first-round +2 (seen Dec 2026: Oregon, Ohio State, LSU).
+  const ncaafPickIds = (picksByCategory['NCAAF'] || []).map((p) => p.id);
+  let cfpDecided = new Set();
+  if (ncaafPickIds.length > 0) {
+    const { data, error } = await supabase
+      .from('sport_rounds').select('pick_id, round_name, result').in('pick_id', ncaafPickIds);
+    if (error) console.error('  NCAAF: sport_rounds read failed, projecting from odds alone:', error.message);
+    else cfpDecided = cfpDecidedPickIds(ncaafPickIds, data, seasonYear, new Date());
+  }
   await runCategory('NCAAF', 'desc', (picks) => buildCollegeRankingModel(picks, 'NCAAF', ownerNameById),
     { kind: 'tierLadder', titleKeyword: 'College Football National Champion', tierValues: NCAAF_BRACKET.tierValues,
-      tierLabels: NCAAF_BRACKET.tierLabels, mode: 'replace', strictWinner: true, targetYear: seasonYear + 1, eventFilter: notWomens });
+      tierLabels: NCAAF_BRACKET.tierLabels, mode: 'replace', strictWinner: true, targetYear: seasonYear + 1, eventFilter: notWomens,
+      decidedPickIds: cfpDecided });
   await runCategory('NCAAB', 'desc', (picks) => buildCollegeRankingModel(picks, 'NCAAB', ownerNameById),
     { kind: 'tierLadder', titleKeyword: 'NCAA Basketball Champion', tierValues: NCAAB_BRACKET.tierValues,
       tierLabels: NCAAB_BRACKET.tierLabels, mode: 'replace', strictWinner: true, targetYear: seasonYear, eventFilter: notWomens });
@@ -1744,6 +1760,21 @@ function tennisAoBonusMode(rows, readError) {
   return (rows || []).some((r) => isAoRow(r) && isPlayed(r)) ? 'replace' : 'addRanked';
 }
 
+// NCAAF picks whose CFP bonus can't change any more, from the round rows
+// update-college.js writes (sport_rounds): teams that lost a CFP game, and
+// teams that never made the field. A missing row only means "missed the
+// field" once the first round is over. Before that, a team in the field
+// without a bye has no row either, since rows are written after a game. The
+// first round is always finished by Christmas Eve, and at least one pick must
+// have a CFP row, so an empty table (cron down) never rules everyone out.
+function cfpDecidedPickIds(pickIds, rows, seasonYear, now) {
+  const cfpRows = (rows || []).filter((r) => /^CFP |^National Championship$/.test(r.round_name || ''));
+  const inField = new Set(cfpRows.map((r) => r.pick_id));
+  const fieldKnown = inField.size > 0 && now.getTime() >= Date.UTC(seasonYear, 11, 24);
+  const lost = new Set(cfpRows.filter((r) => r.result === 'Lost').map((r) => r.pick_id));
+  return new Set(pickIds.filter((id) => lost.has(id) || (fieldKnown && !inField.has(id))));
+}
+
 // Same ladder, past tense — for NBA/NHL's bonus-locked case, where the
 // real outcome (from the PRECEDING season) is already known rather than
 // projected. Reverse-matched against a pick's actualBonus value in the
@@ -1796,7 +1827,7 @@ function bonusConfigFor(league, seasonYear) {
 
 // Exported for local unit testing of the pure math core (see
 // scripts/test-projections-math.js) — not used by the Vercel handler.
-module.exports.__testing = { rankIntoTierBonus, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
+module.exports.__testing = { rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.

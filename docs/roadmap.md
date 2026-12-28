@@ -273,9 +273,6 @@ must fit under the 12-function cap (see item 3).
 - ✅ "What do I need?" view (Path to 1st): see `docs/projections-feature-plan.md`.
 - Seed 2027 `calendar_events` around the March 2027 draft; every current row
   is 2026, so the Calendar would be blank for the new season.
-- Projections give teams that missed the CFP a first-round bonus (+2) when
-  title odds still list them. Limit the ladder to teams with CFP results
-  once the field is set.
 - Pro Bowl / All-Star bonus stays manual (1 point, once a year).
 
 ## Open questions

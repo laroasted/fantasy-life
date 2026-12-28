@@ -949,6 +949,11 @@ undrafted, no pick is projected the 10, and the second favorite, if drafted,
 is projected the 7. A team past the ladder length (e.g. 13th-best odds in
 a 12-team CFP) gets 0 and keeps whatever bonus it has already banked.
 
+NCAAF also checks real results (`cfpDecidedPickIds()`): a team that lost a
+CFP game, or has no CFP row in `sport_rounds` once the first round is over
+(Dec 24), is left out of the odds ranking and keeps its banked bonus. Title
+odds can still list teams that missed the field.
+
 Only winner-shaped questions (`WINNER_QUESTION_RE` / `NON_WINNER_QUESTION_RE`)
 count toward the field, so Tennis's non-strict lookup gets a field rank
 too, without "reach the semifinal"-type markets skewing it. If a market
