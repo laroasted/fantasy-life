@@ -9,9 +9,10 @@ test("CRON_JOBS matches vercel.json's schedules", () => {
   const toCron = (s) =>
     [s.minute, s.hour, s.dayOfMonth != null ? s.dayOfMonth : "*", "*", s.daysOfWeek ? (s.daysOfWeek.length === 5 ? "1-5" : s.daysOfWeek.join(",")) : "*"].join(" ");
   // Every schedule wrapped by withRunLog(): the api/cron/* data jobs, plus
-  // the Monday digest (api/push.js?action=weekly-digest).
+  // the Monday digest and the daily game-day push (api/push.js).
   const loggedSchedules = Object.keys(vercel.schedules).filter((k) =>
-    vercel.schedules[k].path.startsWith("/api/cron/") || vercel.schedules[k].path === "/api/push?action=weekly-digest");
+    vercel.schedules[k].path.startsWith("/api/cron/") ||
+    ["/api/push?action=weekly-digest", "/api/push?action=game-day"].includes(vercel.schedules[k].path));
   expect(CRON_JOBS.map((j) => j.job).sort()).toEqual(loggedSchedules.sort());
   CRON_JOBS.forEach((j) => {
     const v = vercel.schedules[j.job];
@@ -24,6 +25,16 @@ test("CRON_JOBS matches vercel.json's schedules", () => {
     expect(j.schedule.minute).toBe(0);
     expect(toCron({ ...j.schedule, hour: j.schedule.hour - 4 }).split(" ").slice(1).join(" ")).toBe([hour, dom, mon, dow].join(" "));
   });
+});
+
+test("game-day: a winter run (an hour later in UTC) counts as on time", () => {
+  const s = schedule("game-day");
+  // Mon Jan 4 2027, 11:00 EST = 16:00 UTC; checked that evening.
+  expect(jobStaleness(s, utc(2027, 1, 4, 16, 5), utc(2027, 1, 4, 23))).toBe("ok");
+  // Mon Jun 7 2027, 11:00 EDT = 15:00 UTC.
+  expect(jobStaleness(s, utc(2027, 6, 7, 15, 5), utc(2027, 6, 7, 23))).toBe("ok");
+  // Last success two days back: stale once today's slot plus grace passes.
+  expect(jobStaleness(s, utc(2027, 1, 2, 16, 5), utc(2027, 1, 4, 18, 30))).toBe("stale");
 });
 
 test("weekly-digest: a winter run (an hour later in UTC) counts as on time", () => {

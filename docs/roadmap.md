@@ -29,6 +29,8 @@ works without it. phase29 is unused.
 with a query string in `path` (`/api/push?action=weekly-digest`). If the
 Monday run in Vercel's Schedules tab returns `404 Unknown push action`,
 the query string was dropped; add a `rewrites` entry from a flat path.
+The daily `game-day` schedule (`/api/push?action=game-day`) uses the same
+pattern; the Monday digest's first logged run shows whether it works.
 
 ---
 
@@ -257,16 +259,20 @@ must fit under the 12-function cap (see item 3).
 **Maintainability**
 - Deduplicate cron helpers into `api/_lib/`: `fetchWikipediaWikitext`
   (copies in `update-billboard.js` and `update-entertainment.js`; one
-  already exists in `api/_lib/fantasyYear.js`), `matchTeam` and
-  `fetchTeamPostseasonGames` (in both `update-sports.js` and
-  `update-college.js`), and the shared cron preamble (auth, client, active
-  season).
+  already exists in `api/_lib/fantasyYear.js`), `fetchTeamPostseasonGames`
+  (in both `update-sports.js` and `update-college.js`), and the shared
+  cron preamble (auth, client, active season). The pro and college team
+  matchers and the strict athlete matcher moved to `api/_lib/pickMatch.js`
+  with the game-day push. This frees no Vercel function slot
+  (`api/_lib` doesn't count toward the cap).
 - Trim change-history prose from code comments (`App.jsx` is 1,674 lines);
   keep the "why", move PR history to commit messages.
 - Plan for the Vercel 12-function cap: consolidate further or upgrade.
 
 **Product ideas**
-- Event-day pushes ("your pick plays tonight") from Calendar data.
+- ✅ Game-day pushes: one 11am Eastern push per member on days their
+  picks play, from ESPN daily scoreboards and Jolpica (per game, not
+  Calendar data). Tennis covers only matches ESPN has scheduled by 11am.
 - All-time league history: standings, titles per member, record book from
   archived seasons.
 - "What do I need?" view built on projections: per-member paths to first.

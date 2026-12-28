@@ -48,6 +48,8 @@ const { createClient } = require('@supabase/supabase-js');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
 const { findEspnPlayer } = require('../_lib/athleteSearch');
+// Athlete-name matching is shared with the game-day push (api/_lib/pickMatch.js).
+const { ATHLETE_NAME_ALIASES: NAME_ALIASES, normalizeStr, matchAthleteStrict } = require('../_lib/pickMatch');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -60,18 +62,10 @@ const EVENT_LEAGUES = {
   Golf:   { metricType: 'position', sortDirection: 'asc',  activeStart: { month: 1, day: 1 }, freezeDate: { month: 8, day: 31 }, frozenUntilDraft: true },
   F1:     { metricType: 'points', sortDirection: 'desc', activeStart: { month: 3, day: 1 }, freezeDate: { month: 12, day: 15 } },
 };
- 
-const NAME_ALIASES = { 'Ludvig Åberg': 'Aberg', 'Ludvig Aberg': 'Aberg' };
- 
-/**
- * Strips diacritics / accent marks and lowercases.
- * e.g. "Ludvig Åberg" → "ludvig aberg"
- *      "Nicolai Højgaard" → "nicolai hojgaard"
- */
-function normalizeStr(s) {
-  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-}
- 
+
+// Name aliases, normalizeStr() and matchAthleteStrict() are in
+// api/_lib/pickMatch.js (required above).
+
 /**
  * Assigns base points with split/average tiebreaker logic.
  */
@@ -820,33 +814,6 @@ async function fetchF1Standings(seasonYear) {
  * Uses normalizeStr() to strip diacritics before comparing,
  * so "Åberg" matches "Aberg", "Højgaard" matches "Hojgaard", etc.
  */
-// Stricter name match for bonus and breakdown rows. matchAthlete below
-// falls back to "same last name" and then substring matching, which is
-// fine for base standings (every pick IS in the standings) but wrong
-// against a field the pick may not be in: a Golf major's ~150-player
-// leaderboard would hand "Tom Kim" Si Woo Kim's finish when Tom Kim
-// didn't play. Here a last-name match also requires the pick's other
-// name parts to agree (as a prefix either way, so "Alex Albon" still
-// finds "Alexander Albon" and "Kimi Antonelli" finds "Andrea Kimi
-// Antonelli"); a one-word pick ("Lindblad") matches only if exactly one
-// athlete has that last name.
-function matchAthleteStrict(pickName, athletes) {
-  var pick = pickName.trim(), alias = NAME_ALIASES[pick], terms = alias ? [alias, pick] : [pick];
-  for (var term of terms) {
-    var lower = normalizeStr(term).replace(/[.]/g, '').trim();
-    var norm = function (a) { return normalizeStr(a.name).replace(/[.]/g, '').trim(); };
-    var exact = athletes.find(function (a) { return norm(a) === lower; }); if (exact) return exact;
-    var tokens = lower.split(/\s+/), last = tokens.pop();
-    var sameLast = athletes.filter(function (a) { return norm(a).split(/\s+/).pop() === last; });
-    if (tokens.length === 0) { if (sameLast.length === 1) return sameLast[0]; continue; }
-    var hit = sameLast.find(function (a) {
-      var given = norm(a).split(/\s+/).slice(0, -1);
-      return tokens.every(function (t) { return given.some(function (g) { return g.startsWith(t) || t.startsWith(g); }); });
-    });
-    if (hit) return hit;
-  }
-  return null;
-}
 
 function matchAthlete(pickName, espnAthletes) {
   var pick = pickName.trim(), alias = NAME_ALIASES[pick], terms = alias ? [alias, pick] : [pick];

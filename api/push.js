@@ -21,6 +21,7 @@
 const { createClient } = require('@supabase/supabase-js');
 const { sendPushToAllSubscribers, sendPushToMember, isAllowedPushEndpoint } = require('./_lib/push');
 const { runWeeklyDigest } = require('./_lib/weeklyDigest');
+const { runGameDay } = require('./_lib/gameDay');
 const { withRunLog } = require('./_lib/cronRuns');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
@@ -257,6 +258,57 @@ function weeklyDigestRoute(req, res, supabase) {
   return withRunLog('weekly-digest', (rq, rs) => handleWeeklyDigest(rq, rs, supabase))(req, res);
 }
 
+// Daily game-day push (api/_lib/gameDay.js): one push per claimed member
+// on a day when any of their picks plays. Hit by vercel.json's "game-day"
+// schedule and by hand for testing, with the same optional JSON body as the
+// digest: { memberId } to target one member, { dryRun: true } to see the
+// would-be pushes without sending.
+//
+// A 500 when every schedule read failed (an outage, not a quiet day) or
+// when pushes were attempted and none was delivered, so the run log counts
+// it as failed. A league whose read failed is named in `message`.
+async function handleGameDay(req, res, supabase) {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const memberId = typeof body.memberId === 'string' && body.memberId ? body.memberId : null;
+  const dryRun = body.dryRun === true;
+  try {
+    const result = await runGameDay(supabase, { memberId, dryRun });
+    const failedNote = result.failedReads && result.failedReads.length
+      ? `; couldn't read ${result.failedReads.join(', ')}` : '';
+    if (result.skipped) {
+      console.log(`game-day: skipped (${result.skipped})`);
+      result.message = `Skipped: ${result.skipped}${failedNote}`;
+      return res.status(200).json(result);
+    }
+    const members = result.pushes.length;
+    if (dryRun) {
+      result.message = `Dry run: built ${members} push${members === 1 ? '' : 'es'}, sent nothing${failedNote}`;
+      return res.status(200).json(result);
+    }
+    result.message = `Sent ${result.sent} push${result.sent === 1 ? '' : 'es'} to ${members} member${members === 1 ? '' : 's'}, ${result.failed} failed${failedNote}`;
+    if (result.sent === 0 && result.failed > 0) {
+      console.error(`game-day: no push delivered (${result.failed} failed)`);
+      return res.status(500).json(Object.assign(result, {
+        error: 'Game-day push: no push was delivered',
+        detail: `${result.failed} send${result.failed === 1 ? '' : 's'} failed for ${members} member${members === 1 ? '' : 's'}`,
+      }));
+    }
+    return res.status(200).json(result);
+  } catch (err) {
+    console.error('game-day failed:', err.message);
+    return res.status(500).json({ error: 'Game-day push failed', detail: err.message });
+  }
+}
+
+// Logged in cron_runs as job "game-day", like the weekly digest. A test call
+// (memberId or dryRun) isn't logged.
+function gameDayRoute(req, res, supabase) {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const isTest = body.dryRun === true || (typeof body.memberId === 'string' && !!body.memberId);
+  if (isTest) return handleGameDay(req, res, supabase);
+  return withRunLog('game-day', (rq, rs) => handleGameDay(rq, rs, supabase))(req, res);
+}
+
 module.exports = async function handler(req, res) {
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method not allowed, use POST' });
@@ -267,7 +319,7 @@ module.exports = async function handler(req, res) {
   // Checked before the shared SUPABASE_SERVICE_KEY check (not after) so
   // an unauthenticated caller to a privileged CRON_SECRET action always sees
   // a plain 401, never a 500 that leaks env config state.
-  if (action === 'test' || action === 'weekly-digest') {
+  if (action === 'test' || action === 'weekly-digest' || action === 'game-day') {
     const authHeader = req.headers['authorization'];
     const cronSecret = process.env.CRON_SECRET;
     if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
@@ -288,6 +340,7 @@ module.exports = async function handler(req, res) {
     case 'test-member': return handleTestMember(req, res, supabase);
     case 'test': return handleTest(req, res, supabase);
     case 'weekly-digest': return weeklyDigestRoute(req, res, supabase);
+    case 'game-day': return gameDayRoute(req, res, supabase);
     default: return res.status(404).json({ error: 'Unknown push action' });
   }
 };

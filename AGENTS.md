@@ -523,6 +523,40 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   `tz: "America/New_York"` and slot 11:00 UTC Monday (the summer hour;
   winter runs an hour later in UTC and still counts as on time).
 
+- **Daily game-day push** (`api/_lib/gameDay.js`, dispatched as
+  `?action=game-day` in `api/push.js`, same `CRON_SECRET` gate; no new
+  Serverless Function). vercel.json's `game-day` schedule POSTs
+  `/api/push?action=game-day` at 11:00 `America/New_York` daily. One
+  `sendPushToMember()` push per claimed member whose picks play today
+  (Eastern date), deep-linked to `/?tab=scoreboard`, listing up to four
+  games with Eastern start times ("Bears vs Packers 1:00 PM ET") plus
+  "+N more". Nothing on a day with no games. Sources, one read per league
+  per day, only for categories that have a subscribed member's pick:
+  ESPN `/teams` + `/scoreboard?dates=YYYYMMDD` for NFL, NBA, NHL, MLB,
+  MLS, NCAAF, NCAAB (preseason, finished, postponed and cancelled games
+  dropped; bowl/tournament names from `notes`); ESPN PGA scoreboard
+  (golfer in the field of a tournament running today, CUT/WD/DQ dropped);
+  ESPN ATP scoreboard men's singles (matches ESPN has scheduled for
+  today; later rounds often aren't scheduled at 11am, so this misses
+  some); Jolpica for F1 (race day only). Actor, Actress, Musician,
+  Country and Stock get nothing. Picks resolve to a team against the
+  league's full team list (stored `external_id` first, as in scoring),
+  then games are found by team id, so a pick never matches a different
+  team that happens to play. A league whose read fails is skipped and
+  named in `message`; every read failing throws (500). Skips:
+  `no_active_season`, `offseason`, `no_subscription`, `no_games_today`.
+  Logged in `cron_runs` as job `game-day` (Health row "Game-day pushes",
+  `CRON_JOBS` slot 15:00 UTC, the summer hour); test calls (`memberId`,
+  `dryRun`) aren't logged. Manual test: POST with the `CRON_SECRET`
+  bearer and `{ "dryRun": true }`.
+- **Shared pick matching** (`api/_lib/pickMatch.js`): the team and athlete
+  matchers used by `update-sports.js` (pro teams), `update-college.js`
+  (college teams, exported as `matchCollegeTeam`/`COLLEGE_NAME_ALIASES`)
+  and `update-events.js` (`matchAthleteStrict`), moved unchanged so the
+  game-day push matches picks exactly the way scoring does. The crons
+  still re-export them on `module.exports` for their tests. The loose
+  `matchAthlete()` stays in `update-events.js`.
+
 ## Draft-time pick lookup (autocomplete / "did you mean")
 
 - Fixes a real gap: the categories with no closed option list (Actor,
