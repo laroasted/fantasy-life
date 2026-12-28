@@ -1,97 +1,77 @@
 import { useState, useEffect, useMemo } from "react";
-import { Lock } from "lucide-react";
-import { theme, font, space, type, radius } from "../constants/theme";
+import { Lock, ChevronRight } from "lucide-react";
+import { theme, space, type, radius } from "../constants/theme";
 import { CATEGORY_LABELS } from "../constants/categories";
 import { supabasePublic } from "../utils/storage";
 import { isPaywalled } from "../utils/helpers";
-import { buildPathToFirst, nextBonusEvents } from "../utils/pathToFirst";
+import { buildPathToFirst, resultDate } from "../utils/pathToFirst";
 
 const localToday = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 const fmtDate = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric" });
-
-const CHASE = {
-  close: "Within reach",
-  own_upside: "Needs upsets",
-  needs_help: "Needs help",
-  long_shot: "Long shot",
+const ordinal = (n) => {
+  const tail = n % 100 > 10 && n % 100 < 14 ? "th" : { 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th";
+  return `${n}${tail}`;
 };
-// One color per side of the race, used for its bar segment and its list.
-// Deeper steps of theme.up/theme.down: those glare as large fills on theme.srf.
-const GAIN = "#0ea5e9", MISS = "#ea6c0c";
+const icon = (category) => (category === "base" ? "📊" : CATEGORY_LABELS[category].split(" ")[0]);
+// "SEA Seahawks" reads better as "Seahawks" in a sentence-like row.
+const shortPick = (pick) => pick.replace(/^[A-Z]{2,3} (?=[A-Z0-9])/, "");
 
-const names = (list) => list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
-const icon = (category) => CATEGORY_LABELS[category].split(" ")[0];
+// Deeper steps of theme.up/theme.down, which glare on theme.srf.
+const HIT = "#0ea5e9", MISS = "#ea6c0c";
 
-function Row({ emoji, label, title, date, value }) {
-  return (
-    <div title={title} style={{ display: "flex", alignItems: "baseline", gap: space.sm, padding: `${space.xs}px 0`, fontSize: type.sm }}>
-      <span aria-hidden="true" style={{ width: 18, flexShrink: 0 }}>{emoji}</span>
-      <span style={{ flex: 1, minWidth: 0, color: theme.txt, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{label}</span>
-      {date && <span style={{ color: theme.dim, fontSize: 11, whiteSpace: "nowrap" }}>{date}</span>}
-      <b style={{ color: theme.txt, width: 32, textAlign: "right", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{value}</b>
-    </div>
-  );
-}
-
-function Side({ color, heading, rows, empty }) {
+function ResultList({ heading, color, results, events, showOwner }) {
+  if (results.length === 0) return null;
+  const rows = results.map((r) => ({ ...r, date: resultDate(r, events) }))
+    .sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999"));
   return (
     <div style={{ minWidth: 0 }}>
       <div style={{ display: "flex", alignItems: "center", gap: space.sm, fontSize: 11, fontWeight: 600, color: theme.dim, marginBottom: space.xs }}>
         <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 2, background: color, flexShrink: 0 }} />{heading}
       </div>
-      {rows.length === 0
-        ? <div style={{ fontSize: type.sm, color: theme.dim, padding: `${space.xs}px 0` }}>{empty}</div>
-        : rows.map((r) => <Row key={r.key} {...r} />)}
+      {rows.map((r) => (
+        <div key={`${r.owner}|${r.category}`} style={{ display: "flex", gap: space.sm, padding: `6px 0` }}>
+          <span aria-hidden="true" style={{ width: 18, flexShrink: 0, fontSize: type.base }}>{icon(r.category)}</span>
+          <div style={{ flex: 1, minWidth: 0, lineHeight: 1.35 }}>
+            <div style={{ fontSize: type.base, fontWeight: 700, color: theme.txt }}>
+              {shortPick(r.pick)}
+              {showOwner && <span style={{ fontSize: 11, fontWeight: 400, color: theme.dim }}> {r.ownerName}</span>}
+            </div>
+            <div style={{ fontSize: type.sm, color: theme.dim }}>{r.text}</div>
+          </div>
+          {r.date && <span style={{ fontSize: 11, color: theme.dim, whiteSpace: "nowrap", paddingTop: 2 }}>{fmtDate(r.date)}</span>}
+        </div>
+      ))}
     </div>
   );
 }
 
 /**
- * The gap as a finish line. Blue is what the chaser could gain, orange is
- * what the leader could lose; the race is open if the fill passes the line.
- */
-function GapBar({ gap, gain, miss, label }) {
-  const scale = Math.max(gap, gain + miss, 1) * 1.04;
-  const pct = (v) => `${(v / scale) * 100}%`;
-  const at = Math.min(100, (gap / scale) * 100);
-  return (
-    <div role="img" aria-label={label} style={{ position: "relative", paddingTop: 18, margin: `${space.md}px 0` }}>
-      <div style={{ display: "flex", gap: 2, height: 10, borderRadius: radius.pill, overflow: "hidden", background: theme.bdr }}>
-        <div style={{ width: pct(gain), background: GAIN }} />
-        <div style={{ width: pct(miss), background: MISS, borderRadius: "0 4px 4px 0" }} />
-      </div>
-      <div style={{ position: "absolute", left: `${at}%`, top: 14, bottom: -4, width: 2, marginLeft: -1, background: theme.txt, boxShadow: `0 0 0 2px ${theme.srf}` }} />
-      <div style={{ position: "absolute", left: `${Math.min(97, Math.max(3, at))}%`, top: -3, transform: "translateX(-50%)", fontSize: 11, fontWeight: 700, color: theme.txt }}>1st</div>
-    </div>
-  );
-}
-
-/**
- * What a member needs to finish first. Shown inside their expanded row in
- * the Overall view. Never rendered for a paywalled member (Scoreboard shows
- * the paywall panel instead); a paywalled TARGET hides everything here that
- * would give away their numbers.
+ * The results a member needs to finish first. Shown inside their expanded
+ * row in the Overall view. Never rendered for a paywalled member (Scoreboard
+ * shows the paywall panel instead); if the member they're measured against
+ * is paywalled, everything here is hidden, since it would give away roughly
+ * how many points that member has.
  */
 export default function PathToFirst({ seasonData, memberId, isMobile }) {
   const path = useMemo(() => buildPathToFirst(seasonData, memberId), [seasonData, memberId]);
-  const [events, setEvents] = useState({});
+  const [events, setEvents] = useState([]);
+  const [option, setOption] = useState(0);
   const year = seasonData.year;
   const hasPath = !!path;
 
   // Dates are a bonus on top: if this fails the panel just omits them.
+  // Upcoming only: a season's calendar holds two Oscars, one already past.
   useEffect(() => {
     if (!hasPath) return undefined;
     let cancelled = false;
-    const today = localToday();
     (async () => {
       try {
         const { data, error } = await supabasePublic.from("calendar_events")
-          .select("title, event_date, category, is_bonus_eligible")
-          .eq("season_year", year).gte("event_date", today).order("event_date");
-        if (!cancelled && !error) setEvents(nextBonusEvents(data, today));
+          .select("title, event_date, category").eq("season_year", year).gte("event_date", localToday()).order("event_date");
+        if (!cancelled && !error) setEvents(data || []);
       } catch (e) {
         console.warn("PathToFirst: calendar_events fetch failed, omitting dates:", e);
       }
@@ -100,74 +80,58 @@ export default function PathToFirst({ seasonData, memberId, isMobile }) {
   }, [year, hasPath]);
 
   if (!path) return null;
-  const { me, target, isLeader } = path;
+  const { me, target, place, paths, threat, projectedGap } = path;
   const boxStyle = {
-    background: theme.srf, borderRadius: radius.sm, padding: isMobile ? space.sm : space.md, marginBottom: space.sm,
+    background: theme.srf, borderRadius: radius.sm, padding: isMobile ? space.sm + space.xs : space.md, marginBottom: space.sm,
   };
-  const title = isLeader ? "Staying in 1st" : "Path to 1st";
-
   if (isPaywalled(seasonData, target.id)) {
     return (
-      <div style={boxStyle}>
-        <div style={{ fontSize: type.base, fontWeight: 700, color: theme.txt, marginBottom: space.xs }}>{title}</div>
-        <div style={{ fontSize: type.sm, color: theme.dim, display: "flex", alignItems: "center", gap: space.xs }}>
-          <Lock size={12} color={theme.yel} /> {target.name} is paywalled, so this comparison is hidden.
-        </div>
+      <div style={{ ...boxStyle, fontSize: type.sm, color: theme.dim, display: "flex", alignItems: "center", gap: space.xs }}>
+        <Lock size={12} color={theme.yel} /> {target.name} is paywalled, so {me.name}'s path is hidden.
       </div>
     );
   }
 
-  // Same picture from either side: whoever is behind chases whoever leads.
-  const chaser = isLeader ? target : me;
-  const leader = isLeader ? me : target;
-  const swingGain = Math.round(chaser.swingUp), swingMiss = Math.round(leader.swingDown);
-  const toRow = (sign, key) => (c) => ({
-    key: c.category, emoji: icon(c.category), label: c.pick, title: c.note || undefined,
-    date: events[c.category] && fmtDate(events[c.category].date), value: `${sign}${c[key]}`,
-  });
-  const listFor = (chances, key, sign, swing) => chances.filter((c) => c[key] > 0)
-    .sort((a, b) => b[key] - a[key]).map(toRow(sign, key))
-    .concat(swing > 0 ? [{ key: "swing", emoji: "📊", label: "Base points", value: `${sign}${swing}` }] : []);
-  const gains = listFor(chaser.chances, "extra", "+", swingGain);
-  const misses = listFor(leader.chances, "atRisk", "−", swingMiss);
-  const counted = me.chances.filter((c) => c.projectedAdd > 0).sort((a, b) => b.projectedAdd - a.projectedAdd);
-  // Paywalled members are left out: how close they are would hint at their score.
-  const threats = path.threats.filter((t) => t.id !== target.id && !isPaywalled(seasonData, t.id)).map((t) => t.name);
+  const current = paths[Math.min(option, paths.length - 1)];
+  // Several one-result paths are really one list: any of them will do.
+  const anyOne = paths.length > 1 && paths.every((p) => p.results.length === 1);
+  const safe = current.results.length === 0;
+  const results = anyOne ? paths.map((p) => p.results[0]) : safe && threat ? threat.results : current.results;
+  const hits = results.filter((r) => r.kind === "need");
+  const misses = results.filter((r) => r.kind === "miss");
+  const goal = place === 1 ? "to win it all" : `to finish ${ordinal(place)}`;
 
-  const gap = Math.abs(path.projectedGap);
-  const today = path.currentGap === 0 ? "Level today"
-    : `${Math.abs(path.currentGap)} ${path.currentGap > 0 ? "back" : "clear"} today`;
+  const title = safe ? `${me.name} is on course ${goal}` : `What ${me.name} needs ${goal}`;
+  const gap = Math.abs(projectedGap);
+  const standing = gap === 0 ? `Projected level with ${target.name}`
+    : `Projected ${gap} ${projectedGap > 0 ? "behind" : "ahead of"} ${target.name}`;
+  const lead = anyOne ? "Any one of these is enough"
+    : safe && threat ? `Unless ${threat.name} gets all of these`
+      : place > 1 ? `${standing}. 1st looks out of reach` : standing;
+  const twoColumns = !isMobile && !anyOne && hits.length > 0 && misses.length > 0;
 
   return (
     <div style={boxStyle}>
-      <div style={{ display: "flex", alignItems: "center", gap: space.md }}>
-        <div style={{ fontFamily: font.display, fontSize: 40, lineHeight: 1, fontWeight: 800, color: theme.txt }}>{gap === 0 ? "<1" : gap}</div>
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: type.base, fontWeight: 700, color: theme.txt }}>{isLeader ? "clear of" : "back of"} {target.name}</div>
-          <div style={{ fontSize: 11, color: theme.dim }}>projected · {today}</div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: space.sm, marginBottom: results.length ? space.md : 0 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: type.md, fontWeight: 700, color: theme.txt, lineHeight: 1.3 }}>{title}</div>
+          <div style={{ fontSize: type.sm, color: theme.dim }}>{lead}</div>
         </div>
-        {path.chase && (
-          <span style={{ fontSize: 11, fontWeight: 700, color: theme.txt, background: theme.bdr, borderRadius: radius.pill, padding: `${space.xs}px ${space.sm}px`, whiteSpace: "nowrap" }}>
-            {CHASE[path.chase]}
-          </span>
+        {paths.length > 1 && !anyOne && (
+          <button type="button" onClick={() => setOption((option + 1) % paths.length)} aria-label="Show another way"
+            style={{ display: "inline-flex", alignItems: "center", gap: 2, flexShrink: 0, cursor: "pointer", fontSize: 11, fontWeight: 700,
+              color: theme.txt, background: theme.bdr, border: "none", borderRadius: radius.pill, padding: `6px ${space.sm}px 6px 12px` }}>
+            Path {option + 1} of {paths.length} <ChevronRight size={12} />
+          </button>
         )}
       </div>
 
-      <GapBar gap={leader.projected - chaser.projected} gain={chaser.extra + chaser.swingUp} miss={leader.atRisk + leader.swingDown}
-        label={`${chaser.name} is projected ${gap} points behind ${leader.name}. Beating projections could add up to ${Math.round(chaser.extra + chaser.swingUp)}, and ${leader.name} missing could close up to ${Math.round(leader.atRisk + leader.swingDown)}.`} />
-
-      <div style={{ display: "grid", gridTemplateColumns: isMobile ? "minmax(0, 1fr)" : "minmax(0, 1fr) minmax(0, 1fr)", gap: isMobile ? space.md : space.lg }}>
-        <Side color={GAIN} heading={`If ${chaser.name} beats projections`} rows={gains} empty="Nothing left to gain" />
-        <Side color={MISS} heading={`If ${leader.name} misses`} rows={misses} empty="Nothing left to lose" />
+      <div style={{ display: "grid", gridTemplateColumns: twoColumns ? "minmax(0, 1fr) minmax(0, 1fr)" : "minmax(0, 1fr)", gap: twoColumns ? space.lg : space.md }}>
+        <ResultList heading={anyOne ? "If this happens" : "Has to happen"} color={HIT} results={hits} events={events} />
+        <ResultList heading={anyOne ? "If this falls short" : "Has to fall short"} color={MISS} results={misses} events={events} showOwner />
       </div>
 
-      <details style={{ marginTop: space.sm, fontSize: 11, color: theme.dim, lineHeight: 1.6 }}>
-        <summary style={{ cursor: "pointer" }}>More detail</summary>
-        {counted.length > 0 && <div>Already counted for {me.name}: {counted.map((c) => `${c.pick} +${c.projectedAdd}`).join(", ")}.</div>}
-        {path.alsoToPass.length > 0 && <div>Also projected ahead: {names(path.alsoToPass.map((m) => m.name))}.</div>}
-        {threats.length > 0 && <div>{names(threats)} could also catch {me.name}.</div>}
-        <div>The race is open if the bar reaches the 1st line. These are best cases, not odds. Stock moves and surprise award nominations aren't counted.</div>
-      </details>
+      <div style={{ fontSize: 11, color: theme.dim, marginTop: space.md }}>{`Works even if ${safe && threat ? threat.name : me.name}'s other picks add nothing more. Everyone else's are assumed to land as projected.`}</div>
     </div>
   );
 }

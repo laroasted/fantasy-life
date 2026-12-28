@@ -351,12 +351,12 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   entirely if no projections have loaded for the season — never blocks or
   errors the real scoreboard.
 - **Path to 1st** (`src/utils/pathToFirst.js`, `PathToFirst.jsx`): shown in
-  every member's expanded Overall row. Never turn its bonus points into a
-  percentage: projected bonuses are one fixed bracket slot per pick, so
-  p10/p90 carry no bonus risk. Paywalled members get the paywall panel
-  instead, a paywalled comparison target hides the panel's contents, and
-  paywalled members are left out of the "still able to catch" list. See
-  "Path to 1st" in the design doc.
+  every member's expanded Overall row as a short list of real results they
+  need. The search's coin-flip costs only rank paths; never show them (or
+  p10/p90) as odds, since projected bonuses are one fixed bracket slot per
+  pick. Paywalled members get the paywall panel instead, a paywalled
+  comparison target hides the panel, and a paywalled rival is never named as
+  the threat to the leader. See "Path to 1st" in the design doc.
 
 ## Push notifications (Web Push via the PWA)
 

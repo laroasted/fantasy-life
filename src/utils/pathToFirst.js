@@ -1,25 +1,13 @@
 import { CATEGORY_ORDER } from "../constants/categories";
 import { isFieldLocked } from "./helpers";
 
-// "Path to 1st": what one member needs to win the season, built from the
-// same projections behind the Projected Final toggle. Pure functions, no
-// fetching; rendered by components/PathToFirst.jsx. Methodology and limits:
+// "What do I need?": the real-world results that would put a member first,
+// e.g. "Seahawks reach the NFC title game, Notre Dame out before the
+// semifinal". Pure functions, no fetching; rendered by
+// components/PathToFirst.jsx. Methodology and limits:
 // docs/projections-feature-plan.md, "Path to 1st".
-//
-// Two different kinds of uncertainty are kept apart on purpose:
-//  - Base points: p10/p90 are a real simulated spread, so they give a range.
-//  - Bonuses: update-projections.js puts each pick in ONE bracket slot, the
-//    same in every simulation. p10/p90 carry no bonus risk at all, so a
-//    projected bonus is listed as something still to be won, never as a
-//    probability.
-
-// Most a pick can end with, where the best result replaces earlier rounds.
-const TOP_BONUS = { NFL: 10, MLB: 10, NBA: 10, NHL: 10, NCAAF: 10, NCAAB: 10, MLS: 10, Actor: 10, Actress: 10 };
-const AO_WIN = 5; // Tennis majors stack on top of what's banked.
 
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-const round1 = (v) => Math.round(v * 10) / 10;
-const rss = (values) => Math.sqrt(values.reduce((s, v) => s + v * v, 0));
 
 const isPlayed = (result) => {
   const r = String(result || "").trim();
@@ -61,115 +49,290 @@ function bonusStatus(cat, detailRow, detailRows) {
   return { open: true, contender: false, sure: 0 };
 }
 
-/** One member's season, category by category. */
-function buildOutlook(member, seasonData) {
+// Conference by the abbreviation that starts an NFL pick ("SEA Seahawks").
+const NFC = new Set(["ARI", "ATL", "CAR", "CHI", "DAL", "DET", "GB", "LAR", "MIN", "NO", "NYG", "PHI", "SEA", "SF", "TB", "WAS", "WSH"]);
+const AFC = new Set(["BAL", "BUF", "CIN", "CLE", "DEN", "HOU", "IND", "JAC", "JAX", "KC", "LAC", "LV", "MIA", "NE", "NYJ", "PIT", "TEN"]);
+export function nflConference(pick) {
+  const abbr = String(pick || "").split(" ")[0];
+  return NFC.has(abbr) ? "NFC" : AFC.has(abbr) ? "AFC" : null;
+}
+
+const reach = (what) => ({ need: `Reach ${what}`, miss: `Out before ${what}` });
+const win = (what) => ({ need: `Win ${what}`, miss: `Don't win ${what}` });
+
+/**
+ * Every way a pick's bonus can still end, worst first. `cost` is how many
+ * coin flips it takes to get there: one per round still to win. It only
+ * ranks paths against each other and is never shown, because it is not a
+ * real probability. `when` finds the calendar event that
+ * decides it: reaching a round is settled by the round before.
+ */
+function outcomes(cat, entry, proj, status) {
+  const banked = num(entry.bonus);
+  const projected = Math.max(banked, num(proj.projectedBonusEv));
+  const isProjected = projected > banked;
+
+  if (cat === "NFL") {
+    // No projected berth and no playoff result: treat as out.
+    if (!isProjected && !status.contender) return null;
+    const conf = nflConference(entry.pick);
+    const rounds = [
+      { value: 2, need: "Make the playoffs", miss: "Miss the playoffs", when: /regular season ends/i },
+      { value: 3, ...reach("the divisional round"), when: /wild card/i },
+      { value: 5, ...reach(`the ${conf || "conference"} title game`), when: /divisional/i },
+      { value: 7, ...reach("the Super Bowl"), when: /conference champ/i },
+      { value: 10, ...win("the Super Bowl"), when: /super bowl/i },
+    ].filter((r) => r.value > status.sure);
+    // Already in the playoffs: a full flip per round. Otherwise the berth
+    // itself is a small extra step for a team projected to make it.
+    return [{ value: status.sure, cost: 0 }, ...rounds.map((r, i) => ({ ...r, cost: status.sure ? i + 1 : i + 0.3 }))];
+  }
+  if (cat === "NCAAF") {
+    if (!isProjected && !status.contender) return null;
+    const rounds = [
+      { value: 3, ...reach("the quarterfinal"), when: /first round/i },
+      { value: 5, ...reach("the semifinal"), when: /quarterfinal/i },
+      { value: 7, ...reach("the title game"), when: /semifinal/i },
+      { value: 10, ...win("the national title"), when: /national champ/i },
+    ].filter((r) => r.value > Math.max(banked, status.sure));
+    return [{ value: Math.max(banked, status.sure), cost: 0 }, ...rounds.map((r, i) => ({ ...r, cost: i + 1 }))];
+  }
+  if (cat === "Tennis") {
+    // Five wins to reach a semifinal, but nowhere near even ones for a top
+    // seed, so start from ranking: base points are the rank among picks.
+    const start = isProjected ? 1 : entry.base >= 10 ? 2 : 4;
+    // The calendar has no semifinal date, so only the title gets one.
+    return [
+      { value: banked, cost: 0 },
+      { value: banked + 2, ...reach("the Aus Open semis"), cost: start },
+      { value: banked + 3, ...reach("the Aus Open final"), cost: start + 1 },
+      { value: banked + 5, ...win("the Aus Open"), cost: start + 2, when: /australian open final/i },
+    ];
+  }
+  if (cat === "Actor" || cat === "Actress") {
+    if (!isProjected) return null;
+    const award = win(`Best ${cat}`);
+    return [
+      { value: banked, cost: 0 },
+      { value: 3, need: "Get an Oscar nomination", miss: "No Oscar nomination", cost: 0.5, when: /nominations/i },
+      { value: 10, ...award, cost: projected >= 10 ? 1.5 : 3, when: /academy awards/i },
+    ].filter((o, i) => i === 0 || o.value > banked);
+  }
+  if (!isProjected) return null;
+  // Grammys and anything else: the projected awards, won one at a time.
+  const labels = String(proj.note || "").split(/,\s*(?=Projected)/).map((l) => l.replace(/^Projected to /i, "").trim()).filter(Boolean);
+  const add = projected - banked;
+  const count = labels.length > 1 && Number.isInteger(add / labels.length) ? labels.length : 1;
+  return [{ value: banked, cost: 0 }].concat(Array.from({ length: count }, (_, i) => {
+    const all = i === count - 1;
+    // One award: "X". The first of several: "X or Y". All of them: "X and Y".
+    const what = labels.map((l) => l.replace(/^win /i, "")).join(i === 0 && !all ? " or " : " and ");
+    const some = i === 0 || all ? "" : `${i + 1} of `;
+    return {
+      value: banked + (add / count) * (i + 1), cost: i + 1, when: /grammy/i,
+      need: labels.length ? `Win ${some}${what}` : "Hit the projected bonus",
+      miss: labels.length ? `Don't win ${all && count > 1 ? "all of " : some}${what}` : "Miss the projected bonus",
+    };
+  }));
+}
+
+/** One member: fixed points, plus the picks whose bonus is still open. */
+function buildSeason(member, seasonData) {
   const cats = seasonData.categories || {};
   const detail = seasonData.detailedData || {};
   const projections = seasonData.projections || {};
-  const out = {
-    id: member.id, name: member.name, now: 0, projected: 0,
-    chances: [], extra: 0, atRisk: 0,
-  };
-  const ups = [], downs = [];
-
+  const out = { id: member.id, name: member.name, now: 0, projected: 0, fixed: 0, open: [], swing: 0 };
+  const ups = [];
   CATEGORY_ORDER.forEach((cat) => {
     const entry = (cats[cat] || []).find((x) => x.owner === member.name);
     if (!entry) return;
     out.now += entry.total;
     const proj = (projections[cat] || {})[member.name];
-    if (!proj) { out.projected += entry.total; return; }
+    if (!proj) { out.projected += entry.total; out.fixed += entry.total; return; }
     out.projected += proj.projectedTotal;
+    out.fixed += num(proj.projectedBase);
+    // p90 is a real simulated spread for base points (bonuses are fixed in
+    // every simulation), so it says how far a good run could go.
     if (proj.p90 !== null && proj.p90 !== undefined) ups.push(Math.max(0, proj.p90 - proj.projectedTotal));
-    if (proj.p10 !== null && proj.p10 !== undefined) downs.push(Math.max(0, proj.projectedTotal - proj.p10));
 
-    if (isFieldLocked(seasonData, cat, member.name, "bonus")) return;
     const rows = detail[cat] || [];
-    const status = bonusStatus(cat, rows.find((d) => d.owner === member.name), rows);
-    if (!status.open) return;
-
-    const banked = num(entry.bonus);
-    const projectedBonus = Math.max(banked, num(proj.projectedBonusEv));
-    const projectedAdd = round1(projectedBonus - banked);
-    // Without a projected bonus, only list picks known to still be playing.
-    // Otherwise a 4-11 NFL team would show up as "+10 if they win it all".
-    if (projectedAdd <= 0 && !status.contender) return;
-    const top = cat === "Tennis" ? banked + AO_WIN : TOP_BONUS[cat];
-    const extra = top === undefined ? 0 : round1(Math.max(0, top - projectedBonus));
-    const atRisk = round1(Math.max(0, projectedBonus - Math.max(banked, status.sure)));
-    if (projectedAdd <= 0 && extra <= 0) return;
-
-    out.extra += extra;
-    out.atRisk += atRisk;
-    out.chances.push({ category: cat, pick: entry.pick, projectedAdd, extra, atRisk, note: projectedAdd > 0 ? proj.note : null });
+    const status = isFieldLocked(seasonData, cat, member.name, "bonus") ? { open: false }
+      : bonusStatus(cat, rows.find((d) => d.owner === member.name), rows);
+    const options = status.open ? outcomes(cat, entry, proj, status) : null;
+    if (!options || options.length < 2) { out.fixed += num(entry.bonus); return; }
+    // Where the projection puts this pick: the best outcome it covers.
+    const projectedBonus = Math.max(num(entry.bonus), num(proj.projectedBonusEv));
+    let projectedIdx = 0;
+    options.forEach((o, i) => { if (o.value <= projectedBonus) projectedIdx = i; });
+    out.open.push({ category: cat, pick: entry.pick, options, projectedIdx });
   });
-
-  // Independent swings partly cancel out, so combine them as a root sum of
-  // squares instead of assuming every category breaks the same way at once.
-  out.swingUp = rss(ups);
-  out.swingDown = rss(downs);
+  // Separate categories partly cancel out: root sum of squares, not a sum.
+  out.swing = Math.floor(Math.sqrt(ups.reduce((sum, v) => sum + v * v, 0)));
   return out;
 }
 
+// Listing one more result makes a path harder to follow, so it costs a bit.
+const PER_RESULT = 0.75;
+// More than this stops being a path and turns into a wish list.
+const MAX_RESULTS = 6;
+// Extra base points: from a coin flip for one up to about 1 in 10 for the
+// whole p90 swing.
+const baseCost = (extra, swing) => (extra === 0 ? 0 : 1 + 2.3 * (extra / swing) + PER_RESULT);
+const MARGIN = 0.5; // smallest real gap in this league's scoring
+// Cost of a pick NOT getting to an outcome that takes `c` flips.
+const missCost = (c) => -Math.log2(1 - Math.pow(2, -Math.max(c, 0.3)));
+
+const product = (lists) => lists.reduce((acc, list) => acc.flatMap((a) => list.map((x) => [...a, x])), [[]]);
+const range = (n) => Array.from({ length: n }, (_, i) => i);
+
 /**
- * How `chaser` could catch `leader`, on projected points.
- *  close      ordinary base-point swings cover the gap
- *  own_upside the chaser's picks beating their projections covers it
- *  needs_help it also takes the leader's projected bonuses missing
- *  long_shot  not even all of that
+ * The best a rival's pick can still do once mine finishes at `value`: one
+ * champion per event, and one Super Bowl team per conference.
  */
-export function classifyChase(chaser, leader) {
-  const gap = leader.projected - chaser.projected;
-  if (gap <= rss([chaser.swingUp, leader.swingDown])) return "close";
-  const own = chaser.extra + chaser.swingUp;
-  if (gap <= own) return "own_upside";
-  if (gap <= own + leader.atRisk + leader.swingDown) return "needs_help";
-  return "long_shot";
+function rivalLimit(cat, mine, value, theirs) {
+  if (cat === "NFL" && value >= 7) {
+    const conf = nflConference(mine.pick);
+    if (conf && conf === nflConference(theirs.pick)) return 5;
+  }
+  if (cat === "Tennis") {
+    const best = mine.options[mine.options.length - 1].value;
+    return value === best ? theirs.options[0].value + 3 : Infinity;
+  }
+  if (value >= 10 && cat !== "Musician") return cat === "Actor" || cat === "Actress" ? 3 : 7;
+  return Infinity;
+}
+
+/** The simplest path to each finish in `places`, as { [place]: path }. */
+function solve(me, rivals, places, blocked) {
+  const isBlocked = (owner, cat, idx, kind) => blocked.some((b) => b.owner === owner && b.category === cat
+    && b.kind === kind && (kind === "need" ? idx >= b.idx : idx < b.idx));
+
+  const mine = product(me.open.map((p) => range(p.options.length).filter((i) => !isBlocked(me.id, p.category, i, "need"))))
+    .flatMap((idx) => range(me.swing + 1).filter((extra) => !isBlocked(me.id, "base", extra, "need")).map((extra) => ({
+      idx, extra,
+      total: me.fixed + extra + idx.reduce((s, i, n) => s + me.open[n].options[i].value, 0),
+      cost: idx.reduce((s, i, n) => s + (i > 0 ? me.open[n].options[i].cost + PER_RESULT : 0), baseCost(extra, me.swing)),
+    }))).sort((a, b) => a.cost - b.cost || b.total - a.total);
+
+  // Each rival's possible slips from their projection, cheapest first.
+  const slips = rivals.map((r) => product(r.open.map((p) => range(p.projectedIdx + 1)
+    .filter((i) => i === p.projectedIdx || !isBlocked(r.id, p.category, i, "miss"))))
+    .map((idx) => ({
+      idx,
+      count: idx.filter((i, n) => i < r.open[n].projectedIdx).length,
+      cost: idx.reduce((s, i, n) => {
+        const p = r.open[n];
+        return s + (i < p.projectedIdx ? missCost(p.options[i + 1].cost) + PER_RESULT : 0);
+      }, 0),
+    })).sort((a, b) => a.cost - b.cost));
+
+  const best = {};
+  for (const m of mine) {
+    if (places.every((place) => best[place] && m.cost >= best[place].cost)) break;
+    const count = m.idx.filter((i) => i > 0).length + (m.extra > 0 ? 1 : 0);
+    if (count > MAX_RESULTS) continue;
+    const results = rivals.map((r, ri) => {
+      const limits = r.open.map((p) => {
+        const n = me.open.findIndex((x) => x.category === p.category);
+        return n < 0 ? Infinity : rivalLimit(p.category, me.open[n], me.open[n].options[m.idx[n]].value, p);
+      });
+      const slip = slips[ri].find((s) => r.fixed + s.idx.reduce((sum, i, n) =>
+        sum + Math.min(r.open[n].options[i].value, Math.max(limits[n], r.open[n].options[0].value)), 0) <= m.total - MARGIN);
+      return { r, slip, limits, cost: slip ? slip.cost : Infinity };
+    });
+    results.sort((a, b) => a.cost - b.cost);
+    places.forEach((place) => {
+      // Finishing `place`th means the hardest place-1 rivals can stay ahead.
+      const passed = results.slice(0, rivals.length - (place - 1));
+      const cost = m.cost + passed.reduce((s, x) => s + x.cost, 0);
+      if (cost >= (best[place] ? best[place].cost : Infinity)) return;
+      if (count + passed.reduce((s, x) => s + x.slip.count, 0) > MAX_RESULTS) return;
+      best[place] = { cost, m, passed };
+    });
+  }
+  const out = {};
+  Object.keys(best).forEach((place) => { out[place] = describe(me, best[place]); });
+  return out;
+}
+
+/** A solution as a list of results in plain words. */
+function describe(me, best) {
+  const results = [];
+  me.open.forEach((p, n) => {
+    const i = best.m.idx[n];
+    if (i > 0) results.push({ kind: "need", owner: me.id, ownerName: me.name, category: p.category, pick: p.pick, idx: i, text: p.options[i].need, when: p.options[i].when, cost: p.options[i].cost });
+  });
+  if (best.m.extra > 0) {
+    results.push({ kind: "need", owner: me.id, ownerName: me.name, category: "base", pick: "Base points", idx: best.m.extra, text: `Beat projection by ${best.m.extra}+`, cost: baseCost(best.m.extra, me.swing) });
+  }
+  best.passed.forEach(({ r, slip, limits }) => r.open.forEach((p, n) => {
+    const i = slip.idx[n];
+    // Skip anything my own result already rules out.
+    if (i < p.projectedIdx && p.options[i + 1].value <= limits[n]) {
+      results.push({ kind: "miss", owner: r.id, ownerName: r.name, category: p.category, pick: p.pick, idx: i + 1, text: p.options[i + 1].miss, when: p.options[i + 1].when, cost: missCost(p.options[i + 1].cost) });
+    }
+  }));
+  return { cost: best.cost, results };
+}
+
+const signature = (path) => path.results.map((r) => `${r.owner}|${r.category}|${r.kind}|${r.idx}`).sort().join(";");
+
+/** Up to two more ways there, for when part of the simplest path fails. */
+function alternatives(me, rivals, place, first) {
+  const seen = new Set([signature(first)]);
+  const others = [];
+  first.results.forEach((r) => {
+    const alt = solve(me, rivals, [place], [r])[place];
+    if (alt && !seen.has(signature(alt))) { seen.add(signature(alt)); others.push(alt); }
+  });
+  return others.sort((a, b) => a.cost - b.cost).slice(0, 2);
 }
 
 /**
- * Full path for one member, or null when there's nothing to compare
- * (no projections, unknown member, or a one-person season).
+ * What it takes for one member to finish first, or null when there's
+ * nothing to work from (no projections, unknown member, nobody else).
  *
- * `target` is the projected winner, or the projected runner-up when the
- * member IS the projected winner (isLeader).
+ * A path stands on its own: the member's unlisted picks add nothing beyond
+ * what's already banked, while rivals' unlisted picks land as projected.
+ * Base points land as projected for everyone unless listed.
+ *  place   best finish within MAX_RESULTS results (1 if there's a path to it)
+ *  paths   [{ results }], simplest first. An empty `results` list means
+ *          they get there without needing anything more.
+ *  threat  for that empty case: the rival with the simplest way past them
  */
 export function buildPathToFirst(seasonData, memberId) {
   if (!seasonData || Object.keys(seasonData.projections || {}).length === 0) return null;
-  const outlooks = (seasonData.members || []).map((m) => buildOutlook(m, seasonData))
-    .sort((a, b) => b.projected - a.projected);
-  const me = outlooks.find((o) => o.id === memberId);
-  if (!me || outlooks.length < 2) return null;
+  const all = (seasonData.members || []).map((m) => buildSeason(m, seasonData));
+  const me = all.find((o) => o.id === memberId);
+  if (!me || all.length < 2) return null;
+  const rivals = all.filter((o) => o !== me).sort((a, b) => b.projected - a.projected);
 
-  // An exact projected tie for first counts as leading for either member.
-  const isLeader = me.projected >= outlooks[0].projected;
-  const target = outlooks.find((o) => o !== me);
-  const leader = isLeader ? me : target;
-  const chasers = outlooks.filter((o) => o !== leader)
-    .map((o) => ({ id: o.id, name: o.name, chase: classifyChase(o, leader) }));
+  const places = range(all.length).map((i) => i + 1);
+  const solved = solve(me, rivals, places, []);
+  const place = places.find((n) => solved[n]); // last place always has an (empty) path
+  const paths = [solved[place], ...alternatives(me, rivals, place, solved[place])];
 
-  // Compare the rounded totals the scoreboard shows, so the gap always
-  // matches what a reader gets by subtracting them.
-  const projectedGap = Math.round(target.projected) - Math.round(me.projected);
+  let threat = null;
+  if (place === 1 && paths[0].results.length === 0) {
+    rivals.forEach((r) => {
+      if (((seasonData.paywalls || {})[r.id] || {}).enabled) return;
+      const path = solve(r, all.filter((o) => o !== r), [1], [])[1];
+      if (path && (!threat || path.cost < threat.cost)) threat = { id: r.id, name: r.name, cost: path.cost, results: path.results };
+    });
+  }
   return {
-    me, target, isLeader,
-    currentGap: round1(target.now - me.now),
-    projectedGap,
-    projectedRank: outlooks.filter((o) => o.projected > me.projected).length + 1,
-    chase: isLeader ? null : classifyChase(me, leader),
-    alsoToPass: isLeader ? [] : outlooks.filter((o) => o !== target && o.projected > me.projected).map((o) => ({ id: o.id, name: o.name })),
-    threats: isLeader ? chasers.filter((c) => c.chase !== "long_shot") : [],
+    me: { id: me.id, name: me.name },
+    target: { id: rivals[0].id, name: rivals[0].name },
+    // Rounded like the scoreboard's Projected Final, so it matches what a
+    // reader gets by subtracting the two totals. Negative means ahead.
+    projectedGap: Math.round(rivals[0].projected) - Math.round(me.projected),
+    place, paths, threat,
   };
 }
 
-/** Next bonus-scoring event per category, from calendar_events rows. */
-export function nextBonusEvents(rows, todayStr) {
-  const out = {};
-  (rows || []).filter((e) => e.is_bonus_eligible && e.event_date >= todayStr)
-    .slice().sort((a, b) => a.event_date.localeCompare(b.event_date))
-    .forEach((e) => {
-      (e.category === "Film" ? ["Actor", "Actress"] : [e.category]).forEach((cat) => {
-        if (!out[cat]) out[cat] = { title: e.title, date: e.event_date };
-      });
-    });
-  return out;
+/** Date of the calendar event that settles a result, if there is one. */
+export function resultDate(result, events) {
+  const cat = result.category === "Actor" || result.category === "Actress" ? "Film" : result.category;
+  const hit = (events || []).find((e) => e.category === cat && result.when && result.when.test(e.title));
+  return hit ? hit.event_date : null;
 }
