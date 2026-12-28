@@ -1125,6 +1125,25 @@ function combinedAwardTierBonus(models, winProbs, winTier, winLabel, nomProbs, n
   });
 }
 
+/** Drops odds for picks that aren't nominated (keys of bankedByPickId). */
+function onlyNominees(probs, bankedByPickId) {
+  return Object.fromEntries(Object.entries(probs).filter(([id]) => id in bankedByPickId));
+}
+
+/** Pick id → points already paid for `awardLabel`, read from the bonus notes
+ * update-entertainment.js writes ("Nominated Best Actor (Film) | ..."). Null
+ * until any Actor or Actress pick has one, i.e. nominations aren't out. */
+function leadOscarBanked(filmPicks, awardLabel) {
+  const notes = filmPicks.map((p) => [p.id, String(p.bonus_note || '').split(' | ')]);
+  if (!notes.some(([, ls]) => ls.some((l) => /^(Nominated|Won) Best /.test(l)))) return null;
+  const banked = {};
+  notes.forEach(([id, ls]) => ls.forEach((l) => {
+    const m = l.match(/^(Nominated|Won) (.+?)(?: \(.*)?$/);
+    if (m && m[2] === awardLabel) banked[id] = m[1] === 'Won' ? 10 : 3;
+  }));
+  return banked;
+}
+
 /**
  * Oscars (CATEGORY_BONUS_RULES.Actor/Actress): looks up the real "Best
  * X Winner" and "Best X Nominations" markets (awardLabel is "Best
@@ -1157,7 +1176,11 @@ function combinedAwardTierBonus(models, winProbs, winTier, winLabel, nomProbs, n
  * "Supporting" — every real Oscars event here is literally titled
  * "Oscars 2027: ...", so this is a precise match, not a broadened guess.
  */
-async function applyOscarBonus(models, pastDeadline, awardLabel) {
+// leadBanked: null before nominations are out, else pick id → what the lead
+// category has already paid each nominee (see leadOscarBanked). From then on
+// only real nominees can be projected to win, and a win replaces the
+// nomination's points.
+async function applyOscarBonus(models, pastDeadline, awardLabel, leadBanked) {
   const oscarEventOnly = (ev) => /oscar/i.test(ev.title || '') && !/supporting/i.test(ev.title || '');
   let winProbs = {}, winReason = 'skipped:time_budget_exceeded';
   if (!pastDeadline()) {
@@ -1167,6 +1190,12 @@ async function applyOscarBonus(models, pastDeadline, awardLabel) {
       winProbs = lookup.probs; winReason = lookup.reason || 'matched';
     } catch (e) { winReason = 'exception:' + e.message; }
     await delay(150);
+  }
+  if (leadBanked) {
+    return {
+      models: addSingleWinnerTier(models, onlyNominees(winProbs, leadBanked), 10, 'Projected to win ' + awardLabel, leadBanked),
+      sourceNoteSuffix: 'oscar_bonus(win:' + winReason + '|nom:announced)',
+    };
   }
 
   let nomProbs = {}, nomReason = 'skipped:time_budget_exceeded';
@@ -1224,7 +1253,9 @@ async function applyGrammyBonus(models, pastDeadline, grammyRows) {
     (grammyRows || []).forEach((g) => {
       if (String(g.category || '').toLowerCase().trim() === award.toLowerCase()) bankedByPickId[g.pick_id] = Number(g.pts) || 0;
     });
-    current = addSingleWinnerTier(current, lookup.probs, market.tier, 'Projected to win ' + award, bankedByPickId);
+    // Rows exist once nominations are out: from then on only nominees can win.
+    const probs = (grammyRows || []).length > 0 ? onlyNominees(lookup.probs, bankedByPickId) : lookup.probs;
+    current = addSingleWinnerTier(current, probs, market.tier, 'Projected to win ' + award, bankedByPickId);
     reasonParts.push(market.title + ':' + (lookup.reason || 'matched'));
     await delay(150);
   }
@@ -1347,7 +1378,7 @@ module.exports = async function handler(req, res) {
   (membersArr || []).forEach((m) => { ownerNameById[m.id] = m.name; });
 
   const { data: allPicks, error: picksErr } = await supabase
-    .from('picks').select('id, member_id, category, pick, base, bonus, total, metric, record')
+    .from('picks').select('id, member_id, category, pick, base, bonus, bonus_note, total, metric, record')
     .eq('season_year', seasonYear);
   if (picksErr || !allPicks || allPicks.length === 0) {
     return res.status(200).json({ message: 'No picks found for season ' + seasonYear });
@@ -1664,10 +1695,11 @@ module.exports = async function handler(req, res) {
   // generic "Academy Awards" EV search, which was too broad to
   // distinguish Best Actor from Best Supporting Actor and didn't model
   // nominations at all.
+  const filmPicks = (picksByCategory.Actor || []).concat(picksByCategory.Actress || []);
   await runCategory('Actor', 'desc', (picks) => buildFilmModel(picks, fyEnd, ownerNameById, pastDeadline, avgRtByPickId),
-    { kind: 'custom', apply: (models, pastDeadlineFn) => applyOscarBonus(models, pastDeadlineFn, 'Best Actor') });
+    { kind: 'custom', apply: (models, pastDeadlineFn) => applyOscarBonus(models, pastDeadlineFn, 'Best Actor', leadOscarBanked(filmPicks, 'Best Actor')) });
   await runCategory('Actress', 'desc', (picks) => buildFilmModel(picks, fyEnd, ownerNameById, pastDeadline, avgRtByPickId),
-    { kind: 'custom', apply: (models, pastDeadlineFn) => applyOscarBonus(models, pastDeadlineFn, 'Best Actress') });
+    { kind: 'custom', apply: (models, pastDeadlineFn) => applyOscarBonus(models, pastDeadlineFn, 'Best Actress', leadOscarBanked(filmPicks, 'Best Actress')) });
   // ── Musician ──
   // A failed read throws inside runCategory, which logs it and keeps the
   // stored projection rather than writing one that double counts.
@@ -1845,7 +1877,7 @@ function bonusConfigFor(league, seasonYear) {
 
 // Exported for local unit testing of the pure math core (see
 // scripts/test-projections-math.js) — not used by the Vercel handler.
-module.exports.__testing = { addSingleWinnerTier, rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
+module.exports.__testing = { addSingleWinnerTier, onlyNominees, leadOscarBanked, rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.

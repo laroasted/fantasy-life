@@ -31,10 +31,9 @@
  *   a real score. This is the POST-outcome settlement of the real thing.
  *   Evergreen: the article is looked up as "{seasonYear + 1} Academy Awards"
  *   (a title Wikipedia redirects to the real ordinal-numbered article, e.g.
- *   "99th Academy Awards" for the 2026 season; see resolveOscarWikitext), and
- *   "has this ceremony actually happened" is answered by whether a winner
- *   can be parsed out — not a hardcoded date — so it self-corrects across
- *   the New Year boundary before a given year's ceremony has aired yet.
+ *   "99th Academy Awards" for the 2026 season; see resolveOscars), and
+ *   nominations score as soon as the article lists them; winners count
+ *   from the article's own ceremony date on.
  *   Unlike the projections version, this covers the FULL bonus rule
  *   (Supporting categories included) since it isn't limited to whatever
  *   markets happen to exist.
@@ -429,52 +428,33 @@ function extractCategoryBlock(wikitext, categoryKeywords) {
   return buffer.length > 0 ? buffer.join('\n') : null;
 }
 
-function extractWikiNames(line) {
-  var names = [], m, re = /\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g;
-  while ((m = re.exec(line)) !== null) {
-    var n = m[1].trim();
-    if (n && !/^(file|category|image):/i.test(n)) names.push(n);
-  }
-  return names;
+// One acting entry line, `[[Person]] – ''[[Film]]'' as Role`, as the person's
+// names (link target and shown text) and the film. Only the text before the
+// dash names the nominee: the film and the role can link to people too
+// (Jessie Buckley's Hamnet line links "Anne Hathaway (wife of Shakespeare)").
+function parseActingLine(line) {
+  var text = line.replace(/^[\s*]+/, '').replace(/'{3}/g, '').replace(/<ref[^>]*\/>|<ref[\s\S]*?<\/ref>/g, '');
+  var person = text.split(/\s+[–—-]\s+|\{\{snd\}\}|\{\{spaced ndash\}\}/i)[0];
+  var link = person.match(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/);
+  var names = link ? [link[1], link[2]] : [person.replace(/\{\{ill\|([^|}]*)[^}]*\}\}/i, '$1')];
+  var film = text.slice(person.length).replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, '$1').match(/''(.+?)''/);
+  return { names: names.filter(Boolean).map(function (n) { return n.trim(); }).filter(Boolean), film: film ? film[1].trim() : '' };
 }
 
-// A credit sub-line (producer/engineer/songwriter/mixer wording) belongs
-// to whichever entry immediately precedes it, not a competing nominee —
-// Oscar acting categories don't have this sub-line at all, kept here only
-// so this copy stays identical to update-billboard.js's, which needs it.
-function isCreditLine(line) { return /\b(producers?|engineers?|mixers?|songwriters?|mastering engineer)\b/i.test(line); }
-
-// Winner = the first bulleted (* or **) line in the block that's bolded;
-// every OTHER bulleted line is a nominee candidate. Returns candidate
-// NAME LISTS, not one resolved name — deliberately: which wikilink on a
-// line is "the person" vs. "the film" differs by line (an Oscar
-// nominee's own line is `[[Person]] – ''[[Film]]''`), so every name on
-// the line is kept as a candidate and left to namesMatch() at the call
-// site, which only ever matches a real person's name — a film title
-// just won't match.
-function extractWinnerAndNominees(sectionText) {
+// Winners = the bolded bullet lines (more than one in a tie); every other
+// bullet is a nominee. Nominations score as soon as they're announced, so a
+// category with no bold line yet is all nominees. `allowWinner: false`
+// (ceremony hasn't happened) ignores bold text, so a premature edit can't
+// pay out a win.
+function extractWinnerAndNominees(sectionText, allowWinner) {
   if (!sectionText) return null;
-  var bulletLines = sectionText.split('\n').filter(function (l) { return /^\s*\*/.test(l); });
-  if (bulletLines.length === 0) return null;
-  var winnerIdx = bulletLines.findIndex(function (l) { return l.includes("'''"); });
-  if (winnerIdx === -1) return null;
-  var winnerCandidates = extractWikiNames(bulletLines[winnerIdx]);
-  // See update-billboard.js's copy of this function for why this checks
-  // CONTENT (credit-role wording), not boldness: a winner's own credit
-  // sub-line isn't bolded with 100% consistency across every category on
-  // these pages (Codex review on PR #55), and relying on bold alone
-  // silently lost a real win in that case.
-  var nextLine = bulletLines[winnerIdx + 1];
-  var nextIsOwnCredit = !!(nextLine && isCreditLine(nextLine));
-  if (nextIsOwnCredit) winnerCandidates = winnerCandidates.concat(extractWikiNames(nextLine));
-  if (winnerCandidates.length === 0) return null;
-
-  var nomineeSet = {};
-  for (var i = 0; i < bulletLines.length; i++) {
-    if (i === winnerIdx || (i === winnerIdx + 1 && nextIsOwnCredit)) continue;
-    for (var n of extractWikiNames(bulletLines[i])) nomineeSet[n] = true;
-  }
-  return { winnerCandidates: winnerCandidates, nomineeCandidates: Object.keys(nomineeSet) };
+  var winners = [], nominees = [];
+  sectionText.split('\n').filter(function (l) { return /^\s*\*/.test(l); }).forEach(function (l) {
+    var entry = parseActingLine(l);
+    if (entry.names.length === 0) return;
+    (allowWinner !== false && l.includes("'''") ? winners : nominees).push(entry);
+  });
+  return winners.length + nominees.length > 0 ? { winners: winners, nominees: nominees } : null;
 }
 
 function namesMatch(pickName, candidateName) {
@@ -484,32 +464,14 @@ function namesMatch(pickName, candidateName) {
   return a === b || a.includes(b) || b.includes(a);
 }
 
-// One category's parsed result, cached for reuse across every pick in
-// that category (parsing the wikitext per-pick would be redundant work).
-function computeOscarCategoryResults(wikitext, categories) {
-  var results = [];
-  for (var cat of categories) {
-    var parsed = extractWinnerAndNominees(extractCategoryBlock(wikitext, cat.keywords));
-    if (!parsed) { console.warn('  Oscar: could not resolve winner for "' + cat.label + '"'); continue; }
-    results.push({ cat: cat, winnerCandidates: parsed.winnerCandidates, nomineeCandidates: parsed.nomineeCandidates });
-  }
-  return results;
-}
-
-// The ceremony's own infobox date (e.g. "| date = March 2, 2025"), not
-// which year's ARTICLE happened to resolve — needed because "the most
-// recent ceremony with a winner" is wrong the moment a new season starts
-// (new picks drafted) before THAT season's own ceremony has aired: the
-// prior, already-decided ceremony would otherwise get silently credited
-// to the new season's unrelated picks (Codex review on PR #55).
-function extractCeremonyDate(wikitext) {
-  var m = wikitext.match(/\{\{Infobox[^\n]*/);
-  if (!m) return null;
-  var block = wikitext.slice(m.index, m.index + 3000); // date field lives near the top
-  var dm = block.match(/\|\s*date\s*=\s*([^\n|]+)/);
-  if (!dm) return null;
-  var parsed = new Date(dm[1].trim());
-  return isNaN(parsed.getTime()) ? null : parsed;
+// Each category's parsed result, cached for reuse across every pick in
+// that category. An unresolved category has winners/nominees null.
+function computeOscarCategoryResults(wikitext, categories, allowWinner) {
+  return categories.map(function (cat) {
+    var parsed = extractWinnerAndNominees(extractCategoryBlock(wikitext, cat.keywords), allowWinner);
+    if (!parsed) console.warn('  Oscar: no nominees resolved for "' + cat.label + '"');
+    return Object.assign({ cat: cat, winners: null, nominees: null }, parsed);
+  });
 }
 
 // League rule (confirmed by the commissioner, 2026-11): the Oscars are
@@ -522,18 +484,20 @@ function extractCeremonyDate(wikitext) {
 // spanned and accepted any ceremony inside it, which let draft-day's
 // ceremony score for the new season until the next one aired. Now only
 // "{seasonYear + 1} Academy Awards" is ever considered (Wikipedia
-// redirects that title to the real ordinal article). "Has it aired yet"
-// is still answered by whether a winner can be parsed out of the page.
-async function resolveOscarWikitext(seasonYear) {
+// redirects that title to the real ordinal article). Returns
+// { wikitext, allowWinner } once nominees are listed, else null.
+async function resolveOscars(seasonYear) {
   var allCategories = OSCAR_CATEGORIES.Actor.concat(OSCAR_CATEGORIES.Actress);
   var title = (Number(seasonYear) + 1) + ' Academy Awards';
   var wikitext = await fetchWikipediaWikitext(title);
   if (!wikitext) { console.log('  Oscar: no Wikipedia page resolved for "' + title + '"'); return null; }
-  var ceremonyDate = extractCeremonyDate(wikitext);
+  var ceremonyDate = parseInfoboxDate(wikitext);
   var dateStr = ceremonyDate ? ceremonyDate.toISOString().slice(0, 10) : 'unknown';
-  var hasWinner = computeOscarCategoryResults(wikitext, allCategories).length > 0;
-  if (hasWinner) { console.log('  Oscar: using "' + title + '" (ceremony ' + dateStr + ') for the ' + seasonYear + ' season'); return wikitext; }
-  console.log('  Oscar: "' + title + '" has no resolvable winners yet (ceremony ' + dateStr + ' likely not aired)');
+  // Unknown date: nominations still score, winners wait until it's readable.
+  var allowWinner = !!ceremonyDate && Date.now() >= ceremonyDate.getTime();
+  var hasNominees = computeOscarCategoryResults(wikitext, allCategories, allowWinner).some(function (r) { return r.nominees; });
+  if (hasNominees) { console.log('  Oscar: using "' + title + '" (ceremony ' + dateStr + ') for the ' + seasonYear + ' season'); return { wikitext: wikitext, allowWinner: allowWinner }; }
+  console.log('  Oscar: "' + title + '" has no nominees listed yet (ceremony ' + dateStr + ')');
   return null;
 }
 
@@ -547,9 +511,10 @@ async function resolveOscarWikitext(seasonYear) {
 // ceremony so it can't rewrite older, already-settled seasons later on.
 async function settlePriorSeasonOscars(supabase, activeYear, memberNameById, scoreEvents) {
   var prevYear = Number(activeYear) - 1;
-  var wikitext = await resolveOscarWikitext(prevYear);
-  if (!wikitext) return { status: 'skipped', reason: 'no ' + activeYear + ' Academy Awards winners yet' };
-  var ceremony = parseInfoboxDate(wikitext) || extractCeremonyDate(wikitext);
+  var oscars = await resolveOscars(prevYear);
+  if (!oscars) return { status: 'skipped', reason: 'no ' + activeYear + ' Academy Awards nominees yet' };
+  var wikitext = oscars.wikitext;
+  var ceremony = parseInfoboxDate(wikitext);
   var ageDays = ceremony ? (Date.now() - ceremony.getTime()) / 864e5 : Infinity;
   if (!(ageDays >= -1 && ageDays <= 30)) return { status: 'skipped', reason: 'outside 30-day carry-over window' };
 
@@ -559,16 +524,16 @@ async function settlePriorSeasonOscars(supabase, activeYear, memberNameById, sco
   var updated = 0;
 
   for (var category of ['Actor', 'Actress']) {
-    var catResults = computeOscarCategoryResults(wikitext, OSCAR_CATEGORIES[category]);
-    var { data: prevPicks } = await supabase.from('picks').select('id, member_id, pick, bonus').eq('season_year', prevYear).eq('category', category);
+    var catResults = computeOscarCategoryResults(wikitext, OSCAR_CATEGORIES[category], oscars.allowWinner);
+    var { data: prevPicks } = await supabase.from('picks').select('id, member_id, pick, bonus, bonus_note').eq('season_year', prevYear).eq('category', category);
     for (var pp of (prevPicks || [])) {
-      var entry = resolveOscarBonusForPick(pp.pick, catResults);
+      var entry = resolveOscarBonusForPick(pp.pick, catResults, pp.bonus_note);
       if (!entry) continue;
       var own = memberNameById[pp.member_id] || pp.member_id;
       if (isFieldLocked(prevLocks, category, own, 'bonus')) { console.log('  ' + prevYear + ' ' + own + ': Oscar bonus locked, skipping'); continue; }
       var oldBonus = Number(pp.bonus) || 0;
       if (oldBonus === entry.tier) continue;
-      var q = supabase.from('picks').update({ bonus: entry.tier, bonus_note: entry.label }).eq('id', pp.id);
+      var q = supabase.from('picks').update({ bonus: entry.tier, bonus_note: entry.label || null }).eq('id', pp.id);
       q = pp.bonus === null || pp.bonus === undefined ? q.is('bonus', null) : q.eq('bonus', pp.bonus);
       var { data: rows, error } = await q.select('id');
       if (error || !rows || rows.length === 0) continue; // failed or a concurrent run already applied it
@@ -578,7 +543,7 @@ async function settlePriorSeasonOscars(supabase, activeYear, memberNameById, sco
         member_id: pp.member_id,
         category: category,
         delta: Math.round((entry.tier - oldBonus) * 10) / 10,
-        cause: pp.pick + ' — ' + entry.label,
+        cause: pp.pick + ' — ' + (entry.label || 'Oscar credit removed'),
         source: 'update-entertainment',
       });
     }
@@ -594,23 +559,46 @@ async function settlePriorSeasonOscars(supabase, activeYear, memberNameById, sco
 // verified musician.js example proving it's additive). A Lead + a
 // Supporting nomination/win in the same year is rare but real Oscar
 // history, so this has to accumulate the same way. Within a single
-// category a win always replaces a nomination — never double-counted —
-// because extractWinnerAndNominees() already excludes the winner's own
-// line(s) from that category's nomineeCandidates.
-function resolveOscarBonusForPick(pickName, categoryResults) {
-  var total = 0, labels = [];
+// category a win always replaces a nomination, and several nominations in
+// one category (allowed since the 99th Oscars) still score once.
+//
+// `storedNote` is the pick's current bonus_note, written by this function on
+// an earlier run. A category the page doesn't list in full (five entries)
+// keeps its stored credit, and a stored win isn't undone by a page showing no
+// winner. A full category without this pick clears it: tier 0, empty label.
+// Null means nothing to write, so a bonus this function never set is left alone.
+function resolveOscarBonusForPick(pickName, categoryResults, storedNote) {
+  var total = 0, labels = [], anyCredit = false;
+  var stored = String(storedNote || '').split(' | ');
+  var storedLabel = function (verb, cat) {
+    return stored.find(function (l) { return l === verb + cat.label || l.startsWith(verb + cat.label + ' ('); });
+  };
+  var matches = function (entry) { return entry.names.some(function (n) { return namesMatch(pickName, n); }); };
   for (var r of categoryResults) {
-    if (r.winnerCandidates.some(function (c) { return namesMatch(pickName, c); })) {
+    var decided = !!r.winners && r.winners.length > 0;
+    var won = (r.winners || []).filter(matches), nominated = (r.nominees || []).filter(matches);
+    var isFull = (r.winners || []).length + (r.nominees || []).length >= 5;
+    var storedWin = storedLabel('Won ', r.cat), storedNom = storedLabel('Nominated ', r.cat);
+    var keptWin = !decided && storedWin;
+    var keptNom = !isFull && storedNom;
+    if (won.length + nominated.length > 0 || storedWin || storedNom) anyCredit = true;
+    if (won.length > 0 || keptWin) {
       total += r.cat.winTier;
-      labels.push('Won ' + r.cat.label);
-    } else if (r.nomineeCandidates.some(function (c) { return namesMatch(pickName, c); })) {
+      labels.push(keptWin || oscarLabel('Won ', r.cat, won));
+    } else if (nominated.length > 0 || keptNom) {
       total += r.cat.nomTier;
-      labels.push('Nominated ' + r.cat.label);
+      labels.push(nominated.length > 0 ? oscarLabel('Nominated ', r.cat, nominated) : keptNom);
     }
   }
-  return labels.length > 0 ? { tier: total, label: labels.join(' | ') } : null;
+  return anyCredit ? { tier: total, label: labels.join(' | ') } : null;
 }
- 
+
+// "Nominated Best Actor (Marty Supreme)"
+function oscarLabel(verb, cat, entries) {
+  var films = entries.map(function (e) { return e.film; }).filter(Boolean);
+  return verb + cat.label + (films.length > 0 ? ' (' + films.join(', ') + ')' : '');
+}
+
 // TMDB person search by name. Picks the result whose name equals the pick
 // (case-insensitive), else the first result: that fuzzy fallback can land on
 // a real but wrong person, which is why a stored tmdb_person id is used
@@ -914,20 +902,20 @@ async function handler(req, res) {
   var scoreEvents = [];
 
   // Fetched once (same Wikipedia article serves both Actor and Actress
-  // categories), not per category — see resolveOscarWikitext() above.
-  var oscarWikitext = await resolveOscarWikitext(seasonYear);
+  // categories), not per category — see resolveOscars() above.
+  var oscars = await resolveOscars(seasonYear);
 
   for (var category of ['Actor', 'Actress']) {
     console.log('  Processing ' + category + '...');
 
-    var pickRead = await selectPicks(supabase, 'id, member_id, pick, base, bonus', function(q) { return q.eq('season_year', seasonYear).eq('category', category); });
+    var pickRead = await selectPicks(supabase, 'id, member_id, pick, base, bonus, bonus_note', function(q) { return q.eq('season_year', seasonYear).eq('category', category); });
     var picks = pickRead.data, pickErr = pickRead.error;
     if (pickErr || !picks || picks.length === 0) { results[category] = { status: 'skipped', reason: 'no picks' }; continue; }
     // Records an exact, unambiguous name match's TMDB id on a pick that has
     // none (api/_lib/externalIds.js). Sequential, in the per-pick loop below.
     var backfiller = createBackfiller(supabase, { enabled: pickRead.hasExternalColumns, job: 'update-entertainment' });
 
-    var oscarCategoryResults = oscarWikitext ? computeOscarCategoryResults(oscarWikitext, OSCAR_CATEGORIES[category]) : [];
+    var oscarCategoryResults = oscars ? computeOscarCategoryResults(oscars.wikitext, OSCAR_CATEGORIES[category], oscars.allowWinner) : [];
 
     var rankings = [];
     var filmReadFailed = false;
@@ -1262,7 +1250,7 @@ async function handler(req, res) {
         // matched by fuzzy name against each category's precomputed
         // winner/nominee candidates, never overwriting a lock, never
         // guessed if nothing was confidently resolved for this person.
-        var bonusEntry = resolveOscarBonusForPick(r.pick, oscarCategoryResults);
+        var bonusEntry = resolveOscarBonusForPick(r.pick, oscarCategoryResults, matchingPick.bonus_note);
         var bonusLocked = isFieldLocked(locks, category, own, 'bonus');
         var bonusWritable = !!bonusEntry && !bonusLocked;
         r.bonusDetected = bonusEntry ? bonusEntry.label : undefined;
@@ -1270,7 +1258,7 @@ async function handler(req, res) {
         var updateObj = {};
         if (!baseLocked) updateObj.base = r.base;
         else console.log('    ' + own + ': base is locked, skipping');
-        if (bonusWritable) { updateObj.bonus = bonusEntry.tier; updateObj.bonus_note = bonusEntry.label; }
+        if (bonusWritable) { updateObj.bonus = bonusEntry.tier; updateObj.bonus_note = bonusEntry.label || null; }
         else if (bonusEntry && bonusLocked) console.log('    ' + own + ': bonus is locked, skipping');
 
         // newBaseVal/newBonusVal/writeFailed feed the score_events diff
@@ -1293,7 +1281,7 @@ async function handler(req, res) {
           // run already applied it, so this one must not record it again.
           var updateQuery = supabase.from('picks').update(updateObj).eq('id', matchingPick.id);
           if (!baseLocked) updateQuery = updateQuery.eq('base', matchingPick.base);
-          if (bonusWritable) updateQuery = updateQuery.eq('bonus', matchingPick.bonus);
+          if (bonusWritable) updateQuery = matchingPick.bonus == null ? updateQuery.is('bonus', null) : updateQuery.eq('bonus', matchingPick.bonus);
           var { data: updatedPickRows, error } = await updateQuery.select('id');
           if (!error && updatedPickRows && updatedPickRows.length > 0) {
             updated++;
@@ -1327,7 +1315,7 @@ async function handler(req, res) {
             if (!baseLocked) causeParts.push((Math.round((r.totalScore || 0) * 100) / 100) + ' pts' +
               (r.filmCount ? ' (' + r.filmCount + ' film' + (r.filmCount === 1 ? '' : 's') + ')' : '') +
               (r.status ? ' [' + r.status + ']' : ''));
-            if (bonusWritable) causeParts.push(bonusEntry.label);
+            if (bonusWritable) causeParts.push(bonusEntry.label || 'Oscar credit removed');
             scoreEvents.push({
               season_year: seasonYear,
               member_id: matchingPick.member_id,
@@ -1371,6 +1359,10 @@ module.exports.cachedRTFor = cachedRTFor;
 module.exports.assignBasePointsWithTiebreaker = assignBasePointsWithTiebreaker;
 module.exports.mapWithConcurrency = mapWithConcurrency;
 module.exports.resolvePerson = resolvePerson;
+module.exports.computeOscarCategoryResults = computeOscarCategoryResults;
+module.exports.resolveOscarBonusForPick = resolveOscarBonusForPick;
+module.exports.resolveOscars = resolveOscars;
+module.exports.OSCAR_CATEGORIES = OSCAR_CATEGORIES;
 // Test hook: run with different concurrency (1/1 = the old one-at-a-time order).
 module.exports.setConcurrency = function(picks, films) { PICK_CONCURRENCY = picks; FILM_CONCURRENCY = films; };
 
