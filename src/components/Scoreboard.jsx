@@ -13,6 +13,7 @@ import ScrollFadeEdges from "./ScrollFadeEdges";
 import { Badge, CategoryPill, Avatar } from "./Badges";
 import ActivityFeed from "./ActivityFeed";
 import StatusCard from "./StatusCard";
+import PathToFirst from "./PathToFirst";
 
 var PAYWALL_BLUR_STYLE = { filter: "blur(5px)", userSelect: "none" };
 
@@ -230,6 +231,19 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
   var next = !showProjected;
   track(EVENTS.PROJECTIONS_TOGGLED, { surface: surfaceName, is_enabled: next, season_year: seasonData.year });
   setShowProjected(next);
+ }
+
+ // "My path to 1st": opens the signed-in member's own Overall row, where
+ // PathToFirst lives, and brings it into view.
+ var mySeasonMember = memberId ? members.find(function (m) { return m.id === memberId; }) : null;
+ function openMyPath() {
+  track(EVENTS.MEMBER_ROW_EXPANDED, { surface: surfaceName, category: "overall", member_name: mySeasonMember.name, source: "path_button" });
+  setExpRow(mySeasonMember.name);
+  // Wait for the expanded row to render before measuring where it is.
+  setTimeout(function () {
+   var el = document.getElementById("overall-row-" + memberId);
+   if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, 50);
  }
 
  var overallStandings = useMemo(function () {
@@ -785,6 +799,13 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
         }}>Projected Final</button>
       </div>
      )}
+     {hasProjections && !selCat && mySeasonMember && (
+      <button type="button" onClick={openMyPath}
+       style={{
+        padding: `${space.xs}px ${space.md}px`, fontSize: 11, fontWeight: 700, cursor: "pointer",
+        borderRadius: 8, border: `1px solid ${theme.bdr}`, background: "transparent", color: theme.txt,
+       }}>My path to 1st</button>
+     )}
      {(biggestRiser || biggestFaller) && (
       <div style={{ display: "flex", alignItems: "center", gap: space.sm, fontSize: 11 }}>
        {hasProjections && (
@@ -835,7 +856,7 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
       // still mark it as yours regardless of rank.
       var rowBorderColor = (isMine && m.rank !== 1) ? theme.you : rowBorder(m.rank);
       return (
-       <div key={m.owner}>
+       <div key={m.owner} id={"overall-row-" + m.id} style={{ scrollMarginTop: 80 }}>
         <div className="interactive" onClick={function () {
            if (!isExp) track(EVENTS.MEMBER_ROW_EXPANDED, { surface: surfaceName, category: "overall", member_name: m.owner });
            setExpRow(isExp ? null : m.owner);
@@ -933,6 +954,8 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
          <div style={{ padding: isMobile ? space.sm : `${space.sm}px ${space.md}px`, borderRadius: "0 0 10px 10px",
           background: theme.card, border: "1px solid " + rowBorder(m.rank), borderTop: `1px solid ${theme.bdr}` }}>
           {memberPaywalled ? renderPaywallPanel(m.owner, m.id) : (
+           <>
+           {hasProjections && <PathToFirst seasonData={seasonData} memberId={m.id} isMobile={isMobile} />}
            <div style={{ display: "grid",
             gridTemplateColumns: isMobile ? "repeat(3, 1fr)" : "repeat(5, 1fr)",
             gap: space.xs }}>
@@ -958,6 +981,7 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
              );
             })}
            </div>
+           </>
           )}
          </div>
         )}

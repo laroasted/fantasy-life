@@ -960,3 +960,26 @@ that fallback. Not verified against a live Australian Open market
 NCAAB for season Y scores the March Y tournament, which is over (and its
 market closed) by the time the season's fall projections run, so this
 only starts affecting NCAAB for a season whose tournament is still ahead.
+
+## Path to 1st ("What do I need?")
+
+Client-side only (`src/utils/pathToFirst.js`), from the stored projections
+plus live results. Compares a member with the projected winner, or the
+projected winner with the runner-up.
+
+- **Bonuses:** `projectedAdd` = projected minus banked; `extra` = best
+  possible result minus projected; `atRisk` = projected minus what the pick
+  is already sure of (banked, or the next round's losing tier once it has
+  won a round or had a bye).
+- **Who's still in it:** a pick is listed if it has a projected bonus left,
+  or results show it's still playing (CFP rows, an unplayed Australian
+  Open). NFL teams with no projected playoff berth, and actors not projected
+  as nominees, are left out. CFP teams come from `sport_rounds`, since title
+  odds can still project a first-round bonus for teams that missed the field.
+- **Base points:** p10/p90 around the projected total, combined across
+  categories as a root sum of squares.
+- **Labels** (`classifyChase`): within reach (base swings cover the gap),
+  needs your upsets, needs help (the leader's projected bonuses must miss
+  too), long shot.
+- **Not counted:** Stock moves, awards nobody projected, more Grammys than
+  projected, and the same result helping one member while hurting another.

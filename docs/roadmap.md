@@ -15,6 +15,7 @@ its status. Confidence levels are given where a claim is an estimate.
 | 6 | Store external IDs on picks (stop re-matching by name) | Correctness | ✅ Done (#117, #125, #126) · run phase26 SQL |
 | 7 | One-round-trip season query | Perf | ✅ Done (#114) · run phase27 SQL |
 | 8 | Monday morning digest push | Product | ✅ Done (#115) · first send Mon Dec 14 |
+| 9 | "What do I need?" (Path to 1st) on the Scoreboard | Product | ✅ Built |
 | — | Backlog: smaller perf items, cleanup, product ideas | Mixed | Backlog |
 
 Each item is built in its own Claude Code session and PR. Migrations:
@@ -269,7 +270,12 @@ must fit under the 12-function cap (see item 3).
 - Event-day pushes ("your pick plays tonight") from Calendar data.
 - All-time league history: standings, titles per member, record book from
   archived seasons.
-- "What do I need?" view built on projections: per-member paths to first.
+- ✅ "What do I need?" view (Path to 1st): see `docs/projections-feature-plan.md`.
+- Seed 2027 `calendar_events` around the March 2027 draft; every current row
+  is 2026, so the Calendar would be blank for the new season.
+- Projections give teams that missed the CFP a first-round bonus (+2) when
+  title odds still list them. Limit the ladder to teams with CFP results
+  once the field is set.
 - Pro Bowl / All-Star bonus stays manual (1 point, once a year).
 
 ## Open questions
