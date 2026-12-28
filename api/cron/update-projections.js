@@ -994,13 +994,25 @@ async function findMarketProbabilitiesForPicks(titleKeyword, picksWithNameVarian
  * keeps whatever note (if any) it already had, since the tier ladder
  * isn't what's driving their number.
  *
- * opts.accumulate (Tennis's Australian Open): the bonus rule pays out
- * once per event and adds up across the season (French Open, Wimbledon,
- * US Open, then the next January's AO each add their own 5/3/2), so the
- * projected slot is ADDED to what's already banked instead of taking the
- * max. Same whole-field ranking as above; only the combine step differs.
- * The note shows whenever the slot adds anything, since it's then always
- * part of the number.
+ * opts.accumulate (Tennis's Australian Open, Grammys): the bonus rule
+ * pays out once per event and adds up across the season or ceremony
+ * (Tennis: French Open, Wimbledon, US Open, then the next January's AO
+ * each add their own 5/3/2; Grammys: Album/Song/Record of the Year plus
+ * Best Rap Album/Best New Artist can all independently land on the same
+ * artist), so the projected slot is ADDED to what's already banked
+ * instead of taking the max. Same whole-field ranking as above; only the
+ * combine step differs. The note shows whenever the slot adds anything,
+ * since it's then always part of the number.
+ *
+ * Reads the running total from m.bonusSampler() rather than the static
+ * m.actualBonus, same fix and same reason as addTierBonus's own comment:
+ * this is called once per Grammy market in a loop (applyGrammyBonus),
+ * and m.actualBonus never changes after the first call, so chaining off
+ * it would silently DISCARD every earlier market's addition but the
+ * last whenever an artist tops more than one category in the same run.
+ * No behavior change for every other caller (sports tierLadder, Tennis
+ * AO) — each calls this once, and bonusSampler() === actualBonus until
+ * something else sets it.
  */
 function rankIntoTierBonus(models, probs, tierValues, tierLabels, fieldRanks, opts) {
   const accumulate = !!(opts && opts.accumulate);
@@ -1037,8 +1049,9 @@ function rankIntoTierBonus(models, probs, tierValues, tierLabels, fieldRanks, op
   }
   return models.map((m) => {
     const tier = tierByPickId[m.id] !== undefined ? tierByPickId[m.id] : 0;
-    const projected = accumulate ? m.actualBonus + tier : Math.max(m.actualBonus, tier);
-    const drivesNumber = accumulate ? tier > 0 : tier > m.actualBonus;
+    const running = m.bonusSampler();
+    const projected = accumulate ? running + tier : Math.max(running, tier);
+    const drivesNumber = accumulate ? tier > 0 : tier > running;
     const note = (drivesNumber && labelByPickId[m.id]) ? labelByPickId[m.id] : m.bonusNote;
     return Object.assign({}, m, { bonusSampler: () => projected, bonusNote: note });
   });
@@ -1273,7 +1286,26 @@ async function applyGrammyBonus(models, pastDeadline, grammyRows) {
     });
     // Rows exist once nominations are out: from then on only nominees can win.
     const probs = (grammyRows || []).length > 0 ? onlyNominees(lookup.probs, bankedByPickId) : lookup.probs;
-    current = addSingleWinnerTier(current, probs, market.tier, 'Projected to win ' + award, bankedByPickId);
+    // Rank by the REAL field (every nominee, drafted or not) via
+    // lookup.fieldRanks, same mechanism as the sports bracket ladder —
+    // NOT by whichever drafted artist merely has the best odds among the
+    // OTHER drafted artists. User audit, caught live: Olivia Dean showed
+    // "Projected to win Song of the Year" at an honest 8.4%, and
+    // "...Record of the Year" at 22% (3rd place in the real field) — the
+    // real favorites in both (Ella Langley: 56.3% / 26.5%; RAYE: 31.25%
+    // on Record of the Year) aren't in this league's draft at all.
+    // addSingleWinnerTier only ever compared drafted picks against each
+    // other, so the best-of-the-drafted-artists got treated as a certain
+    // winner no matter how small that real probability actually was.
+    // Same fix, same reasoning, as the bracket ladder already got per
+    // direct user instruction: "don't just pick the drafted team with
+    // the best odds to be the champion" (see rankIntoTierBonus). A
+    // single-slot tierValues array (only field rank 1 gets the tier,
+    // everyone else gets 0) matches this category's real rule — no 2nd/
+    // 3rd place credit, same as addSingleWinnerTier modeled. accumulate:
+    // true because an artist can genuinely win more than one Grammy
+    // category in the same ceremony (see the comment on GRAMMY_MARKETS).
+    current = rankIntoTierBonus(current, probs, [market.tier], ['Projected to win ' + award], lookup.fieldRanks, { accumulate: true });
     reasonParts.push(market.title + ':' + (lookup.reason || 'matched'));
     await delay(150);
   }

@@ -1032,4 +1032,69 @@ could just as easily surface) and passed it into every
 shape as the Oscar fix. This is hardening against a cross-match that
 hasn't happened yet, not a fix for one that has — Oscar's equivalent
 filter wasn't added until Golden Globes actually leaked through.
+
+## Grammy bonus was picking the best-of-the-drafted artist, not the real favorite (2026-12)
+
+User audit: Olivia Dean showed "Projected to win Song of the Year" and
+"...Record of the Year." Checked live, not guessed: her real odds are
+8.4% (Song) and 22% (Record, 3rd place) — the real favorites in both,
+Ella Langley (56.3% Song / 26.5% Record) and RAYE (31.25% Record), aren't
+in this league's draft at all.
+
+Root cause: `applyGrammyBonus` used `addSingleWinnerTier`, which ranks
+probabilities only among the picks that got matched — i.e. only among
+this league's own 12 drafted Musician picks — and hands the full tier to
+whichever one of THEM has the best odds, regardless of how that
+compares to the real field. A sports bracket (most leagues draft most of
+the real championship contenders) gets away with that approximation;
+a 12-person Musician draft against a 10-16-nominee Grammy field
+routinely won't have the real favorite at all. This is the exact same
+class of bug the bracket ladder (`rankIntoTierBonus`) was already built
+to fix, per the user's own words at the time: "don't just pick the
+drafted team with the best odds to be the champion" — Grammy just never
+got the same treatment when it was added, since no sports-bracket-style
+whole-field rank was expected to matter for Grammy at the time.
+
+Fixed by switching `applyGrammyBonus` from `addSingleWinnerTier` to
+`rankIntoTierBonus` with the real `fieldRanks` from
+`matchMarketProbabilities` (every nominee's own sub-market is itself a
+"will X win" question, so it's already winner-shaped and already
+counted in the whole-field rank — no new matching logic needed, just
+using the field-rank output that was already being computed and
+discarded). A single-element `tierValues` array keeps Grammy's real
+rule (no 2nd/3rd-place credit, unlike a bracket or Oscar nominations):
+only the pick who IS the actual field-rank-1 favorite gets the tier;
+everyone else gets 0, the same as `addSingleWinnerTier` would have
+given a pick that didn't match at all.
+
+**A real, latent bug surfaced in the process of reusing `rankIntoTierBonus`
+across Grammy's 5-market loop**: it read the running total from the
+static `m.actualBonus` instead of `m.bonusSampler()` — the exact same
+chaining bug `addTierBonus` was fixed for in the ninth iteration, for the
+exact same reason (an artist winning more than one Grammy category in
+one run would have had every earlier market's addition silently
+discarded but the last). Never surfaced before because every existing
+caller (sports tierLadder, Tennis AO) calls it exactly once per category.
+Fixed the same way `addTierBonus` was: read `m.bonusSampler()` instead of
+`m.actualBonus`. No behavior change for those existing callers — on a
+first call, `bonusSampler()` already equals `actualBonus`.
+
+Verified against the real live Polymarket payloads for all four
+affected markets (Song/Record/Album of the Year, Best Rap Album): Dean
+now correctly gets no addition for Song or Record of the Year (field
+ranks 4 and 3, not 1); Drake still correctly gets nothing for Best Rap
+Album; Olivia Rodrigo, who IS the real 39% field-rank-1 favorite for
+Album of the Year and a real nominee, still correctly gets "Projected to
+win Album of the Year" — this fix changes who gets credited, not
+whether a real favorite who happens to be drafted still gets it.
+
+**Not fixed, flagged instead**: `applyOscarBonus`'s non-`leadBanked`
+branch (before nominations are out) has the identical structural issue —
+`combinedAwardTierBonus` also ranks drafted Oscar contenders only
+against each other, never against the real field. It wasn't touched
+here since the user's report was specifically about Grammy and this
+needs its own live verification before changing; `leadOscarBanked`'s
+fix (once nominations ARE out, win is restricted to nominees) already
+covers the Jon Bernthal class of bug for Oscars, which is a narrower
+protection than a full field-rank fix would be.
 - **Not counted:** Stock moves and awards nobody projected.
