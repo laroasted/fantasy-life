@@ -493,6 +493,7 @@ async function getLastSuccessfulRun(supabase, job) {
 module.exports = {
   withRunLog,
   getLastSuccessfulRun,
+  notifyCommissioners,
   TRIGGER_HEADER,
   __testing: {
     isAuthorizedCronCall,

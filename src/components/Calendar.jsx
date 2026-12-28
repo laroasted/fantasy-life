@@ -3,6 +3,7 @@ import { Clock, CalendarDays } from "lucide-react";
 import { supabasePublic } from "../utils/storage";
 import { theme, space, type } from "../constants/theme";
 import { CATEGORY_COLORS } from "../constants/categories";
+import { isDateTbd } from "../utils/seasonDates";
 import { track, EVENTS } from "../utils/analytics";
 import { Skeleton } from "./Badges";
 import StatusCard from "./StatusCard";
@@ -132,6 +133,7 @@ function mapDbRow(row) {
     type: row.event_type,
     result: row.result || null,
     bonus: row.is_bonus_eligible || false,
+    tbd: isDateTbd(row),
   };
 }
  
@@ -333,7 +335,7 @@ export default function Calendar({ seasonYear }) {
               const st = status(ev.date);
               const cat = CAT[ev.category] || CAT.General;
               const tb = typeBadge(ev.type);
-              const isPast = st === "past", isNow = st === "now";
+              const isPast = st === "past", isNow = st === "now" && !ev.tbd;
               const gIdx = sorted.indexOf(ev);
               const isFirst = gIdx === firstActiveIdx;
               const eid = ev.date + "-" + idx;
@@ -375,8 +377,8 @@ export default function Calendar({ seasonYear }) {
                     <div style={{ fontSize:10, fontWeight:600, color: isPast ? "#475569" : isNow ? s.grn : s.dim, lineHeight:1.3 }}>
                       {fmtD(ev.date).split(" ")[0]}
                     </div>
-                    <div style={{ fontSize:17, fontWeight:800, color: isPast ? "#475569" : isNow ? s.grn : "#f8fafc", lineHeight:1.2 }}>
-                      {fmtD(ev.date).split(" ")[1]}
+                    <div style={{ fontSize: ev.tbd ? 12 : 17, fontWeight:800, color: isPast ? "#475569" : isNow ? s.grn : ev.tbd ? s.dim : "#f8fafc", lineHeight: ev.tbd ? 1.7 : 1.2 }}>
+                      {ev.tbd ? "TBD" : fmtD(ev.date).split(" ")[1]}
                     </div>
                   </div>
  
@@ -419,7 +421,8 @@ export default function Calendar({ seasonYear }) {
                       background:s.card, border:"1px solid " + s.bdr, fontSize:type.sm, color:s.mut, lineHeight:1.6 }}>
                       <div style={{ display:"grid", gridTemplateColumns:"auto 1fr", gap:`${space.xs}px ${space.md}px` }}>
                         <span style={{ color:s.dim, fontWeight:600 }}>Date</span>
-                        <span>{pD(ev.date).toLocaleDateString("en-US",{ weekday:"long", month:"long", day:"numeric", year:"numeric" })}</span>
+                        <span>{ev.tbd ? `Not confirmed yet, expected around ${fmtD(ev.date)}`
+                          : pD(ev.date).toLocaleDateString("en-US",{ weekday:"long", month:"long", day:"numeric", year:"numeric" })}</span>
                         <span style={{ color:s.dim, fontWeight:600 }}>Category</span>
                         <span style={{ color:cat.color }}>{cat.icon} {ev.category}</span>
                         <span style={{ color:s.dim, fontWeight:600 }}>Type</span>
@@ -428,7 +431,7 @@ export default function Calendar({ seasonYear }) {
                           <span style={{ color:s.yel }}>★ Eligible for Fantasy Life bonus points</span></>}
                         <span style={{ color:s.dim, fontWeight:600 }}>Status</span>
                         <span style={{ fontWeight:700, color: isPast ? s.dim : isNow ? s.grn : s.acc }}>
-                          {isPast ? "Completed" : isNow ? "Happening Now / This Week" : "Upcoming"}</span>
+                          {ev.tbd ? "Date to be confirmed" : isPast ? "Completed" : isNow ? "Happening Now / This Week" : "Upcoming"}</span>
                       </div>
                     </div>}
                   </div>

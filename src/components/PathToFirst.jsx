@@ -4,6 +4,7 @@ import { theme, space, type, radius } from "../constants/theme";
 import { CATEGORY_LABELS } from "../constants/categories";
 import { supabasePublic } from "../utils/storage";
 import { isPaywalled } from "../utils/helpers";
+import { isDateTbd } from "../utils/seasonDates";
 import { buildPathToFirst, resultDate } from "../utils/pathToFirst";
 
 const localToday = () => {
@@ -70,8 +71,8 @@ export default function PathToFirst({ seasonData, memberId, isMobile }) {
     (async () => {
       try {
         const { data, error } = await supabasePublic.from("calendar_events")
-          .select("title, event_date, category").eq("season_year", year).gte("event_date", localToday()).order("event_date");
-        if (!cancelled && !error) setEvents(data || []);
+          .select("*").eq("season_year", year).gte("event_date", localToday()).order("event_date");
+        if (!cancelled && !error) setEvents((data || []).filter((e) => !isDateTbd(e)));
       } catch (e) {
         console.warn("PathToFirst: calendar_events fetch failed, omitting dates:", e);
       }

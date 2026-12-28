@@ -126,6 +126,24 @@ export async function sendTestPush(memberId) {
   }
 }
 
+/**
+* Commissioner-only: fills in the new season's Calendar right after a draft
+* is finalized. Best effort; the daily calendar-sync run does the same thing.
+*/
+export async function syncCalendar() {
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) return;
+    const res = await fetch("/api/push?action=calendar-sync", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${session.access_token}` },
+    });
+    if (!res.ok) console.warn("Calendar sync failed, the daily run will retry:", res.status);
+  } catch (e) {
+    console.warn("Calendar sync failed, the daily run will retry:", e);
+  }
+}
+
 export async function unsubscribeFromPush() {
   if (!("serviceWorker" in navigator)) return { ok: true };
   try {

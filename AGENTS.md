@@ -530,6 +530,29 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   `tz: "America/New_York"` and slot 11:00 UTC Monday (the summer hour;
   winter runs an hour later in UTC and still counts as on time).
 
+## Calendar sync
+
+- `api/_lib/calendarSync.js`, run as `?action=calendar-sync` in `api/push.js`
+  (no new Serverless Function): daily from `vercel.json` (logged in
+  `cron_runs` as `calendar-sync`), and by the commissioner's browser right
+  after a draft is finalized (`syncCalendar()` in `src/utils/push.js`).
+  Needs `supabase/phase30_calendar_sync.sql`; until then it skips.
+- A season with no non-film rows gets the fixed list in
+  `api/_lib/calendarTemplate.js`. Its dates are estimates, stored with
+  `is_date_tbd` and shown as "TBD"; TBD rows are left out of the header's next
+  event, the Monday digest and Path to 1st dates. **Keep the titles stable:**
+  Path to 1st matches on them.
+- Film rows mirror `film_entries` (the films the scoreboard counts), including
+  date changes of any size. A film with no box office is dropped two weeks
+  after release. Oscar night comes from Wikipedia; once confirmed, a move of
+  more than 14 days is held and commissioners are told (Mondays).
+- **Hand edits win.** A row is only managed while `event_date` equals
+  `auto_date`. To set a date by hand, change `event_date` alone. To keep a
+  film off the Calendar, delete it in Settings; a row deleted from the
+  table comes back.
+- Not built yet: confirming sports dates from ESPN. Until then, sports rows
+  stay TBD unless edited.
+
 ## Draft-time pick lookup (autocomplete / "did you mean")
 
 - Fixes a real gap: the categories with no closed option list (Actor,

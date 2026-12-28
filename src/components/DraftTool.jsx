@@ -16,7 +16,7 @@ import {
   submitDraftPick,
   undoLastDraftPick,
 } from "../utils/storage";
-import { notifyTurn } from "../utils/push";
+import { notifyTurn, syncCalendar } from "../utils/push";
 import { track, timeEvent, EVENTS } from "../utils/analytics";
 import { Avatar, Skeleton } from "./Badges";
 import StatusCard from "./StatusCard";
@@ -848,6 +848,9 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
 
       console.log(`✅ Season ${yearNum} saved to Supabase: ${pickRows.length} picks + draft board`);
       track(EVENTS.DRAFT_FINALIZED, { season_year: yearNum, member_count: effective.draftOrder.length, total_picks: pickRows.length });
+
+      // Not awaited: a slow or failed calendar must never hold up the draft.
+      syncCalendar();
 
       // The live session (if any) is done its job — nothing left for
       // anyone to watch, and deleting it is what lets the next season's
