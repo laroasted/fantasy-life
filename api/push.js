@@ -21,6 +21,7 @@
 const { createClient } = require('@supabase/supabase-js');
 const { sendPushToAllSubscribers, sendPushToMember, isAllowedPushEndpoint } = require('./_lib/push');
 const { runWeeklyDigest } = require('./_lib/weeklyDigest');
+const { withRunLog } = require('./_lib/cronRuns');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -210,17 +211,50 @@ async function handleTest(req, res, supabase) {
 // same CRON_SECRET bearer every scheduled path gets) and by hand for
 // testing. Optional JSON body: { memberId } to target one member,
 // { dryRun: true } to see the would-be pushes without sending.
+//
+// A run where pushes went out but none was delivered is a 500, so the run
+// log (see weeklyDigestRoute) counts it as failed. `message` is set because
+// the run log's summary keeps message and skipped, not the digests list.
 async function handleWeeklyDigest(req, res, supabase) {
   const body = req.body && typeof req.body === 'object' ? req.body : {};
   const memberId = typeof body.memberId === 'string' && body.memberId ? body.memberId : null;
+  const dryRun = body.dryRun === true;
   try {
-    const result = await runWeeklyDigest(supabase, { memberId, dryRun: body.dryRun === true });
-    if (result.skipped) console.log(`weekly-digest: skipped (${result.skipped})`);
+    const result = await runWeeklyDigest(supabase, { memberId, dryRun });
+    if (result.skipped) {
+      console.log(`weekly-digest: skipped (${result.skipped})`);
+      result.message = `Skipped: ${result.skipped}`;
+      return res.status(200).json(result);
+    }
+    const members = result.digests.length;
+    if (dryRun) {
+      result.message = `Dry run: built ${members} digest${members === 1 ? '' : 's'}, sent nothing`;
+      return res.status(200).json(result);
+    }
+    result.message = `Sent ${result.sent} push${result.sent === 1 ? '' : 'es'} to ${members} member${members === 1 ? '' : 's'}, ${result.failed} failed`;
+    if (result.sent === 0 && result.failed > 0) {
+      console.error(`weekly-digest: no push delivered (${result.failed} failed)`);
+      return res.status(500).json(Object.assign(result, {
+        error: 'Weekly digest: no push was delivered',
+        detail: `${result.failed} send${result.failed === 1 ? '' : 's'} failed for ${members} member${members === 1 ? '' : 's'}`,
+      }));
+    }
     return res.status(200).json(result);
   } catch (err) {
     console.error('weekly-digest failed:', err.message);
-    return res.status(500).json({ error: 'Weekly digest failed' });
+    return res.status(500).json({ error: 'Weekly digest failed', detail: err.message });
   }
+}
+
+// The scheduled run is logged in cron_runs as job "weekly-digest", like the
+// api/cron/* jobs (Settings → Health, the failure and staleness alerts). A
+// manual test (memberId or dryRun) isn't logged, so a one-member or
+// dry-run call can't stand in for Monday's real send.
+function weeklyDigestRoute(req, res, supabase) {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const isTest = body.dryRun === true || (typeof body.memberId === 'string' && !!body.memberId);
+  if (isTest) return handleWeeklyDigest(req, res, supabase);
+  return withRunLog('weekly-digest', (rq, rs) => handleWeeklyDigest(rq, rs, supabase))(req, res);
 }
 
 module.exports = async function handler(req, res) {
@@ -253,7 +287,7 @@ module.exports = async function handler(req, res) {
     case 'notify-turn': return handleNotifyTurn(req, res, supabase);
     case 'test-member': return handleTestMember(req, res, supabase);
     case 'test': return handleTest(req, res, supabase);
-    case 'weekly-digest': return handleWeeklyDigest(req, res, supabase);
+    case 'weekly-digest': return weeklyDigestRoute(req, res, supabase);
     default: return res.status(404).json({ error: 'Unknown push action' });
   }
 };

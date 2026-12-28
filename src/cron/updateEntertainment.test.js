@@ -781,3 +781,66 @@ describe("noise helpers", () => {
     expect(cron.isLikelyNoise({ title: "X Red Carpet", titleNoise: true, details: { boxOffice: 0, theatrical: true } })).toBe(true);
   });
 });
+
+// Manual Refresh can run entertainment every few hours, one OMDb call per
+// film against a 1,000/day free tier. On a Refresh a film released 60+
+// days ago reuses its stored RT; scheduled runs still look every film up.
+describe("OMDb cache on manual Refresh", () => {
+  const omdbCalls = () => global.fetch.mock.calls.filter(([u]) => String(u).includes("omdbapi.com")).length;
+  async function runRefresh() {
+    const res = { statusCode: 200, body: null };
+    res.status = (c) => { res.statusCode = c; return res; };
+    res.json = (b) => { res.body = b; return res; };
+    await cron({ headers: { authorization: "Bearer test-secret", "x-fl-trigger": "manual_refresh" } }, res);
+    return res;
+  }
+
+  test("a Refresh reuses stored RT for older films and makes no OMDb call", async () => {
+    installFetch();
+    const res = await runRefresh();
+    expect(res.statusCode).toBe(200);
+    expect(omdbCalls()).toBe(0);
+    expect(res.body.results.Actor.omdbCached).toBe(2);
+    expect(film("Big Movie")).toMatchObject({ rotten_tom: 80, score: 80 });
+    expect(film("Small Movie")).toMatchObject({ rotten_tom: 50, score: 25 });
+    expect(global.__scoreEvents).toEqual([]);
+  });
+
+  test("a scheduled run still looks every film up", async () => {
+    installFetch();
+    const res = await runCron();
+    expect(omdbCalls()).toBe(2);
+    expect(res.body.results.Actor.omdbCached).toBe(0);
+  });
+
+  test("a stored 0 is looked up, not reused", async () => {
+    film("Small Movie").rotten_tom = 0;
+    film("Small Movie").score = 0;
+    installFetch();
+    const res = await runRefresh();
+    expect(omdbCalls()).toBe(1);
+    expect(res.body.results.Actor.omdbCached).toBe(1);
+    expect(film("Small Movie")).toMatchObject({ rotten_tom: 50, score: 25 });
+  });
+
+  test("if the stored RT read fails, every film is looked up", async () => {
+    global.__fakeDb.tables.__failSelect = (table, eqs) => table === "film_entries" && !("pick_id" in eqs);
+    installFetch();
+    const res = await runRefresh();
+    expect(res.statusCode).toBe(200);
+    expect(omdbCalls()).toBe(2);
+    expect(res.body.results.Actor.omdbCached).toBe(0);
+  });
+
+  test("cachedRTFor: only 60+ day old films with a positive stored value", () => {
+    const now = Date.UTC(2026, 11, 28);
+    const stored = { "big movie": 80, "old alias": 70, "zero film": 0 };
+    expect(cron.cachedRTFor({ title: "Big Movie", releaseDate: "2026-06-01" }, stored, now)).toBe(80);
+    expect(cron.cachedRTFor({ title: "Big Movie", releaseDate: "2026-11-15" }, stored, now)).toBeNull();
+    expect(cron.cachedRTFor({ title: "Renamed", aliases: ["Old Alias"], releaseDate: "2026-06-01" }, stored, now)).toBe(70);
+    expect(cron.cachedRTFor({ title: "Zero Film", releaseDate: "2026-06-01" }, stored, now)).toBeNull();
+    expect(cron.cachedRTFor({ title: "Unknown", releaseDate: "2026-06-01" }, stored, now)).toBeNull();
+    expect(cron.cachedRTFor({ title: "Big Movie", releaseDate: "" }, stored, now)).toBeNull();
+    expect(cron.cachedRTFor({ title: "Big Movie", releaseDate: "2026-06-01" }, null, now)).toBeNull();
+  });
+});

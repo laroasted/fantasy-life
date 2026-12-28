@@ -513,6 +513,15 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   optional JSON body `{ "memberId": "adam", "dryRun": true }` (`dryRun`
   returns the would-be `digests` without sending). Not deduplicated: a
   duplicate schedule delivery would send a second copy that Monday.
+  The scheduled run is logged in `cron_runs` as job `weekly-digest`
+  (`withRunLog` in `weeklyDigestRoute()`), so Settings → Health shows a
+  "Monday digest" row and the usual failure and staleness alerts apply. A
+  test call (`memberId` or `dryRun`) is not logged. A run where pushes were
+  attempted but none was delivered (`sent` 0, `failed` > 0, e.g. every
+  subscription expired) returns 500 so it logs as failed; a skip logs as ok
+  with `message: "Skipped: <reason>"`. Its `CRON_JOBS` entry carries
+  `tz: "America/New_York"` and slot 11:00 UTC Monday (the summer hour;
+  winter runs an hour later in UTC and still counts as on time).
 
 ## Draft-time pick lookup (autocomplete / "did you mean")
 
@@ -615,7 +624,9 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   `genericUnmatched()` for every job): `results[key].unmatched`, a list of
   pick strings (sports, no member id) or `{ member, pick, category? }`
   objects (college: not in ESPN's full team list; stocks: Yahoo 404s the
-  ticker; events/country early-return skips). Plus job-specific readers of
+  ticker, while a ticker Yahoo knows but with no open price goes in
+  `results.Stock.missingOpenPrice` and `summary.missing_open_price`
+  instead; events/country early-return skips). Plus job-specific readers of
   ranking rows: events (`espnMatch: 'Not found'`), country (GDP
   `'No data'`), entertainment (`status: 'not found on TMDB'`; keep `status`
   on its rankings). Tennis/Golf picks missing from ESPN's rankings list
@@ -708,6 +719,14 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   film (free tier: 1,000/day); none for a credit about to be dropped. A
   likely-noise credit that is kept after all (stored or borrowed box office)
   and has no RT gets its one OMDb call from the handler.
+- **OMDb cache on manual Refresh:** on a `manual_refresh` run (the
+  `x-fl-trigger` header), a film released 60+ days ago
+  (`OMDB_CACHE_MIN_AGE_DAYS`) with a stored RT above 0 for that pick reuses
+  the stored value and makes no OMDb call (`cachedRTFor()`, one
+  `film_entries` read per run). Scheduled runs still look every film up, so
+  RT keeps refreshing weekly. A stored 0 is always looked up again; a failed
+  stored read means no cache. `results[category].omdbCached` counts the
+  hits and is kept in the run log summary.
 - **Commissioner deletions stick:** deleting a film row in Settings also
   writes `"<cat>|<owner>|exclude|<lowercased title>"` into `seasons.locks`
   (`filmExclusionKey()` in `helpers.js`). The cron skips that title for that

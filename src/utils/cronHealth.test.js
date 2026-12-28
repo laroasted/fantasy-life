@@ -8,11 +8,34 @@ const schedule = (job) => CRON_JOBS.find((j) => j.job === job).schedule;
 test("CRON_JOBS matches vercel.json's schedules", () => {
   const toCron = (s) =>
     [s.minute, s.hour, s.dayOfMonth != null ? s.dayOfMonth : "*", "*", s.daysOfWeek ? (s.daysOfWeek.length === 5 ? "1-5" : s.daysOfWeek.join(",")) : "*"].join(" ");
-  // Only the api/cron/* data jobs are wrapped by withRunLog(); schedules
-  // that hit another route (weekly-digest → api/push.js) aren't logged.
-  const cronSchedules = Object.keys(vercel.schedules).filter((k) => vercel.schedules[k].path.startsWith("/api/cron/"));
-  expect(CRON_JOBS.map((j) => j.job).sort()).toEqual(cronSchedules.sort());
-  CRON_JOBS.forEach((j) => expect(toCron(j.schedule)).toBe(vercel.schedules[j.job].schedule));
+  // Every schedule wrapped by withRunLog(): the api/cron/* data jobs, plus
+  // the Monday digest (api/push.js?action=weekly-digest).
+  const loggedSchedules = Object.keys(vercel.schedules).filter((k) =>
+    vercel.schedules[k].path.startsWith("/api/cron/") || vercel.schedules[k].path === "/api/push?action=weekly-digest");
+  expect(CRON_JOBS.map((j) => j.job).sort()).toEqual(loggedSchedules.sort());
+  CRON_JOBS.forEach((j) => {
+    const v = vercel.schedules[j.job];
+    expect(j.tz || null).toBe(v.timezone || null);
+    if (!j.tz) return expect(toCron(j.schedule)).toBe(v.schedule);
+    // America/New_York: the UTC slot is the start of the summer (EDT,
+    // UTC-4) hour, so compare hour and days, not the minute.
+    expect(j.tz).toBe("America/New_York");
+    const [, hour, dom, mon, dow] = v.schedule.split(" ");
+    expect(j.schedule.minute).toBe(0);
+    expect(toCron({ ...j.schedule, hour: j.schedule.hour - 4 }).split(" ").slice(1).join(" ")).toBe([hour, dom, mon, dow].join(" "));
+  });
+});
+
+test("weekly-digest: a winter run (an hour later in UTC) counts as on time", () => {
+  const s = schedule("weekly-digest");
+  // Mon Jan 4 2027, 07:43 EST = 12:43 UTC; checked Tuesday.
+  expect(jobStaleness(s, utc(2027, 1, 4, 12, 45), utc(2027, 1, 5, 9))).toBe("ok");
+  // Mon Jun 7 2027, 07:43 EDT = 11:43 UTC, or as early as 11:05 (Hobby fires anywhere in the hour).
+  expect(jobStaleness(s, utc(2027, 6, 7, 11, 45), utc(2027, 6, 8, 9))).toBe("ok");
+  expect(jobStaleness(s, utc(2027, 6, 7, 11, 5), utc(2027, 6, 8, 9))).toBe("ok");
+  // Last success the week before: stale once Monday's slot plus grace passes.
+  expect(jobStaleness(s, utc(2026, 12, 28, 12, 45), utc(2027, 1, 4, 13, 30))).toBe("stale");
+  expect(jobStaleness(s, utc(2026, 12, 28, 12, 45), utc(2027, 1, 4, 12, 30))).toBe("ok");
 });
 
 describe("previousExpectedSlot", () => {
