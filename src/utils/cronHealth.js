@@ -3,8 +3,9 @@
 // no Supabase import, so they're testable on their own; the fetch lives in
 // storage.js's fetchCronHealth().
 //
-// Schedules mirror vercel.json's "schedules" block (UTC). If a cron's
-// schedule changes there, change it here too. `daysOfWeek` uses
+// Schedules mirror vercel.json's "schedules" block (UTC; a job with `tz`
+// is converted, see weekly-digest). If a cron's schedule changes there,
+// change it here too. `daysOfWeek` uses
 // Date#getUTCDay() numbering (0 = Sunday).
 export var CRON_JOBS = [
  { job: "update-sports", label: "Pro sports", cadence: "Daily", schedule: { hour: 6, minute: 0 } },
@@ -16,6 +17,11 @@ export var CRON_JOBS = [
  { job: "update-country", label: "Country", cadence: "Monthly (1st)", schedule: { hour: 7, minute: 0, dayOfMonth: 1 } },
  { job: "snapshot-scores", label: "Trends snapshot", cadence: "Daily", schedule: { hour: 8, minute: 0 } },
  { job: "update-projections", label: "Projections", cadence: "Daily", schedule: { hour: 9, minute: 0 } },
+ // Not under api/cron/: api/push.js?action=weekly-digest. Its vercel.json
+ // schedule is 07:43 America/New_York (`tz`): the 11:00 UTC hour in summer,
+ // 12:00 in winter. The slot is the start of the earlier hour (Hobby can
+ // fire anywhere in the hour), so a winter run still counts as on time.
+ { job: "weekly-digest", label: "Monday digest", cadence: "Weekly (Mon)", schedule: { hour: 11, minute: 0, daysOfWeek: [1] }, tz: "America/New_York" },
 ];
 
 // Vercel Hobby fires a cron anywhere inside its scheduled hour, and a job

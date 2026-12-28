@@ -183,7 +183,7 @@ function buildSummary(body) {
     const results = {};
     eachResult(body, (key, r) => {
       const entry = {};
-      ['status', 'reason', 'updated', 'total', 'fetchFailures'].forEach((k) => {
+      ['status', 'reason', 'updated', 'total', 'fetchFailures', 'omdbCached'].forEach((k) => {
         if (r[k] !== undefined && typeof r[k] !== 'object') entry[k] = r[k];
       });
       if (Array.isArray(r.unmatched)) entry.unmatched = r.unmatched.length;

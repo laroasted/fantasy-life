@@ -280,6 +280,10 @@ describe("unmatched extractors", () => {
     expect(extractUnmatched("update-stocks", body)).toEqual([]);
     expect(buildSummary({ message: "m", results: { Stock: { status: "updated", missingOpenPrice: [] } } }).results.Stock).toEqual({ status: "updated" });
   });
+  test("entertainment's OMDb cache hits are kept in the summary", () => {
+    const body = { message: "m", results: { Actor: { status: "updated", updated: 4, omdbCached: 3 } } };
+    expect(buildSummary(body).results.Actor).toEqual({ status: "updated", updated: 4, omdbCached: 3 });
+  });
   test("summary is capped", () => {
     const results = {};
     for (let i = 0; i < 500; i++) results["cat" + i] = { status: "updated", reason: "x".repeat(20) };

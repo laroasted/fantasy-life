@@ -109,6 +109,7 @@ const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, parseInfoboxDate } = require('../_lib/fantasyYear');
 const { applyRowLocks } = require('../_lib/rowLocks');
 const { selectPicks, storedIdFor, namesAgree, createBackfiller } = require('../_lib/externalIds');
+const { TRIGGER_HEADER } = require('../_lib/cronRuns');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -188,6 +189,50 @@ async function mapWithConcurrency(items, limit, fn) {
   return out;
 }
 
+// OMDb cache for manual Refresh. Refresh can run entertainment every few
+// hours (api/_lib/refreshCooldowns.js), and each run spends one OMDb call
+// per film against a 1,000/day free tier. A film released at least
+// OMDB_CACHE_MIN_AGE_DAYS ago rarely changes its RT %, so on a Refresh it
+// reuses this pick's stored RT (> 0) instead of calling OMDb. Scheduled
+// runs still look every film up, so stored scores stay current weekly.
+// A stored 0 ("no rating yet") is never reused: a film can gain a rating.
+var OMDB_CACHE_MIN_AGE_DAYS = 60;
+
+function isManualRefresh(req) {
+  var headers = (req && req.headers) || {};
+  return headers[TRIGGER_HEADER] === 'manual_refresh';
+}
+
+// Stored RT by pick id → lowercased title, for every pick in the category,
+// in one read. null (no cache, every film looked up) when the read fails.
+async function loadStoredRT(supabase, picks) {
+  var ids = picks.map(function(p) { return p.id; });
+  var { data, error } = await supabase.from('film_entries').select('pick_id, title, rotten_tom').in('pick_id', ids);
+  if (error) {
+    console.warn('  Stored RT read failed, looking every film up on OMDb this run:', error.message);
+    return null;
+  }
+  var byPick = {};
+  (data || []).forEach(function(f) {
+    if (!f.title) return;
+    (byPick[f.pick_id] = byPick[f.pick_id] || {})[f.title.toLowerCase()] = Number(f.rotten_tom) || 0;
+  });
+  return byPick;
+}
+
+// The stored RT to reuse for a film instead of calling OMDb, or null to
+// look it up: no cache, a release under OMDB_CACHE_MIN_AGE_DAYS old (or no
+// usable date), or no positive stored value under its title or aliases.
+function cachedRTFor(film, storedRT, now) {
+  if (!storedRT) return null;
+  var released = Date.parse(String(film.releaseDate || '') + 'T00:00:00Z');
+  if (isNaN(released)) return null;
+  var nowMs = now instanceof Date ? now.getTime() : (now == null ? Date.now() : now);
+  if (nowMs - released < OMDB_CACHE_MIN_AGE_DAYS * 24 * 60 * 60 * 1000) return null;
+  var v = storedValueFor(storedRT, [film.title].concat(film.aliases || []));
+  return v > 0 ? v : null;
+}
+
 // The network half of one pick's work: person lookup, film list, one
 // TMDB details call per credit (box office + release types + IMDb id, see
 // getMovieDetails), then RT for the films that survive dedup. No database
@@ -201,7 +246,9 @@ async function mapWithConcurrency(items, limit, fn) {
 // pick in Settings (see excludedFilmTitles); never re-added. Applied after
 // dedup, to the kept title and every duplicate title folded into it, so
 // another TMDB copy of a deleted film can't bring it back.
-async function prefetchPickLookups(pick, FY_START, FY_END, excludedTitles) {
+// storedRT: this pick's stored RT by lowercased title when the OMDb cache
+// applies (manual Refresh, see cachedRTFor), else null.
+async function prefetchPickLookups(pick, FY_START, FY_END, excludedTitles, storedRT) {
   var person = await resolvePerson(pick);
   var personId = person.personId;
   if (!personId) return { personId: null };
@@ -227,6 +274,8 @@ async function prefetchPickLookups(pick, FY_START, FY_END, excludedTitles) {
     // If the handler then keeps it anyway (stored or borrowed box office)
     // and has no RT for it, it makes that one OMDb call itself.
     if (isLikelyNoise(film)) return { boFetched: boFetched, rtFetched: undefined, details: film.details };
+    var cachedRT = cachedRTFor(film, storedRT);
+    if (cachedRT !== null) return { boFetched: boFetched, rtFetched: cachedRT, details: film.details, rtCached: true };
     var releaseYear = film.releaseDate.split('-')[0];
     var rtFetched = await getRTScore(film.title, releaseYear, film.details ? film.details.imdbId : null);
     return { boFetched: boFetched, rtFetched: rtFetched, details: film.details };
@@ -888,8 +937,13 @@ async function handler(req, res) {
 
     // All TMDB/OMDb lookups for this category, a few picks at a time (see
     // prefetchPickLookups). Results are in pick order.
+    // Manual Refresh only: reuse stored RT for older films (see cachedRTFor).
+    var storedRTByPick = isManualRefresh(req) ? await loadStoredRT(supabase, picks) : null;
+    // Films scored from the OMDb cache this run instead of an OMDb call.
+    var omdbCached = 0;
     var lookups = await mapWithConcurrency(picks, PICK_CONCURRENCY, function(p) {
-      return prefetchPickLookups(p, FY_START, FY_END, excludedFilmTitles(locks, category, memberNameById[p.member_id] || p.member_id));
+      return prefetchPickLookups(p, FY_START, FY_END, excludedFilmTitles(locks, category, memberNameById[p.member_id] || p.member_id),
+        storedRTByPick ? (storedRTByPick[p.id] || {}) : null);
     });
  
     for (var pickIdx = 0; pickIdx < picks.length; pickIdx++) {
@@ -943,6 +997,7 @@ async function handler(req, res) {
         var boFetched = pickLookup.filmLookups[filmIdx].boFetched;
         var rtFetched = pickLookup.filmLookups[filmIdx].rtFetched;
         var filmDetails = pickLookup.filmLookups[filmIdx].details;
+        if (pickLookup.filmLookups[filmIdx].rtCached) omdbCached++;
         if (boFetched === null || rtFetched === null) fetchFailures++;
         // This credit's own title first, then any duplicate titles dedup
         // folded into it (dedupeFilms), for every stored/sibling fallback.
@@ -1292,7 +1347,7 @@ async function handler(req, res) {
     // the TMDB person search at once, which means TMDB was unreachable or
     // changed, not that every name is wrong.
     var notFoundCount = rankings.filter(function(r) { return r.status === 'not found on TMDB'; }).length;
-    results[category] = { status: 'updated', updated: updated, total: picks.length, fetchFailures: fetchFailures, noneMatched: notFoundCount > 0 && notFoundCount === picks.length, rankings: rankings.map(function(r) { return { rank: r.rank, member: r.member, pick: r.pick, totalScore: r.totalScore, filmCount: r.filmCount, base: r.base, bonusDetected: r.bonusDetected, films: r.films, status: r.status }; }) };
+    results[category] = { status: 'updated', updated: updated, total: picks.length, fetchFailures: fetchFailures, omdbCached: omdbCached, noneMatched: notFoundCount > 0 && notFoundCount === picks.length, rankings: rankings.map(function(r) { return { rank: r.rank, member: r.member, pick: r.pick, totalScore: r.totalScore, filmCount: r.filmCount, base: r.base, bonusDetected: r.bonusDetected, films: r.films, status: r.status }; }) };
   }
 
   results.priorSeasonOscars = await settlePriorSeasonOscars(supabase, seasonYear, memberNameById, scoreEvents);
@@ -1312,6 +1367,7 @@ module.exports.dedupeFilms = dedupeFilms;
 module.exports.isLikelyNoise = isLikelyNoise;
 module.exports.excludedFilmTitles = excludedFilmTitles;
 module.exports.resolveFilmValue = resolveFilmValue;
+module.exports.cachedRTFor = cachedRTFor;
 module.exports.assignBasePointsWithTiebreaker = assignBasePointsWithTiebreaker;
 module.exports.mapWithConcurrency = mapWithConcurrency;
 module.exports.resolvePerson = resolvePerson;
