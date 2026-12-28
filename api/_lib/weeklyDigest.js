@@ -273,6 +273,11 @@ async function runWeeklyDigest(supabase, { memberId = null, dryRun = false, now 
       const r = await send(supabase, id, digest);
       out.sent += (r && r.sent) || 0;
       out.failed += (r && r.failed) || 0;
+      // The sender returns sent 0, failed 0 with a reason when it couldn't
+      // try at all (VAPID keys missing or invalid, subscription read
+      // failed). Count that member as failed so the run isn't logged as a
+      // good one. 'no_subscriptions' stays a non-failure.
+      if (r && (r.reason === 'not_configured' || r.reason === 'lookup_failed')) out.failed += 1;
     } catch (err) {
       console.error(`weekly-digest: send to ${id} failed:`, err.message);
       out.failed += 1;

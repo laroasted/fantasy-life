@@ -198,6 +198,17 @@ describe('runWeeklyDigest', () => {
     expect(r.digests.map((d) => d.memberId)).toEqual(['beth']);
   });
 
+  test("a sender that couldn't try (no VAPID keys, failed read) counts as failed", async () => {
+    const send = async () => ({ sent: 0, failed: 0, reason: 'not_configured' });
+    const r = await runWeeklyDigest(fakeSupabase(baseTables(), { biggest_score_movers: MOVERS }), { now: MONDAY, send });
+    expect(r.sent).toBe(0);
+    expect(r.failed).toBe(2);
+    const lookup = await runWeeklyDigest(fakeSupabase(baseTables(), { biggest_score_movers: MOVERS }), { now: MONDAY, send: async () => ({ sent: 0, failed: 0, reason: 'lookup_failed' }) });
+    expect(lookup.failed).toBe(2);
+    const none = await runWeeklyDigest(fakeSupabase(baseTables(), { biggest_score_movers: MOVERS }), { now: MONDAY, send: async () => ({ sent: 0, failed: 0, reason: 'no_subscriptions' }) });
+    expect(none.failed).toBe(0);
+  });
+
   test('skips: no active season', async () => {
     const send = sendSpy();
     const r = await runWeeklyDigest(fakeSupabase(baseTables({ seasons: [] }), { biggest_score_movers: MOVERS }), { now: MONDAY, send });
