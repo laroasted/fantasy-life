@@ -103,13 +103,14 @@ export default function PathToFirst({ seasonData, memberId, isMobile }) {
   const misses = results.filter((r) => r.kind === "miss");
   const goal = place === 1 ? "to win it all" : `to finish ${ordinal(place)}`;
 
-  // Not "What X needs" — the algorithm assumes every other still-live
-  // category (a rival's in-season NBA/NHL points, a not-yet-decided
-  // Actor/Actress pick, etc.) lands exactly at today's projection, with
-  // no modeled upside or downside. That's a real, unstated assumption,
-  // not a guarantee, so the listed results are the LIKELIEST way there
-  // given today's numbers, not the unconditional requirement. See
-  // "Path to 1st" in docs/projections-feature-plan.md.
+  // Not "What X needs" — base points (a rival's in-season NBA/NHL team,
+  // a not-yet-decided Stock pick, etc.) now get a real modeled up/down
+  // swing (buildSeason's swing/downSwing, from each category's own
+  // simulated p90/p10), but any category still listed WITHOUT a result
+  // below is still assumed to land exactly at today's projection, not a
+  // guarantee. So the listed results are the LIKELIEST way there given
+  // today's numbers, not the unconditional requirement. See "Path to
+  // 1st" in docs/projections-feature-plan.md.
   const title = safe ? `${me.name} is on course ${goal}` : `${me.name}'s likeliest path ${goal}`;
   const gap = Math.abs(projectedGap);
   const standing = gap === 0 ? `Projected level with ${target.name}`

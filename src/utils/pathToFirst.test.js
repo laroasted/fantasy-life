@@ -72,6 +72,20 @@ test("a small gap can be closed with extra base points, within the simulated swi
   expect(buildPathToFirst(season({ NBA: { a: ["X", 5, 0, 0, null, 3], b: ["Y", 9] } }), "a").place).toBe(2);
 });
 
+test("a rival's still-live base points can fall short too, not just mine beat projection", () => {
+  // Ann 10 (no swing of her own), Bob 12 with a real simulated downside
+  // (an in-season NBA team, say) — within reach only via Bob's own slip.
+  const p = buildPathToFirst(season({ NBA: { a: ["X", 10], b: ["Y", 12, 0, 0, null, 3] } }), "a");
+  expect(p.place).toBe(1);
+  expect(texts(p.paths[0])).toEqual(["Base points: Falls short of projection by 3+"]);
+  expect(p.paths[0].results[0]).toMatchObject({ kind: "miss", ownerName: "Bob", category: "base" });
+});
+
+test("a rival's base downside has a real limit — too big a gap stays out of reach", () => {
+  const p = buildPathToFirst(season({ NBA: { a: ["X", 10], b: ["Y", 20, 0, 0, null, 3] } }), "a");
+  expect(p.place).toBe(2);
+});
+
 test("someone who needs nothing gets the rival who could still pass them", () => {
   const s = season({ Stock: { a: ["X", 14], b: ["Y", 10], c: ["Z", 1] }, Actor: { b: ["Star", 0, 0, 3] } });
   const p = buildPathToFirst(s, "a");

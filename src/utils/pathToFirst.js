@@ -141,8 +141,9 @@ function buildSeason(member, seasonData) {
   const cats = seasonData.categories || {};
   const detail = seasonData.detailedData || {};
   const projections = seasonData.projections || {};
-  const out = { id: member.id, name: member.name, now: 0, projected: 0, fixed: 0, open: [], swing: 0 };
+  const out = { id: member.id, name: member.name, now: 0, projected: 0, fixed: 0, open: [], swing: 0, downSwing: 0 };
   const ups = [];
+  const downs = [];
   CATEGORY_ORDER.forEach((cat) => {
     const entry = (cats[cat] || []).find((x) => x.owner === member.name);
     if (!entry) return;
@@ -151,9 +152,14 @@ function buildSeason(member, seasonData) {
     if (!proj) { out.projected += entry.total; out.fixed += entry.total; return; }
     out.projected += proj.projectedTotal;
     out.fixed += num(proj.projectedBase);
-    // p90 is a real simulated spread for base points (bonuses are fixed in
-    // every simulation), so it says how far a good run could go.
+    // p90/p10 are real simulated spreads for base points (bonuses are
+    // fixed in every simulation), so they say how far a good or bad run
+    // could go — used for MY OWN upside ("beat projection by X+") and a
+    // RIVAL's downside (a rival can fall short of their own projection,
+    // not just mine beat it) respectively. Both real Monte Carlo output,
+    // never an invented trend.
     if (proj.p90 !== null && proj.p90 !== undefined) ups.push(Math.max(0, proj.p90 - proj.projectedTotal));
+    if (proj.p10 !== null && proj.p10 !== undefined) downs.push(Math.max(0, proj.projectedTotal - proj.p10));
 
     const rows = detail[cat] || [];
     const status = isFieldLocked(seasonData, cat, member.name, "bonus") ? { open: false }
@@ -168,6 +174,7 @@ function buildSeason(member, seasonData) {
   });
   // Separate categories partly cancel out: root sum of squares, not a sum.
   out.swing = Math.floor(Math.sqrt(ups.reduce((sum, v) => sum + v * v, 0)));
+  out.downSwing = Math.floor(Math.sqrt(downs.reduce((sum, v) => sum + v * v, 0)));
   return out;
 }
 
@@ -176,7 +183,9 @@ const PER_RESULT = 0.75;
 // More than this stops being a path and turns into a wish list.
 const MAX_RESULTS = 6;
 // Extra base points: from a coin flip for one up to about 1 in 10 for the
-// whole p90 swing.
+// whole p90/p10 swing. Same formula both directions — beating your own
+// projection by `extra` and a rival falling short of theirs by `extra`
+// are the two tails of the same simulated spread.
 const baseCost = (extra, swing) => (extra === 0 ? 0 : 1 + 2.3 * (extra / swing) + PER_RESULT);
 const MARGIN = 0.5; // smallest real gap in this league's scoring
 // Cost of a pick NOT getting to an outcome that takes `c` flips.
@@ -215,16 +224,27 @@ function solve(me, rivals, places, blocked) {
     }))).sort((a, b) => a.cost - b.cost || b.total - a.total);
 
   // Each rival's possible slips from their projection, cheapest first.
+  // Bonus categories can slip pick by pick (below); base points can slip
+  // too — a rival's still-live categories (an in-season NBA/NHL team, an
+  // unreleased Actor/Actress film) have real simulated downside, same
+  // p10 the scoreboard's own spread comes from, not just upside for me.
+  // baseIdx counts DOWN from r.downSwing (0 = the worst modeled slip) so
+  // it sorts the same direction isBlocked's generic "miss" rule expects.
   const slips = rivals.map((r) => product(r.open.map((p) => range(p.projectedIdx + 1)
     .filter((i) => i === p.projectedIdx || !isBlocked(r.id, p.category, i, "miss"))))
-    .map((idx) => ({
-      idx,
-      count: idx.filter((i, n) => i < r.open[n].projectedIdx).length,
-      cost: idx.reduce((s, i, n) => {
-        const p = r.open[n];
-        return s + (i < p.projectedIdx ? missCost(p.options[i + 1].cost) + PER_RESULT : 0);
-      }, 0),
-    })).sort((a, b) => a.cost - b.cost));
+    .flatMap((idx) => range(r.downSwing + 1)
+      .filter((baseIdx) => baseIdx === r.downSwing || !isBlocked(r.id, "base", baseIdx, "miss"))
+      .map((baseIdx) => {
+        const extra = r.downSwing - baseIdx;
+        return {
+          idx, baseIdx,
+          count: idx.filter((i, n) => i < r.open[n].projectedIdx).length + (extra > 0 ? 1 : 0),
+          cost: idx.reduce((s, i, n) => {
+            const p = r.open[n];
+            return s + (i < p.projectedIdx ? missCost(p.options[i + 1].cost) + PER_RESULT : 0);
+          }, 0) + (extra > 0 ? baseCost(extra, r.downSwing) + PER_RESULT : 0),
+        };
+      })).sort((a, b) => a.cost - b.cost));
 
   const best = {};
   for (const m of mine) {
@@ -236,7 +256,7 @@ function solve(me, rivals, places, blocked) {
         const n = me.open.findIndex((x) => x.category === p.category);
         return n < 0 ? Infinity : rivalLimit(p.category, me.open[n], me.open[n].options[m.idx[n]].value, p);
       });
-      const slip = slips[ri].find((s) => r.fixed + s.idx.reduce((sum, i, n) =>
+      const slip = slips[ri].find((s) => (r.fixed - (r.downSwing - s.baseIdx)) + s.idx.reduce((sum, i, n) =>
         sum + Math.min(r.open[n].options[i].value, Math.max(limits[n], r.open[n].options[0].value)), 0) <= m.total - MARGIN);
       return { r, slip, limits, cost: slip ? slip.cost : Infinity };
     });
@@ -265,13 +285,19 @@ function describe(me, best) {
   if (best.m.extra > 0) {
     results.push({ kind: "need", owner: me.id, ownerName: me.name, category: "base", pick: "Base points", idx: best.m.extra, text: `Beat projection by ${best.m.extra}+`, cost: baseCost(best.m.extra, me.swing) });
   }
-  best.passed.forEach(({ r, slip, limits }) => r.open.forEach((p, n) => {
-    const i = slip.idx[n];
-    // Skip anything my own result already rules out.
-    if (i < p.projectedIdx && p.options[i + 1].value <= limits[n]) {
-      results.push({ kind: "miss", owner: r.id, ownerName: r.name, category: p.category, pick: p.pick, idx: i + 1, text: p.options[i + 1].miss, when: p.options[i + 1].when, cost: missCost(p.options[i + 1].cost) });
+  best.passed.forEach(({ r, slip, limits }) => {
+    r.open.forEach((p, n) => {
+      const i = slip.idx[n];
+      // Skip anything my own result already rules out.
+      if (i < p.projectedIdx && p.options[i + 1].value <= limits[n]) {
+        results.push({ kind: "miss", owner: r.id, ownerName: r.name, category: p.category, pick: p.pick, idx: i + 1, text: p.options[i + 1].miss, when: p.options[i + 1].when, cost: missCost(p.options[i + 1].cost) });
+      }
+    });
+    const extra = r.downSwing - slip.baseIdx;
+    if (extra > 0) {
+      results.push({ kind: "miss", owner: r.id, ownerName: r.name, category: "base", pick: "Base points", idx: slip.baseIdx, text: `Falls short of projection by ${extra}+`, cost: baseCost(extra, r.downSwing) });
     }
-  }));
+  });
   return { cost: best.cost, results };
 }
 

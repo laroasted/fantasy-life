@@ -1322,3 +1322,43 @@ uses:
   every other category using that convention.
 
 New tests: `src/cron/stockVolatility.test.js`.
+
+## Path to 1st: rival base-points variance, both directions (2026-12)
+
+Flagged earlier in this doc's own "Path to 1st" audit: rivals' still-live
+base points (an in-season NBA/NHL team, an undecided Stock pick, etc.)
+were assumed to land exactly at today's projection, with zero modeled
+upside or downside — only MY OWN base points got a real swing ("Beat
+projection by X+", from `buildSeason`'s `swing`, built off each category's
+simulated `p90`). That's the gap this closes, without crossing the
+feature's own hard rule: never show a probability, only concrete,
+factual if-then results.
+
+**Why this doesn't cross that line:** the existing "Beat projection by
+X+" result for ME is already exactly this kind of claim — a real,
+simulated threshold, not a percentage, with the actual cost/likelihood
+math (`baseCost`) used only to RANK candidate paths against each other
+and never displayed. A rival falling short of THEIR OWN projection by a
+real, simulated amount is the same kind of claim from the other side —
+not a new category of risk, just the mirror image of a result this
+feature already ships.
+
+**What changed:**
+- `buildSeason` now also computes `downSwing` (root-sum-of-squares of
+  each live category's `projectedTotal - p10`), the same way `swing`
+  already uses `p90 - projectedTotal` — both real Monte Carlo output,
+  never an invented trend. `p10` already existed in every projection row;
+  it just wasn't used here before.
+- `solve()`'s rival "slips" now also range over a rival's own `downSwing`,
+  alongside their existing per-pick bonus slips, producing a real
+  "Falls short of projection by N+" miss result (shown in the existing
+  "If this falls short" column, next to misses like "Don't win the Super
+  Bowl" — same framing, same column, same honesty bar) when that's
+  cheaper than relying only on bonus-category misses.
+- `baseCost()` is reused unchanged for both directions — it's calibrated
+  off `swing`/`downSwing`, not off which side of the distribution it's
+  describing, and a roughly-symmetric spread around the projected mean is
+  what the simulation already assumes either way.
+
+New tests: `src/utils/pathToFirst.test.js` ("a rival's still-live base
+points can fall short too", "a rival's base downside has a real limit").
