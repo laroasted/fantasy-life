@@ -144,7 +144,7 @@ editing of the article's own prose/tables by hours to days; Wikipedia's
 winners table gets edited live during the broadcast. Evergreen lookup:
 - **Grammy** (`resolveGrammyResults`): tries `"{year} Grammy Awards"` —
   this show's articles are titled by calendar year directly.
-- **Oscar** (`resolveOscarWikitext`): looks up only `"{seasonYear + 1}
+- **Oscar** (`resolveOscars`): looks up only `"{seasonYear + 1}
   Academy Awards"`, relying on Wikipedia's own redirect to the real
   ordinal-numbered article (e.g. "99th Academy Awards" for the 2026
   season). League rule: a season scores the following year's ceremony;
@@ -152,9 +152,7 @@ winners table gets edited live during the broadcast. Evergreen lookup:
   the "both try the current year, then the prior year" note below, which
   now applies to the Grammys only.
 
-For the Oscars, "has this ceremony actually happened" is answered by whether a winner can be parsed out of the
-page — live content state, not a hardcoded date — so this self-corrects
-across the New Year boundary before a given year's ceremony has aired.
+Both read winners only from the article's own ceremony date on.
 
 **Grammy nominations score when announced** (since Dec 2026). A category with
 no winner yet pays every nominee its 1 point; bold winners are only read from
@@ -164,8 +162,15 @@ of the pick's rows, so a hand-added row for an uncovered category (Best Rap
 Song) keeps counting. Rows are updated in place, honoring Settings' row and
 field locks; a locked bonus leaves the pick alone. On Grammy night a win
 replaces its category's nomination. `applyGrammyBonus` likewise adds only the
-difference over what a category already paid. The Oscars still wait for a
-winner before scoring nominations.
+difference over what a category already paid.
+
+**Oscar nominations work the same way**, with the breakdown in the bonus note
+("Nominated Best Actor (Marty Supreme)") since films have no awards table.
+Only the name before the dash on a line counts as the nominee: films and roles
+can link to other people. A stored win, or a category the page currently
+doesn't resolve, keeps its credit. An actor nominated twice in one category
+(allowed since the 99th Oscars) scores that category once. Once nominations
+are out, projections for both awards consider only real nominees.
 
 **Full bonus-rule coverage, not just what a market happened to list:** the
 projections' market-based version explicitly skips Best Supporting
