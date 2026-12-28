@@ -68,6 +68,12 @@ test("locked and hand-added rows are kept and counted", () => {
   expect(plan("Olivia Dean", stored, { "Musician|Jo|d1|pts": true }).tier).toBe(3 + 2 + 3);
 });
 
+test("a duplicate category row is zeroed, so the rows add up to the bonus", () => {
+  const stored = asStored(plan("Olivia Dean")).concat({ id: 5, category: "Album of the Year", result: "nom", entry: "", pts: 1 });
+  expect(plan("Olivia Dean", stored)).toMatchObject({ tier: 4, inserts: [], updates: [{ id: 5, patch: { pts: 0 } }] });
+  expect(plan("Olivia Dean", stored, { "Musician|Jo|grammys|row4": true })).toMatchObject({ tier: 5, updates: [] });
+});
+
 test("a projected win adds only what the nomination hasn't already paid", () => {
   const models = [{ id: 1, bonusSampler: () => 4 }, { id: 2, bonusSampler: () => 0 }];
   const total = (banked) => addSingleWinnerTier(models, { 1: 0.6, 2: 0.1 }, 7, "Projected", banked).map((m) => m.bonusSampler());

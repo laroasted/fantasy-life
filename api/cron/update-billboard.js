@@ -389,11 +389,19 @@ function planGrammyRows(freshRows, storedRows, locks, ownerName) {
   (storedRows || []).forEach(function(row, i) {
     var key = grammyKey(row.category);
     var scored = GRAMMY_CATEGORIES.some(function(c) { return grammyKey(c.label) === key; });
-    if (scored && claimed[key]) return; // duplicate row: count the category once
+    var lockPrefix = 'Musician|' + ownerName + '|';
+    if (scored && claimed[key]) {
+      // Duplicate of a category already counted: zero its points so the rows
+      // shown still add up to the bonus. Kept, not deleted (deleting would
+      // shift later rows' locks). Locked points are the commissioner's call.
+      var ptsLocked = (locks || {})[lockPrefix + 'grammys|row' + i] || (locks || {})[lockPrefix + 'd' + i + '|pts'];
+      if (!ptsLocked && Number(row.pts) !== 0) updates.push({ id: row.id, patch: { pts: 0 } });
+      finalRows.push(ptsLocked ? row : Object.assign({}, row, { pts: 0 }));
+      return;
+    }
     claimed[key] = true;
     var out = Object.assign({}, row);
     var fresh = freshRows.find(function(f) { return grammyKey(f.category) === key; });
-    var lockPrefix = 'Musician|' + ownerName + '|';
     // A stored win isn't undone by a page that currently shows no winner.
     var keepsWin = fresh && row.result === 'win' && !fresh.decided;
     if (fresh && !keepsWin && !(locks || {})[lockPrefix + 'grammys|row' + i]) {
