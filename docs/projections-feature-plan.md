@@ -991,6 +991,51 @@ title game, Notre Dame out before the semifinal".
 - **Leader:** if they need nothing, it shows the simplest way a rival passes
   them. If any single result is enough, the options are listed together.
 
+## Audit: the panel overclaimed certainty, softened instead of rearchitected (2026-12)
+
+User audit, from a screenshot: Marsh's panel read "What Marsh needs to win
+it all" with a short, fully concrete bracket checklist (Georgia wins the
+title, Seahawks win the Super Bowl, three rivals' picks get eliminated).
+Every individual item IS a real, binary, single-elimination fact — that
+part isn't invented. The actual problem, confirmed in code: "rivals'
+unlisted picks are assumed to land as projected" (above) means a rival's
+still-live BASE points (an in-season NBA/NHL team, an Actor/Actress pick
+with movies still to release) are held as a FIXED, certain number with
+**no modeled variance in either direction** — only the viewed member's own
+base gets a modeled upside (`swing`, the p90 spread). So "needs X, Y, Z"
+silently assumed every other live score holds exactly at today's snapshot,
+when real-world variance left in those categories could make the shown
+path either harder than stated (a rival's live score comes in above
+projection) or unnecessary (it comes in below, and a cheaper path existed
+that was never computed because rivals' base points aren't treated as
+a search variable at all).
+
+Considered and rejected: (1) model rivals' base variance properly — this
+collides with a design rule this feature already has ("never show the
+coin-flip cost as odds — it's not a real probability"); doing it right
+makes the output probabilistic, which the user explicitly doesn't want.
+(2) Narrow scope to only compute a path when every rival's OTHER picks
+are also fully settled (bracket-eliminated, or `confidence` is `final`/
+`deterministic` — see "Confidence stayed medium forever" below for what
+those mean). Checked against live data before deciding: as of 2026-12-28,
+NFL/NBA/NHL/NCAAF/NCAAB/MLS/Tennis/Musician are ALL `confidence: medium`
+for all 12 picks apiece — meaning literally every member has at least one
+volatile pick right now, so this option would blank the panel for nearly
+everyone for most of an active season (roughly Sept–June), not just an
+edge case. Flagged this directly before building it.
+
+**Shipped instead: soften the framing, change nothing about the
+algorithm or the search.** "What X needs to win it all" implies an
+unconditional, provable requirement; "X's likeliest path to win it all"
+states the same real, concrete results without claiming they're the only
+way there. Headings changed the same way: always "If this happens" / "If
+this falls short" (previously only used for the already-hedged
+multiple-equivalent-paths case), never the flat imperative "Has to
+happen" / "Has to fall short". No change to `pathToFirst.js`'s search,
+costs, or assumptions — the underlying simplification (documented above)
+is unchanged and still real; only the copy in `PathToFirst.jsx` no longer
+overstates what it means.
+
 ## Grammy bonus could project a real non-nominee to win (2026-12)
 
 User audit: the live Scoreboard showed Drake "Projected to win Best Rap
