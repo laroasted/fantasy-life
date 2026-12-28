@@ -195,7 +195,7 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
 | `data_refresh_triggered` | app | `success`, `jobs_succeeded`, `jobs_failed`, `jobs_skipped` (per-job cooldown, see `api/_lib/refreshCooldowns.js`), `duration_ms`, `is_skipped` (global 2-min cooldown) |
 | `overall_category_tile_clicked` | scoreboard | `category` |
 | `activity_feed_load_failed` | scoreboard | `error_message` |
-| `projections_toggled` | scoreboard | `surface`, `is_enabled`, `season_year` |
+| `projections_toggled` | scoreboard | `surface`, `is_enabled`, `view` (`current`\|`projected`\|`path`), `season_year` |
 | `trends_view_toggled` | trends | `view` |
 | `trends_series_toggled` | trends | `member_name`, `is_hidden` |
 | `trends_series_focused` | trends | `member_name`, `is_focused` |

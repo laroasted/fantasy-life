@@ -209,41 +209,48 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
  // docs/projections-feature-plan.md for methodology/confidence tiers.
  var projectionsByCategory = seasonData.projections || {};
  var hasProjections = Object.keys(projectionsByCategory).length > 0;
- var _sp = useState(false), showProjected = _sp[0], setShowProjected = _sp[1];
+ // Three mutually exclusive ways to look at the Overall standings — Path
+ // to 1st used to render inline inside every expanded row (see git log),
+ // which forced it on anyone expanding a row just to check a category
+ // breakdown. It's its own view now, same footing as Current/Projected
+ // Final, so browsing scores never shows it unless you ask for it.
+ var _sv = useState("current"), scoreView = _sv[0], setScoreView = _sv[1];
+ var showProjected = scoreView !== "current";
 
  // Switching to a past season with no projections (the toggle itself
- // disappears below, since it's gated on hasProjections) left
- // showProjected stuck true from whatever season you were on before —
- // the "Proj. Base/Bonus/Total" labels and the Monte Carlo disclaimer
- // banner kept showing even though there was nothing projected to
- // explain. Reset it back to the real Current view whenever the season
+ // disappears below, since it's gated on hasProjections) left the view
+ // stuck off "current" from whatever season you were on before — the
+ // "Proj. Base/Bonus/Total" labels kept showing even though there was
+ // nothing projected to show. Reset back to Current whenever the season
  // being viewed has no projections.
  useEffect(function () {
-  if (!hasProjections && showProjected) setShowProjected(false);
- }, [hasProjections, showProjected]);
+  if (!hasProjections && scoreView !== "current") setScoreView("current");
+ }, [hasProjections, scoreView]);
 
  function projectedEntryFor(category, ownerName) {
   var byOwner = projectionsByCategory[category];
   return byOwner ? byOwner[ownerName] : null;
  }
 
- function toggleProjected() {
-  var next = !showProjected;
-  track(EVENTS.PROJECTIONS_TOGGLED, { surface: surfaceName, is_enabled: next, season_year: seasonData.year });
-  setShowProjected(next);
- }
-
- // "My path to 1st": opens the signed-in member's own Overall row, where
- // PathToFirst lives, and brings it into view.
  var mySeasonMember = memberId ? members.find(function (m) { return m.id === memberId; }) : null;
- function openMyPath() {
-  track(EVENTS.MEMBER_ROW_EXPANDED, { surface: surfaceName, category: "overall", member_name: mySeasonMember.name, source: "path_button" });
-  setExpRow(mySeasonMember.name);
-  // Wait for the expanded row to render before measuring where it is.
-  setTimeout(function () {
-   var el = document.getElementById("overall-row-" + memberId);
-   if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, 50);
+
+ // Switching to Path to 1st also opens the signed-in member's own Overall
+ // row (where PathToFirst renders) and brings it into view — the one-click
+ // shortcut the old standalone "My path to 1st" button gave.
+ function selectScoreView(next) {
+  if (next === scoreView) return;
+  track(EVENTS.PROJECTIONS_TOGGLED, { surface: surfaceName, is_enabled: next !== "current", view: next, season_year: seasonData.year });
+  setScoreView(next);
+  setSelCat(null);
+  if (next === "path" && mySeasonMember) {
+   track(EVENTS.MEMBER_ROW_EXPANDED, { surface: surfaceName, category: "overall", member_name: mySeasonMember.name, source: "path_button" });
+   setExpRow(mySeasonMember.name);
+   // Wait for the expanded row to render before measuring where it is.
+   setTimeout(function () {
+    var el = document.getElementById("overall-row-" + memberId);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+   }, 50);
+  }
  }
 
  var overallStandings = useMemo(function () {
@@ -314,6 +321,16 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
    </div>
   );
  }
+
+ // "final" means this category's season is over and nothing left can
+ // change the number (see update-projections.js's categoryIsFinal) — read
+ // as "(final)", not the odd-sounding "(final confidence)" every other
+ // tier gets, since there's no more confidence being estimated at all.
+ function projectionConfidenceLabel(confidence) {
+  if (!confidence) return "";
+  if (confidence === "final") return " (final)";
+  return " (" + confidence.replace(/_/g, " ") + " confidence)";
+ }
  
  function rowLockIcon(cat, owner, idx) {
   var key = cat + "|" + owner + "|row" + idx;
@@ -355,7 +372,7 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
     {typeof m.projectedTotal === "number" && (
      <div style={{ marginTop: space.xs, fontSize: 10, color: theme.dim }}>
       Projected final: <b style={{ color: "#f8fafc" }}>{Math.round(m.projectedTotal)} pts</b>
-      {m.projectionConfidence ? " (" + m.projectionConfidence.replace(/_/g, " ") + " confidence)" : ""}
+      {projectionConfidenceLabel(m.projectionConfidence)}
      </div>
     )}
     {m.projectionNote && (
@@ -514,7 +531,7 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
       {typeof m.projectedTotal === "number" && (
        <div style={{ marginTop: space.xs, fontSize: 10, color: theme.dim }}>
         Projected final: <b style={{ color: "#f8fafc" }}>{Math.round(m.projectedTotal)} pts</b>
-        {m.projectionConfidence ? " (" + m.projectionConfidence.replace(/_/g, " ") + " confidence)" : ""}
+        {projectionConfidenceLabel(m.projectionConfidence)}
        </div>
       )}
       {m.projectionNote && (
@@ -762,6 +779,9 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
      return (
       <CategoryPill key={k} active={isSel} onClick={function () {
          track(EVENTS.CATEGORY_FILTER_CHANGED, { surface: surfaceName, category: k, previous_category: selCat || "overall" });
+         // Path to 1st only means anything for the Overall standings —
+         // drop back to Projected Final's plain numbers for a category view.
+         if (scoreView === "path") setScoreView("projected");
          setSelCat(k); setExpRow(null);
         }}>
        {CATEGORY_LABELS[k]}
@@ -785,26 +805,34 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
      {hasProjections && (
       <div role="radiogroup" aria-label="Score view" style={{ display: "flex", flexShrink: 0,
        borderRadius: 8, border: `1px solid ${theme.bdr}`, overflow: "hidden" }}>
-       <button type="button" role="radio" aria-checked={!showProjected}
-        onClick={function () { if (showProjected) toggleProjected(); }}
+       <button type="button" role="radio" aria-checked={scoreView === "current"}
+        onClick={function () { selectScoreView("current"); }}
         style={{
          padding: `${space.xs}px ${space.md}px`, fontSize: 11, fontWeight: 700, cursor: "pointer", border: "none",
-         background: !showProjected ? theme.acc : "transparent", color: !showProjected ? "#1a1300" : theme.dim,
+         background: scoreView === "current" ? theme.acc : "transparent", color: scoreView === "current" ? "#1a1300" : theme.dim,
         }}>Current</button>
-       <button type="button" role="radio" aria-checked={showProjected}
-        onClick={function () { if (!showProjected) toggleProjected(); }}
+       <button type="button" role="radio" aria-checked={scoreView === "projected"}
+        onClick={function () { selectScoreView("projected"); }}
         style={{
          padding: `${space.xs}px ${space.md}px`, fontSize: 11, fontWeight: 700, cursor: "pointer", border: "none",
-         background: showProjected ? theme.acc : "transparent", color: showProjected ? "#1a1300" : theme.dim,
+         background: scoreView === "projected" ? theme.acc : "transparent", color: scoreView === "projected" ? "#1a1300" : theme.dim,
         }}>Projected Final</button>
+       {/* No mySeasonMember gate here — the app's login is for identity,
+         not access (AGENTS.md), and Path to 1st used to render inline for
+         ANY expanded row regardless of who was viewing. Gating this
+         button the same way the old "My path to 1st" shortcut button
+         was gated (a real regression a review caught) would have hidden
+         the whole feature from anyone without a claimed member identity,
+         not just that one shortcut. selectScoreView's own
+         auto-expand-and-scroll convenience below still only fires for a
+         signed-in member with their own row to jump to. */}
+       <button type="button" role="radio" aria-checked={scoreView === "path"}
+        onClick={function () { selectScoreView("path"); }}
+        style={{
+         padding: `${space.xs}px ${space.md}px`, fontSize: 11, fontWeight: 700, cursor: "pointer", border: "none",
+         background: scoreView === "path" ? theme.acc : "transparent", color: scoreView === "path" ? "#1a1300" : theme.dim,
+        }}>Path to 1st</button>
       </div>
-     )}
-     {hasProjections && !selCat && mySeasonMember && (
-      <button type="button" onClick={openMyPath}
-       style={{
-        padding: `${space.xs}px ${space.md}px`, fontSize: 11, fontWeight: 700, cursor: "pointer",
-        borderRadius: 8, border: `1px solid ${theme.bdr}`, background: "transparent", color: theme.txt,
-       }}>My path to 1st</button>
      )}
      {(biggestRiser || biggestFaller) && (
       <div style={{ display: "flex", alignItems: "center", gap: space.sm, fontSize: 11 }}>
@@ -832,16 +860,6 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
      )}
     </div>
    )}
-   {hasProjections && showProjected && (
-    <div style={{ textAlign: "center", fontSize: 10, color: theme.dim, marginBottom: space.sm, marginTop: -space.xs }}>
-     Monte Carlo simulation of where the season could land. Based on current Vegas, Kalshi, Polymarket, etc.
-     odds, where available. If future odds aren't available, current scores are shown instead.
-     Categories carry different confidence: sports are medium confidence given the data available on them,
-     movies and music are low confidence guesses, and stock/country are a current snapshot with no projection.
-     See the category view for more detail.
-    </div>
-   )}
-
    {/* OVERALL VIEW */}
    {!selCat && (
     <div style={{ display: "flex", flexDirection: "column", gap: space.xs }}>
@@ -953,9 +971,9 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
         {isExp && (
          <div style={{ padding: isMobile ? space.sm : `${space.sm}px ${space.md}px`, borderRadius: "0 0 10px 10px",
           background: theme.card, border: "1px solid " + rowBorder(m.rank), borderTop: `1px solid ${theme.bdr}` }}>
-          {memberPaywalled ? renderPaywallPanel(m.owner, m.id) : (
-           <>
-           {hasProjections && <PathToFirst seasonData={seasonData} memberId={m.id} isMobile={isMobile} />}
+          {memberPaywalled ? renderPaywallPanel(m.owner, m.id) : scoreView === "path" ? (
+           <PathToFirst seasonData={seasonData} memberId={m.id} isMobile={isMobile} />
+          ) : (
            <div style={{ display: "grid",
             gridTemplateColumns: isMobile ? "repeat(3, 1fr)" : "repeat(5, 1fr)",
             gap: space.xs }}>
@@ -981,7 +999,6 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
              );
             })}
            </div>
-           </>
           )}
          </div>
         )}
@@ -1137,6 +1154,7 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
         return (
          <div key={cl.key} className="interactive" onClick={function () {
             track(EVENTS.CATEGORY_FILTER_CHANGED, { surface: surfaceName, category: cl.key, previous_category: selCat || "overall" });
+            if (scoreView === "path") setScoreView("projected");
             setSelCat(cl.key); setExpRow(null);
            }}
           style={{ display: "flex", alignItems: "center", justifyContent: "space-between",
@@ -1161,7 +1179,10 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
       </div>
      </div>
      <ActivityFeed seasonData={seasonData} surface={surfaceName}
-      onCategorySelect={function (cat) { setSelCat(cat); setExpRow(null); }} />
+      onCategorySelect={function (cat) {
+        if (scoreView === "path") setScoreView("projected");
+        setSelCat(cat); setExpRow(null);
+       }} />
     </div>
    )}
    </div>

@@ -990,4 +990,224 @@ title game, Notre Dame out before the semifinal".
   by a few, up to the simulated p90 swing (root sum of squares).
 - **Leader:** if they need nothing, it shows the simplest way a rival passes
   them. If any single result is enough, the options are listed together.
+
+## Grammy bonus could project a real non-nominee to win (2026-12)
+
+User audit: the live Scoreboard showed Drake "Projected to win Best Rap
+Album" — he isn't nominated this cycle (confirmed via Alexandria: the
+real `69th Annual GRAMMY Awards` nominees don't include him).
+
+Confirmed live, not guessed: `music_grammys` has zero rows for Drake's
+pick in any category, and `projections.computed_at` for that row was
+earlier the same day as the fix below — the stale note was written by a
+run that predates it, not a currently-reproducing bug by the time this
+was investigated. Root cause, traced through `applyGrammyBonus` and
+reproduced against the real Polymarket payload: before nominations are
+announced, every nominee's own winner-market question is its own binary
+Yes/No sub-market inside one event (e.g. "Grammys 2027: Best Rap Album
+Winner"), and once a pre-nomination name isn't actually nominated, *that
+one sub-market* resolves to "No" (price 0) immediately — while the
+*event* itself stays open (other nominees are still undecided). Drake's
+own sub-market had already resolved to 0 this way. Nothing in
+`addSingleWinnerTier`/`addTierBonus` requires a minimum probability to
+"win" a tier — it just ranks whoever matched and takes the top of the
+list — so with no other pick's name matching anything in that event at
+all, Drake's resolved-to-zero sub-market was the only, and therefore
+"top", contender. The same-day nominee gate (`onlyNominees`, keyed off
+real `music_grammys` rows) already closes this specific case going
+forward, independent of anything below.
+
+Separately, **and the actual ask here**: Grammy's lookups had no
+`eventFilter` at all, unlike Oscar's `oscarEventOnly` (added in the
+fourteenth iteration after a live Golden Globes cross-match). A loose
+full-text search for e.g. "Album of the Year Winner" has no structural
+guarantee it stays inside the real Grammy ceremony's own events — it
+just happened not to, for the current GRAMMY_MARKETS searches, when
+checked live today (each one came back with exactly one event, the real
+"Grammys 2027: ..." one). Added `grammyEventOnly` (requires "grammy" in
+the event title, excludes "latin" — the Latin Grammys run their own
+parallel Album/Song/Record of the Year categories this search phrase
+could just as easily surface) and passed it into every
+`findMarketProbabilitiesForPicks` call in `applyGrammyBonus`, the same
+shape as the Oscar fix. This is hardening against a cross-match that
+hasn't happened yet, not a fix for one that has — Oscar's equivalent
+filter wasn't added until Golden Globes actually leaked through.
+
+## Grammy bonus was picking the best-of-the-drafted artist, not the real favorite (2026-12)
+
+User audit: Olivia Dean showed "Projected to win Song of the Year" and
+"...Record of the Year." Checked live, not guessed: her real odds are
+8.4% (Song) and 22% (Record, 3rd place) — the real favorites in both,
+Ella Langley (56.3% Song / 26.5% Record) and RAYE (31.25% Record), aren't
+in this league's draft at all.
+
+Root cause: `applyGrammyBonus` used `addSingleWinnerTier`, which ranks
+probabilities only among the picks that got matched — i.e. only among
+this league's own 12 drafted Musician picks — and hands the full tier to
+whichever one of THEM has the best odds, regardless of how that
+compares to the real field. A sports bracket (most leagues draft most of
+the real championship contenders) gets away with that approximation;
+a 12-person Musician draft against a 10-16-nominee Grammy field
+routinely won't have the real favorite at all. This is the exact same
+class of bug the bracket ladder (`rankIntoTierBonus`) was already built
+to fix, per the user's own words at the time: "don't just pick the
+drafted team with the best odds to be the champion" — Grammy just never
+got the same treatment when it was added, since no sports-bracket-style
+whole-field rank was expected to matter for Grammy at the time.
+
+Fixed by teaching `addSingleWinnerTier` about the real `fieldRanks` from
+`matchMarketProbabilities` (every nominee's own sub-market is itself a
+"will X win" question, so it's already winner-shaped and already
+counted in the whole-field rank — no new matching logic needed, just
+using the field-rank output that was already being computed and
+discarded): the top-by-odds MATCHED pick only gets the tier if its real
+field rank is actually 1. A real favorite's field rank, if matched, is
+always also rank 1 among the matched subset (a subset's max can't beat
+the whole field's max) — so this can only ever SUPPRESS the tier, never
+redirect it to some other drafted pick; if the real favorite isn't
+drafted, nobody here gets it, same as if nobody had matched at all.
+
+An earlier version of this fix tried routing Grammy through
+`rankIntoTierBonus` (the bracket ladder's own field-rank mechanism)
+instead of `addSingleWinnerTier`, and would have shipped a real
+regression: `addSingleWinnerTier`'s whole reason for taking `tier -
+banked` instead of the flat `tier` is that, once nominations are out, a
+pick's `actualBonus` already includes the REAL nomination points
+`music_grammys` paid — adding the full tier on top (as
+`rankIntoTierBonus`'s `accumulate` mode does) would have double-counted
+them. Caught before shipping by re-deriving what `actualBonus` already
+means (`Number(pick.bonus) || 0`, the real DB value) rather than
+assuming the two functions were interchangeable. `addSingleWinnerTier`
+keeps the subtraction; `rankIntoTierBonus` was left exactly as it was
+for its real callers (sports tierLadder, Tennis AO), including a
+separate, harmless hardening noted in its own comment (reads
+`m.bonusSampler()` instead of the static `m.actualBonus`, in case a
+future caller ever does chain it) that turned out not to be needed here
+after all.
+
+Verified against the real live Polymarket payloads for all four
+affected markets (Song/Record/Album of the Year, Best Rap Album): Dean
+now correctly gets no addition for Song or Record of the Year (field
+ranks 4 and 3, not 1); Drake still correctly gets nothing for Best Rap
+Album; Olivia Rodrigo, who IS the real 39% field-rank-1 favorite for
+Album of the Year and a real nominee, still correctly gets "Projected to
+win Album of the Year" — this fix changes who gets credited, not
+whether a real favorite who happens to be drafted still gets it.
+
+## Oscar bonus had the same best-of-the-drafted flaw, confirmed live and fixed (2026-12)
+
+Flagged right after the Grammy fix above, then confirmed live and fixed
+the same day at the user's request. `applyOscarBonus`'s pre-nomination
+branch (`combinedAwardTierBonus`) had the identical structural issue —
+and, checked live, it wasn't hypothetical: Matt Damon was shown
+"Projected to win Best Actor" at a real 10%, while John Malkovich
+(58.95%, undrafted) is the actual favorite. Separately, Ryan Gosling,
+Robert Pattinson, Pedro Pascal and Timothée Chalamet were ALL shown
+"Projected Best Actor nominee" for the same reason Dean's bug happened —
+they were simply the only 4 drafted picks (plus Damon) to match anything
+in the Nominations market at all, and "top 5 of 5 matched picks" is "all
+5 of them" regardless of their real nomination odds (26.5%, 10.5%,
+2.35%, 2.25% — only Damon, at 97.4%, was genuinely a real top-5
+nominee).
+
+The nomination half needed its own fix, not just a reuse of the win
+half's: a "will X be nominated" question never says "win"
+(`WINNER_QUESTION_RE` won't match it), and more than one can resolve
+Yes, so it has no existing field-rank machinery to borrow.
+`matchMarketProbabilities` gained `opts.fieldShapeTest`, an override for
+what counts as a field member (default: the existing winner-shaped
+test, unchanged for every other caller) — Oscar's nomination lookup
+passes `isNominationShaped` (`/\bnominat/i` in the question) to get a
+real field rank for "is this nominee really in the top 5" the same way
+`fieldRanks` already works for "is this nominee really in 1st". Updated
+`combinedAwardTierBonus` to use `winFieldRanks`/`nomFieldRanks` the same
+way `addSingleWinnerTier` does for Grammy: the win tier only goes to the
+real field-rank-1 pick, and nomination tier only to picks whose real
+field rank is within the real top `nomineeCount`. `leadBanked`'s branch
+(once nominations are actually out) also now passes `fieldRanks` into
+`addSingleWinnerTier`, the identical fix.
+
+Verified against the real live Polymarket payloads for both Best Actor
+and Best Actress: Damon now correctly gets the nomination tier only (his
+real field rank for nomination is 1, for winning it's 3 — Malkovich and
+Andrew Scott are ahead), and Gosling/Pattinson/Pascal/Chalamet correctly
+get nothing (their real nomination field ranks are 7/8/11/12 — nowhere
+near the real top 5). On Best Actress, Emily Blunt (real field rank 5,
+right at the cutoff) correctly keeps her nomination credit; Anne Hathaway
+and Zendaya (real ranks 23 and 12) correctly get nothing.
 - **Not counted:** Stock moves and awards nobody projected.
+
+## Confidence stayed "medium" forever once a category's season was over (2026-12)
+
+User audit, from a screenshot: a locked Golf pick (base+bonus already
+equal to its "Projected final" number) still read "(medium confidence)".
+Checked live: Golf and F1's own `sourceNote` already said
+`static:no_majors_remaining_this_year` (buildRankingPointsModel already
+knows there's nothing left to simulate), and MLS's `source_detail`
+already recorded BOTH the regular season being over and
+`odds_lookup:skipped:all_bonuses_locked_or_decided` (every pick's bonus
+already locked or decided) — the category-is-actually-done signal
+already existed, it just never reached the top-level `confidence` field,
+which only ever had two values coming out of `runCategory` (`low`,
+explicit for box-office/RT guesses with no real forecast data, or the
+`medium` default for everything else). MLB (and NFL/NBA/NHL once their
+own season is over) were already on a separate, correct path — `method:
+'static', confidence: 'deterministic'` via `runStatic` — just labeled
+with a word ("deterministic") the Scoreboard printed verbatim as
+"(deterministic confidence)", which doesn't read as "this is over" to
+someone glancing at it.
+
+Added a real `'final'` confidence tier, assigned inside `runCategory`
+once NOTHING left in the category can change the number:
+`baseIsStatic` (every model's `sourceNote` already starts with
+`static:` — read generically off the builders' own existing
+convention, not a hardcoded category list) AND `bonusFullyDecided`
+(no bonus mechanism at all counts as decided by definition — Golf;
+a `tierLadder` bonus counts once `openModels.length === 0` — MLS, and
+any single-bracket league once its champion is fully decided; a
+`custom` bonus only counts when its own registration opts in via
+`finalWhenBaseStatic`, which only F1 sets — 0 F1 races left this
+calendar year, by construction, means all 4 of its featured races are
+also over, so there's nothing left for `applyF1FeaturedRaceBonus`
+itself to still be waiting on). Oscar/Grammy's `custom` bonus
+functions don't set `finalWhenBaseStatic`, and their own base models
+never report `static:` either, so this can't accidentally mark a
+still-live awards race "final" mid-ceremony.
+
+Gave the Scoreboard a dedicated label for `'final'` — "(final)", not
+"(final confidence)" like every other tier, since there's no more
+confidence being estimated once a category reads final.
+
+**First attempt also relabeled `runStatic`'s NFL/NBA/MLB/NHL/MLS
+confidence from `'deterministic'` to `'final'` — wrong, caught by a
+PR review before merge.** `runStatic`'s freeze fires once
+`isSportBaseActive(league)` goes false, but that's a BASE-only
+signal (the regular season), and it skips `bonusConfigFor`/the real
+bonus odds lookup entirely while it's active. "Base season over"
+doesn't imply "the championship that decides the bonus is also over":
+MLB's inactive months (Oct onward) are precisely when the World
+Series itself is being played, and NFL's (Feb onward) start right
+around Super Bowl week; same risk for NBA and the Finals. Labeling
+that "final" would have been actively wrong exactly while a real
+scoring event is still live — worse than the "medium forever" bug
+this was meant to fix, since "final" is a stronger, more confident
+claim than "medium" ever was. Reverted those five call sites back to
+`'deterministic'`, which only ever claimed "not modeled, mirrors the
+live value" — true regardless of whether a championship is still
+in progress. This also means MLB specifically does NOT get `'final'`
+from this change, despite being one of the categories the user named
+— getting it there safely needs a real "is the championship also
+decided" signal for `runStatic`'s shortcut, not just the calendar
+month, and that's left as follow-up work, not invented here under
+time pressure. Country's `'deterministic'` was never touched either
+way: it means "not modeled, mirrors the live value" for a reason
+unrelated to season timing (GDP/Olympics have no forecast at all, at
+any point in the season).
+
+**Not done, flagged instead**: this only gets categories to `final`,
+not the fuller "low → medium → high → final" progression the user
+actually asked for as the season moves along. There's no principled
+`high` tier yet — doing that well needs a real signal (e.g. the
+simulation's own p10/p90 spread relative to the category's scale, or
+games/events remaining) chosen deliberately, not invented ad hoc; left
+for the user to decide which signal should drive it before building it.
