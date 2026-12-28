@@ -1055,29 +1055,35 @@ drafted team with the best odds to be the champion" — Grammy just never
 got the same treatment when it was added, since no sports-bracket-style
 whole-field rank was expected to matter for Grammy at the time.
 
-Fixed by switching `applyGrammyBonus` from `addSingleWinnerTier` to
-`rankIntoTierBonus` with the real `fieldRanks` from
+Fixed by teaching `addSingleWinnerTier` about the real `fieldRanks` from
 `matchMarketProbabilities` (every nominee's own sub-market is itself a
 "will X win" question, so it's already winner-shaped and already
 counted in the whole-field rank — no new matching logic needed, just
 using the field-rank output that was already being computed and
-discarded). A single-element `tierValues` array keeps Grammy's real
-rule (no 2nd/3rd-place credit, unlike a bracket or Oscar nominations):
-only the pick who IS the actual field-rank-1 favorite gets the tier;
-everyone else gets 0, the same as `addSingleWinnerTier` would have
-given a pick that didn't match at all.
+discarded): the top-by-odds MATCHED pick only gets the tier if its real
+field rank is actually 1. A real favorite's field rank, if matched, is
+always also rank 1 among the matched subset (a subset's max can't beat
+the whole field's max) — so this can only ever SUPPRESS the tier, never
+redirect it to some other drafted pick; if the real favorite isn't
+drafted, nobody here gets it, same as if nobody had matched at all.
 
-**A real, latent bug surfaced in the process of reusing `rankIntoTierBonus`
-across Grammy's 5-market loop**: it read the running total from the
-static `m.actualBonus` instead of `m.bonusSampler()` — the exact same
-chaining bug `addTierBonus` was fixed for in the ninth iteration, for the
-exact same reason (an artist winning more than one Grammy category in
-one run would have had every earlier market's addition silently
-discarded but the last). Never surfaced before because every existing
-caller (sports tierLadder, Tennis AO) calls it exactly once per category.
-Fixed the same way `addTierBonus` was: read `m.bonusSampler()` instead of
-`m.actualBonus`. No behavior change for those existing callers — on a
-first call, `bonusSampler()` already equals `actualBonus`.
+An earlier version of this fix tried routing Grammy through
+`rankIntoTierBonus` (the bracket ladder's own field-rank mechanism)
+instead of `addSingleWinnerTier`, and would have shipped a real
+regression: `addSingleWinnerTier`'s whole reason for taking `tier -
+banked` instead of the flat `tier` is that, once nominations are out, a
+pick's `actualBonus` already includes the REAL nomination points
+`music_grammys` paid — adding the full tier on top (as
+`rankIntoTierBonus`'s `accumulate` mode does) would have double-counted
+them. Caught before shipping by re-deriving what `actualBonus` already
+means (`Number(pick.bonus) || 0`, the real DB value) rather than
+assuming the two functions were interchangeable. `addSingleWinnerTier`
+keeps the subtraction; `rankIntoTierBonus` was left exactly as it was
+for its real callers (sports tierLadder, Tennis AO), including a
+separate, harmless hardening noted in its own comment (reads
+`m.bonusSampler()` instead of the static `m.actualBonus`, in case a
+future caller ever does chain it) that turned out not to be needed here
+after all.
 
 Verified against the real live Polymarket payloads for all four
 affected markets (Song/Record/Album of the Year, Best Rap Album): Dean
@@ -1088,13 +1094,100 @@ Album of the Year and a real nominee, still correctly gets "Projected to
 win Album of the Year" — this fix changes who gets credited, not
 whether a real favorite who happens to be drafted still gets it.
 
-**Not fixed, flagged instead**: `applyOscarBonus`'s non-`leadBanked`
-branch (before nominations are out) has the identical structural issue —
-`combinedAwardTierBonus` also ranks drafted Oscar contenders only
-against each other, never against the real field. It wasn't touched
-here since the user's report was specifically about Grammy and this
-needs its own live verification before changing; `leadOscarBanked`'s
-fix (once nominations ARE out, win is restricted to nominees) already
-covers the Jon Bernthal class of bug for Oscars, which is a narrower
-protection than a full field-rank fix would be.
+## Oscar bonus had the same best-of-the-drafted flaw, confirmed live and fixed (2026-12)
+
+Flagged right after the Grammy fix above, then confirmed live and fixed
+the same day at the user's request. `applyOscarBonus`'s pre-nomination
+branch (`combinedAwardTierBonus`) had the identical structural issue —
+and, checked live, it wasn't hypothetical: Matt Damon was shown
+"Projected to win Best Actor" at a real 10%, while John Malkovich
+(58.95%, undrafted) is the actual favorite. Separately, Ryan Gosling,
+Robert Pattinson, Pedro Pascal and Timothée Chalamet were ALL shown
+"Projected Best Actor nominee" for the same reason Dean's bug happened —
+they were simply the only 4 drafted picks (plus Damon) to match anything
+in the Nominations market at all, and "top 5 of 5 matched picks" is "all
+5 of them" regardless of their real nomination odds (26.5%, 10.5%,
+2.35%, 2.25% — only Damon, at 97.4%, was genuinely a real top-5
+nominee).
+
+The nomination half needed its own fix, not just a reuse of the win
+half's: a "will X be nominated" question never says "win"
+(`WINNER_QUESTION_RE` won't match it), and more than one can resolve
+Yes, so it has no existing field-rank machinery to borrow.
+`matchMarketProbabilities` gained `opts.fieldShapeTest`, an override for
+what counts as a field member (default: the existing winner-shaped
+test, unchanged for every other caller) — Oscar's nomination lookup
+passes `isNominationShaped` (`/\bnominat/i` in the question) to get a
+real field rank for "is this nominee really in the top 5" the same way
+`fieldRanks` already works for "is this nominee really in 1st". Updated
+`combinedAwardTierBonus` to use `winFieldRanks`/`nomFieldRanks` the same
+way `addSingleWinnerTier` does for Grammy: the win tier only goes to the
+real field-rank-1 pick, and nomination tier only to picks whose real
+field rank is within the real top `nomineeCount`. `leadBanked`'s branch
+(once nominations are actually out) also now passes `fieldRanks` into
+`addSingleWinnerTier`, the identical fix.
+
+Verified against the real live Polymarket payloads for both Best Actor
+and Best Actress: Damon now correctly gets the nomination tier only (his
+real field rank for nomination is 1, for winning it's 3 — Malkovich and
+Andrew Scott are ahead), and Gosling/Pattinson/Pascal/Chalamet correctly
+get nothing (their real nomination field ranks are 7/8/11/12 — nowhere
+near the real top 5). On Best Actress, Emily Blunt (real field rank 5,
+right at the cutoff) correctly keeps her nomination credit; Anne Hathaway
+and Zendaya (real ranks 23 and 12) correctly get nothing.
 - **Not counted:** Stock moves and awards nobody projected.
+
+## Confidence stayed "medium" forever once a category's season was over (2026-12)
+
+User audit, from a screenshot: a locked Golf pick (base+bonus already
+equal to its "Projected final" number) still read "(medium confidence)".
+Checked live: Golf and F1's own `sourceNote` already said
+`static:no_majors_remaining_this_year` (buildRankingPointsModel already
+knows there's nothing left to simulate), and MLS's `source_detail`
+already recorded BOTH the regular season being over and
+`odds_lookup:skipped:all_bonuses_locked_or_decided` (every pick's bonus
+already locked or decided) — the category-is-actually-done signal
+already existed, it just never reached the top-level `confidence` field,
+which only ever had two values coming out of `runCategory` (`low`,
+explicit for box-office/RT guesses with no real forecast data, or the
+`medium` default for everything else). MLB (and NFL/NBA/NHL once their
+own season is over) were already on a separate, correct path — `method:
+'static', confidence: 'deterministic'` via `runStatic` — just labeled
+with a word ("deterministic") the Scoreboard printed verbatim as
+"(deterministic confidence)", which doesn't read as "this is over" to
+someone glancing at it.
+
+Added a real `'final'` confidence tier, assigned inside `runCategory`
+once NOTHING left in the category can change the number:
+`baseIsStatic` (every model's `sourceNote` already starts with
+`static:` — read generically off the builders' own existing
+convention, not a hardcoded category list) AND `bonusFullyDecided`
+(no bonus mechanism at all counts as decided by definition — Golf;
+a `tierLadder` bonus counts once `openModels.length === 0` — MLS, and
+any single-bracket league once its champion is fully decided; a
+`custom` bonus only counts when its own registration opts in via
+`finalWhenBaseStatic`, which only F1 sets — 0 F1 races left this
+calendar year, by construction, means all 4 of its featured races are
+also over, so there's nothing left for `applyF1FeaturedRaceBonus`
+itself to still be waiting on). Oscar/Grammy's `custom` bonus
+functions don't set `finalWhenBaseStatic`, and their own base models
+never report `static:` either, so this can't accidentally mark a
+still-live awards race "final" mid-ceremony.
+
+Relabeled `runStatic`'s NFL/NBA/MLB/NHL/MLS confidence from
+`'deterministic'` to the same `'final'` value, and gave the Scoreboard
+a dedicated label for it — "(final)", not "(final confidence)" like
+every other tier, since there's no more confidence being estimated once
+a category reads final. Country's `'deterministic'` is untouched: it
+means "not modeled, mirrors the live value" (GDP/Olympics have no
+forecast at all, at any point in the season), which is a different claim
+from "the season is over" — conflating the two would have mislabeled an
+in-season Country pick as done.
+
+**Not done, flagged instead**: this only gets categories to `final`,
+not the fuller "low → medium → high → final" progression the user
+actually asked for as the season moves along. There's no principled
+`high` tier yet — doing that well needs a real signal (e.g. the
+simulation's own p10/p90 spread relative to the category's scale, or
+games/events remaining) chosen deliberately, not invented ad hoc; left
+for the user to decide which signal should drive it before building it.

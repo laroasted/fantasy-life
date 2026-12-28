@@ -321,6 +321,16 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
    </div>
   );
  }
+
+ // "final" means this category's season is over and nothing left can
+ // change the number (see update-projections.js's categoryIsFinal) — read
+ // as "(final)", not the odd-sounding "(final confidence)" every other
+ // tier gets, since there's no more confidence being estimated at all.
+ function projectionConfidenceLabel(confidence) {
+  if (!confidence) return "";
+  if (confidence === "final") return " (final)";
+  return " (" + confidence.replace(/_/g, " ") + " confidence)";
+ }
  
  function rowLockIcon(cat, owner, idx) {
   var key = cat + "|" + owner + "|row" + idx;
@@ -362,7 +372,7 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
     {typeof m.projectedTotal === "number" && (
      <div style={{ marginTop: space.xs, fontSize: 10, color: theme.dim }}>
       Projected final: <b style={{ color: "#f8fafc" }}>{Math.round(m.projectedTotal)} pts</b>
-      {m.projectionConfidence ? " (" + m.projectionConfidence.replace(/_/g, " ") + " confidence)" : ""}
+      {projectionConfidenceLabel(m.projectionConfidence)}
      </div>
     )}
     {m.projectionNote && (
@@ -521,7 +531,7 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
       {typeof m.projectedTotal === "number" && (
        <div style={{ marginTop: space.xs, fontSize: 10, color: theme.dim }}>
         Projected final: <b style={{ color: "#f8fafc" }}>{Math.round(m.projectedTotal)} pts</b>
-        {m.projectionConfidence ? " (" + m.projectionConfidence.replace(/_/g, " ") + " confidence)" : ""}
+        {projectionConfidenceLabel(m.projectionConfidence)}
        </div>
       )}
       {m.projectionNote && (

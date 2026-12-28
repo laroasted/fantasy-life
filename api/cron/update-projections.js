@@ -869,10 +869,17 @@ function matchMarketProbabilities(allEvents, picksWithNameVariants, eventFilter,
   // the order; a pick whose own matched market isn't winner-shaped gets no
   // rank. Equal prices are broken by the market's order in the event so
   // two teams can never share the champion slot.
-  const isWinnerShaped = (m) => {
+  //
+  // opts.fieldShapeTest overrides what counts as a field member, for a
+  // market shape other than "will X win" — e.g. Oscar's Nominations
+  // markets ("will X be nominated?", multiple true answers, never the
+  // word "win") need their own field, ranked the same way, so a drafted
+  // actor's real odds of being nominated can be checked against every
+  // real contender instead of only the other drafted actors.
+  const isWinnerShaped = opts.fieldShapeTest || ((m) => {
     const q = m.question || m.groupItemTitle || m.title || '';
     return m.active !== false && WINNER_QUESTION_RE.test(q) && !NON_WINNER_QUESTION_RE.test(q);
-  };
+  });
   const fieldRanks = {};
   let flatField = null; // set to the shared price if a matched event's whole field is untraded
   for (const entry of picksWithNameVariants) {
@@ -994,25 +1001,25 @@ async function findMarketProbabilitiesForPicks(titleKeyword, picksWithNameVarian
  * keeps whatever note (if any) it already had, since the tier ladder
  * isn't what's driving their number.
  *
- * opts.accumulate (Tennis's Australian Open, Grammys): the bonus rule
- * pays out once per event and adds up across the season or ceremony
- * (Tennis: French Open, Wimbledon, US Open, then the next January's AO
- * each add their own 5/3/2; Grammys: Album/Song/Record of the Year plus
- * Best Rap Album/Best New Artist can all independently land on the same
- * artist), so the projected slot is ADDED to what's already banked
- * instead of taking the max. Same whole-field ranking as above; only the
- * combine step differs. The note shows whenever the slot adds anything,
- * since it's then always part of the number.
+ * opts.accumulate (Tennis's Australian Open): the bonus rule pays out
+ * once per event and adds up across the season (French Open, Wimbledon,
+ * US Open, then the next January's AO each add their own 5/3/2), so the
+ * projected slot is ADDED to what's already banked instead of taking the
+ * max. Same whole-field ranking as above; only the combine step differs.
+ * The note shows whenever the slot adds anything, since it's then always
+ * part of the number.
  *
  * Reads the running total from m.bonusSampler() rather than the static
- * m.actualBonus, same fix and same reason as addTierBonus's own comment:
- * this is called once per Grammy market in a loop (applyGrammyBonus),
- * and m.actualBonus never changes after the first call, so chaining off
- * it would silently DISCARD every earlier market's addition but the
- * last whenever an artist tops more than one category in the same run.
- * No behavior change for every other caller (sports tierLadder, Tennis
- * AO) — each calls this once, and bonusSampler() === actualBonus until
- * something else sets it.
+ * m.actualBonus — same fix, same reason, as addTierBonus already needed
+ * (its own comment explains why): a static actualBonus silently discards
+ * whatever an earlier call in a chain just added, the moment this is
+ * called more than once on the same models. No current caller does that
+ * (sports tierLadder and Tennis AO each call this once), so no behavior
+ * change today — bonusSampler() === actualBonus until something else sets
+ * it — but there's no reason for this function to carry a bug addTierBonus
+ * already doesn't have, and a future caller that chains it (an awards
+ * category with several independent markets, the way Grammy's is) would
+ * otherwise reintroduce exactly that bug.
  */
 function rankIntoTierBonus(models, probs, tierValues, tierLabels, fieldRanks, opts) {
   const accumulate = !!(opts && opts.accumulate);
@@ -1102,13 +1109,36 @@ function addTierBonus(models, probs, tierValues, tierLabels) {
 /** Same accumulation idea as addTierBonus, but only the single most
  * likely pick in this market gets credit (no 2nd/3rd place tier) — for
  * an award category that has exactly one winner and no partial-credit
- * placement, like a Grammy category. */
-function addSingleWinnerTier(models, probs, tier, label, bankedByPickId) {
+ * placement, like a Grammy category.
+ *
+ * fieldRanks (optional): the REAL field's rank for every nominee, drafted
+ * or not (see matchMarketProbabilities) — don't give the tier to whichever
+ * MATCHED pick has the best odds among the other matched picks if that
+ * pick isn't actually the real favorite (fieldRanks[id] === 1). The real
+ * favorite's own field rank, if matched, is always also rank 1 among the
+ * matched subset (a subset's max can't exceed the whole field's max), so
+ * this only ever SUPPRESSES the tier, never redirects it to someone else:
+ * if fieldRanks says the top matched pick isn't actually #1, nobody here
+ * is, so nobody gets it. User audit, caught live: Olivia Dean was shown
+ * "Projected to win Song/Record of the Year" at 8.4%/22% real odds —
+ * nobody drafted the real favorites (Ella Langley 56.3%/26.5%, RAYE
+ * 31.25%) — and Matt Damon was shown "Projected to win Best Actor" at a
+ * real 10%, while John Malkovich (58.95%, undrafted) is the real favorite.
+ * Falls back to rank-among-matched only when fieldRanks gives no usable
+ * field order at all (same fallback rankIntoTierBonus uses, for the same
+ * reason: no winner-shaped questions were found in the matched event, not
+ * that the real favorite was checked and ruled out).
+ */
+function addSingleWinnerTier(models, probs, tier, label, bankedByPickId, fieldRanks) {
+  const hasFieldRanks = fieldRanks && Object.keys(fieldRanks).some((id) => typeof fieldRanks[id] === 'number');
   // A win replaces what this category already paid (its nomination, or the
   // win itself once settled), so only the difference is added.
   const contenders = models.filter((m) => typeof probs[m.id] === 'number').sort((a, b) => probs[b.id] - probs[a.id]);
-  const banked = (contenders[0] && bankedByPickId && bankedByPickId[contenders[0].id]) || 0;
-  return addTierBonus(models, probs, [Math.max(0, tier - banked)], label ? [label] : undefined);
+  const top = contenders[0];
+  const isRealFavorite = !!top && (!hasFieldRanks || fieldRanks[top.id] === 1);
+  const banked = (top && isRealFavorite && bankedByPickId && bankedByPickId[top.id]) || 0;
+  const tierValues = isRealFavorite ? [Math.max(0, tier - banked)] : [];
+  return addTierBonus(models, probs, tierValues, label ? [label] : undefined);
 }
 
 /**
@@ -1119,13 +1149,43 @@ function addSingleWinnerTier(models, probs, tier, label, bankedByPickId) {
  * implies having been nominated (CATEGORY_BONUS_RULES' win tier already
  * supersedes its own category's nomination tier), and a pick can't earn
  * a nomination-without-a-win AND a win in the same category at once.
+ *
+ * winFieldRanks/nomFieldRanks (optional, from matchMarketProbabilities —
+ * nomFieldRanks needs opts.fieldShapeTest on that lookup, since a
+ * nomination question never says "win"): rank against the REAL field
+ * (every real nominee/contender, drafted or not), not just whichever
+ * matched pick has the best odds among the OTHER matched picks. Verified
+ * live (2026-12-28): Matt Damon was shown "Projected to win Best Actor"
+ * at a real 10% — John Malkovich, 58.95% and undrafted, is the actual
+ * favorite — and, separately, Ryan Gosling/Robert Pattinson/Pedro
+ * Pascal/Timothée Chalamet were ALL shown "Projected Best Actor nominee"
+ * simply because they were the only 4 drafted picks (plus Damon) to match
+ * anything at all — "top nomineeCount of 5 matched picks" is "all 5 of
+ * them" whenever 5 or fewer matched, regardless of whether their real
+ * nomination odds (26.5%, 10.5%, 2.35%, 2.25%) actually put them in the
+ * real top 5 (which that day only Damon, at 97.4%, genuinely was). Same
+ * fix, same reasoning, as the Grammy/bracket field-rank mechanism; see
+ * addSingleWinnerTier's comment for the general argument. Falls back to
+ * rank-among-matched only when a given fieldRanks gives no usable field
+ * order at all (no winner/nomination-shaped questions found).
  */
-function combinedAwardTierBonus(models, winProbs, winTier, winLabel, nomProbs, nomTier, nomLabel, nomineeCount) {
+function combinedAwardTierBonus(models, winProbs, winTier, winLabel, winFieldRanks, nomProbs, nomTier, nomLabel, nomFieldRanks, nomineeCount) {
+  const hasWinFieldRanks = winFieldRanks && Object.keys(winFieldRanks).some((id) => typeof winFieldRanks[id] === 'number');
   const winContenders = models.filter((m) => typeof winProbs[m.id] === 'number').slice().sort((a, b) => winProbs[b.id] - winProbs[a.id]);
-  const winnerPickId = winContenders.length > 0 ? winContenders[0].id : null;
+  const winTop = winContenders[0];
+  // The real favorite's own field rank, if matched, is always also rank 1
+  // among the matched subset — so this only ever suppresses winnerPickId,
+  // never redirects it to a different matched pick.
+  const winnerPickId = (winTop && (!hasWinFieldRanks || winFieldRanks[winTop.id] === 1)) ? winTop.id : null;
 
-  const nomContenders = models.filter((m) => typeof nomProbs[m.id] === 'number').slice().sort((a, b) => nomProbs[b.id] - nomProbs[a.id]);
-  const nominatedIds = new Set(nomContenders.slice(0, nomineeCount).map((m) => m.id));
+  const hasNomFieldRanks = nomFieldRanks && Object.keys(nomFieldRanks).some((id) => typeof nomFieldRanks[id] === 'number');
+  let nominatedIds;
+  if (hasNomFieldRanks) {
+    nominatedIds = new Set(models.filter((m) => typeof nomProbs[m.id] === 'number' && nomFieldRanks[m.id] <= nomineeCount).map((m) => m.id));
+  } else {
+    const nomContenders = models.filter((m) => typeof nomProbs[m.id] === 'number').slice().sort((a, b) => nomProbs[b.id] - nomProbs[a.id]);
+    nominatedIds = new Set(nomContenders.slice(0, nomineeCount).map((m) => m.id));
+  }
 
   return models.map((m) => {
     const winValue = m.id === winnerPickId ? winTier : 0;
@@ -1193,37 +1253,47 @@ function leadOscarBanked(filmPicks, awardLabel) {
 // category has already paid each nominee (see leadOscarBanked). From then on
 // only real nominees can be projected to win, and a win replaces the
 // nomination's points.
+// A nomination question never says "win" (WINNER_QUESTION_RE won't match
+// it), and more than one can resolve Yes — scopes matchMarketProbabilities'
+// fieldRanks to the real whole-field nomination order instead of its
+// default winner-shaped one. See combinedAwardTierBonus's own comment for
+// why this matters (verified live 2026-12-28).
+function isNominationShaped(m) {
+  const q = m.question || m.groupItemTitle || m.title || '';
+  return m.active !== false && /\bnominat/i.test(q);
+}
+
 async function applyOscarBonus(models, pastDeadline, awardLabel, leadBanked) {
   const oscarEventOnly = (ev) => /oscar/i.test(ev.title || '') && !/supporting/i.test(ev.title || '');
-  let winProbs = {}, winReason = 'skipped:time_budget_exceeded';
+  let winProbs = {}, winFieldRanks = {}, winReason = 'skipped:time_budget_exceeded';
   if (!pastDeadline()) {
     const picksWithVariants = models.map((m) => ({ id: m.id, nameVariants: [m.pickName] }));
     try {
       const lookup = await findMarketProbabilitiesForPicks(awardLabel + ' Winner', picksWithVariants, oscarEventOnly);
-      winProbs = lookup.probs; winReason = lookup.reason || 'matched';
+      winProbs = lookup.probs; winFieldRanks = lookup.fieldRanks; winReason = lookup.reason || 'matched';
     } catch (e) { winReason = 'exception:' + e.message; }
     await delay(150);
   }
   if (leadBanked) {
     return {
-      models: addSingleWinnerTier(models, onlyNominees(winProbs, leadBanked), 10, 'Projected to win ' + awardLabel, leadBanked),
+      models: addSingleWinnerTier(models, onlyNominees(winProbs, leadBanked), 10, 'Projected to win ' + awardLabel, leadBanked, winFieldRanks),
       sourceNoteSuffix: 'oscar_bonus(win:' + winReason + '|nom:announced)',
     };
   }
 
-  let nomProbs = {}, nomReason = 'skipped:time_budget_exceeded';
+  let nomProbs = {}, nomFieldRanks = {}, nomReason = 'skipped:time_budget_exceeded';
   if (!pastDeadline()) {
     const picksWithVariants2 = models.map((m) => ({ id: m.id, nameVariants: [m.pickName] }));
     try {
-      const lookup = await findMarketProbabilitiesForPicks(awardLabel + ' Nominations', picksWithVariants2, oscarEventOnly);
-      nomProbs = lookup.probs; nomReason = lookup.reason || 'matched';
+      const lookup = await findMarketProbabilitiesForPicks(awardLabel + ' Nominations', picksWithVariants2, oscarEventOnly, { fieldShapeTest: isNominationShaped });
+      nomProbs = lookup.probs; nomFieldRanks = lookup.fieldRanks; nomReason = lookup.reason || 'matched';
     } catch (e) { nomReason = 'exception:' + e.message; }
   }
 
   const updated = combinedAwardTierBonus(
     models,
-    winProbs, 10, 'Projected to win ' + awardLabel,
-    nomProbs, 3, 'Projected ' + awardLabel + ' nominee',
+    winProbs, 10, 'Projected to win ' + awardLabel, winFieldRanks,
+    nomProbs, 3, 'Projected ' + awardLabel + ' nominee', nomFieldRanks,
     5
   );
   return { models: updated, sourceNoteSuffix: 'oscar_bonus(win:' + winReason + '|nom:' + nomReason + ')' };
@@ -1286,26 +1356,13 @@ async function applyGrammyBonus(models, pastDeadline, grammyRows) {
     });
     // Rows exist once nominations are out: from then on only nominees can win.
     const probs = (grammyRows || []).length > 0 ? onlyNominees(lookup.probs, bankedByPickId) : lookup.probs;
-    // Rank by the REAL field (every nominee, drafted or not) via
-    // lookup.fieldRanks, same mechanism as the sports bracket ladder —
-    // NOT by whichever drafted artist merely has the best odds among the
-    // OTHER drafted artists. User audit, caught live: Olivia Dean showed
-    // "Projected to win Song of the Year" at an honest 8.4%, and
-    // "...Record of the Year" at 22% (3rd place in the real field) — the
-    // real favorites in both (Ella Langley: 56.3% / 26.5%; RAYE: 31.25%
-    // on Record of the Year) aren't in this league's draft at all.
-    // addSingleWinnerTier only ever compared drafted picks against each
-    // other, so the best-of-the-drafted-artists got treated as a certain
-    // winner no matter how small that real probability actually was.
-    // Same fix, same reasoning, as the bracket ladder already got per
-    // direct user instruction: "don't just pick the drafted team with
-    // the best odds to be the champion" (see rankIntoTierBonus). A
-    // single-slot tierValues array (only field rank 1 gets the tier,
-    // everyone else gets 0) matches this category's real rule — no 2nd/
-    // 3rd place credit, same as addSingleWinnerTier modeled. accumulate:
-    // true because an artist can genuinely win more than one Grammy
-    // category in the same ceremony (see the comment on GRAMMY_MARKETS).
-    current = rankIntoTierBonus(current, probs, [market.tier], ['Projected to win ' + award], lookup.fieldRanks, { accumulate: true });
+    // addSingleWinnerTier now takes lookup.fieldRanks: don't credit the
+    // win to whichever drafted artist merely has the best odds among the
+    // OTHER drafted artists if they aren't the real field's favorite. See
+    // its own comment for the live numbers that caught this (Olivia Dean
+    // at 8.4%/22% real odds, shown as a certain winner because nobody
+    // drafted Ella Langley or RAYE).
+    current = addSingleWinnerTier(current, probs, market.tier, 'Projected to win ' + award, bankedByPickId, lookup.fieldRanks);
     reasonParts.push(market.title + ':' + (lookup.reason || 'matched'));
     await delay(150);
   }
@@ -1506,6 +1563,37 @@ module.exports = async function handler(req, res) {
         });
       });
 
+      // Confidence should read "final" once nothing left in this category
+      // can actually change the number — not "medium" forever, which is
+      // what plain Monte Carlo confidence defaults to. User audit, caught
+      // live: Golf and F1 picks already past "no majors/races remaining
+      // this year" (their own sourceNote already says so — see
+      // buildRankingPointsModel) were still shown "(medium confidence)",
+      // and MLS stayed "medium" even once its own source_detail recorded
+      // BOTH the regular season over AND every pick's bonus already
+      // locked or decided. baseIsStatic reads the builder's own "static:"
+      // convention generically (Golf/F1/MLS already use it for exactly
+      // this — "nothing left to simulate") rather than hardcoding a list
+      // of categories, so this only ever fires where a builder already
+      // made that claim about itself.
+      const baseIsStatic = models.length > 0 && models.every((m) => /^static:/.test(m.sourceNote || ''));
+      // Whether the BONUS side is also fully decided (not just the base):
+      // no bonus mechanism at all (Golf) counts as decided by definition;
+      // a tierLadder bonus counts only once every pick is locked or
+      // already decided (openModels.length === 0 below) — a live odds
+      // match still being ranked into a projected slot is explicitly NOT
+      // decided yet, even if the projection itself looks confident. A
+      // 'custom' bonus (F1's featured races, but also Oscar/Grammy, which
+      // must NOT be marked final just because they're still mid-ceremony)
+      // only counts when its own config says so — see F1's registration
+      // below (finalWhenBaseStatic): a season with 0 F1 races left this
+      // year has, by construction, already run all 4 featured races too,
+      // so there's nothing further for applyF1FeaturedRaceBonus itself to
+      // confirm. Oscar/Grammy never set this, and their own base model
+      // never reports "static:" either, so baseIsStatic is always false
+      // for them regardless — belt and suspenders.
+      let bonusFullyDecided = !bonusConfig;
+
       if (bonusConfig) {
         // A commissioner-locked bonus is final: simulateCategory already
         // holds its number flat (lockedBonus), so it must not take part in
@@ -1520,6 +1608,7 @@ module.exports = async function handler(req, res) {
         const picksWithVariants = openModels.map((m) => ({ id: m.id, nameVariants: nameVariants(m.pickName) }));
         const lookupOpts = { strictWinner: !!bonusConfig.strictWinner, targetYear: bonusConfig.targetYear || null };
         const skippedLookup = () => ({ probs: {}, reason: openModels.length === 0 ? 'skipped:all_bonuses_locked_or_decided' : 'skipped:time_budget_exceeded' });
+        bonusFullyDecided = bonusConfig.kind === 'tierLadder' ? openModels.length === 0 : !!bonusConfig.finalWhenBaseStatic;
 
         if (bonusConfig.kind === 'tierLadder') {
           // Match on the PICKED TEAM/ATHLETE's name, never the league
@@ -1554,13 +1643,15 @@ module.exports = async function handler(req, res) {
       // convention every real scoring cron uses (assignBasePointsWithTies
       // scales off how many picks exist IN THIS CATEGORY, which is
       // normally == total members but isn't guaranteed to be).
+      const categoryIsFinal = baseIsStatic && bonusFullyDecided;
       const simResults = simulateCategory(models, picks.length, direction, N_SIMS, Math.random);
       const anyLowConfidence = models.some((m) => m.confidence === 'low');
       const rows = simResults.map((r) => {
         const model = models.find((m) => m.id === r.id);
         return Object.assign({}, r, {
           projectedMetric: round2(model.currentMetric), // the metric itself isn't simulated forward as a single number; base/total are
-          method: 'monte_carlo', confidence: model.confidence || (anyLowConfidence ? 'low' : 'medium'),
+          method: 'monte_carlo',
+          confidence: categoryIsFinal ? 'final' : (model.confidence || (anyLowConfidence ? 'low' : 'medium')),
           sourceDetail: model.sourceNote, note: model.bonusNote || null, simulations: N_SIMS,
         });
       });
@@ -1604,7 +1695,7 @@ module.exports = async function handler(req, res) {
       // is over, nothing left to simulate. Hold the real actual values
       // flat rather than keep Monte-Carlo-projecting movement that cron
       // would never actually write.
-      await runStatic(league, 'static', 'deterministic', league.toLowerCase() + '_season_over_frozen', 'Season complete — locked');
+      await runStatic(league, 'static', 'final', league.toLowerCase() + '_season_over_frozen', 'Season complete — locked');
       continue;
     }
     const bonusConfig = bonusConfigFor(league, seasonYear);
@@ -1631,7 +1722,7 @@ module.exports = async function handler(req, res) {
   // ── Points-based sports ──
   for (const league of ['NHL', 'MLS']) {
     if (!isSportBaseActive(league)) {
-      await runStatic(league, 'static', 'deterministic', league.toLowerCase() + '_season_over_frozen', 'Season complete — locked');
+      await runStatic(league, 'static', 'final', league.toLowerCase() + '_season_over_frozen', 'Season complete — locked');
       continue;
     }
     const bonusConfig = bonusConfigFor(league, seasonYear);
@@ -1737,7 +1828,12 @@ module.exports = async function handler(req, res) {
   // applyF1FeaturedRaceBonus, which tries each race's own market and adds
   // whichever one(s) are still live on top of the already-banked total.
   await runCategory('F1', 'desc', (picks) => buildRankingPointsModel(picks, 'F1', ownerNameById),
-    { kind: 'custom', apply: (models, pastDeadlineFn) => applyF1FeaturedRaceBonus(models, pastDeadlineFn) });
+    // finalWhenBaseStatic: 0 F1 races remaining this calendar year (the
+    // same table buildRankingPointsModel itself reads for "static:") means
+    // every one of the season's 24 races, the 4 featured ones included,
+    // has already run — nothing left for applyF1FeaturedRaceBonus to
+    // still be waiting on. See runCategory's own comment on bonusFullyDecided.
+    { kind: 'custom', apply: (models, pastDeadlineFn) => applyF1FeaturedRaceBonus(models, pastDeadlineFn), finalWhenBaseStatic: true });
   // ── Entertainment ──
   // Oscars 2027 Best Actor/Actress Winner + Nominations markets are
   // real and live (confirmed via Alexandria before writing this, same
@@ -1927,7 +2023,7 @@ function bonusConfigFor(league, seasonYear) {
 
 // Exported for local unit testing of the pure math core (see
 // scripts/test-projections-math.js) — not used by the Vercel handler.
-module.exports.__testing = { addSingleWinnerTier, onlyNominees, leadOscarBanked, rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
+module.exports.__testing = { addSingleWinnerTier, combinedAwardTierBonus, isNominationShaped, onlyNominees, leadOscarBanked, rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.
