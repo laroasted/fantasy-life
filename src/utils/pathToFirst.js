@@ -147,8 +147,6 @@ export function buildPathToFirst(seasonData, memberId) {
   const chasers = outlooks.filter((o) => o !== leader)
     .map((o) => ({ id: o.id, name: o.name, chase: classifyChase(o, leader) }));
 
-  const extra = me.extra + me.swingUp;
-  const help = target.atRisk + target.swingDown;
   // Compare the rounded totals the scoreboard shows, so the gap always
   // matches what a reader gets by subtracting them.
   const projectedGap = Math.round(target.projected) - Math.round(me.projected);
@@ -160,7 +158,6 @@ export function buildPathToFirst(seasonData, memberId) {
     chase: isLeader ? null : classifyChase(me, leader),
     alsoToPass: isLeader ? [] : outlooks.filter((o) => o !== target && o.projected > me.projected).map((o) => ({ id: o.id, name: o.name })),
     threats: isLeader ? chasers.filter((c) => c.chase !== "long_shot") : [],
-    shortfall: isLeader ? 0 : Math.max(0, Math.ceil(target.projected - me.projected - extra - help)),
   };
 }
 
