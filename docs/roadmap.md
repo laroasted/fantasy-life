@@ -20,7 +20,8 @@ its status. Confidence levels are given where a claim is an estimate.
 Each item is built in its own Claude Code session and PR. Migrations:
 phase26 (6a), phase27 (7) and phase28 (3) have merged and must be run by
 hand in the Supabase SQL editor; each file is idempotent and the code
-works without it. phase29 is unused.
+works without it (except phase29, a policy-only fix that makes the live
+Calendar readable: `supabase/phase29_calendar_events_public_read.sql`).
 
 **SQL to run, in any order:** `supabase/phase26_pick_external_ids.sql`,
 `supabase/phase27_season_payload_rpc.sql`, `supabase/phase28_cron_runs.sql`.
