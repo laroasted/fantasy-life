@@ -142,7 +142,7 @@ live via `action=parse` on `en.wikipedia.org`'s API — deliberately not
 Wikidata's structured "award received" statements, which lag real-time
 editing of the article's own prose/tables by hours to days; Wikipedia's
 winners table gets edited live during the broadcast. Evergreen lookup:
-- **Grammy** (`resolveGrammyWikitext`): tries `"{year} Grammy Awards"` —
+- **Grammy** (`resolveGrammyResults`): tries `"{year} Grammy Awards"` —
   this show's articles are titled by calendar year directly.
 - **Oscar** (`resolveOscarWikitext`): looks up only `"{seasonYear + 1}
   Academy Awards"`, relying on Wikipedia's own redirect to the real
@@ -152,10 +152,20 @@ winners table gets edited live during the broadcast. Evergreen lookup:
   the "both try the current year, then the prior year" note below, which
   now applies to the Grammys only.
 
-Both try the current year, then the prior year, and "has this ceremony
-actually happened" is answered by whether a winner can be parsed out of the
+For the Oscars, "has this ceremony actually happened" is answered by whether a winner can be parsed out of the
 page — live content state, not a hardcoded date — so this self-corrects
 across the New Year boundary before a given year's ceremony has aired.
+
+**Grammy nominations score when announced** (since Dec 2026). A category with
+no winner yet pays every nominee its 1 point; bold winners are only read from
+the article's own ceremony date on. Each scored nomination or win is also a
+`music_grammys` row (the Scoreboard's Grammy lines), and the bonus is the sum
+of the pick's rows, so a hand-added row for an uncovered category (Best Rap
+Song) keeps counting. Rows are updated in place, honoring Settings' row and
+field locks; a locked bonus leaves the pick alone. On Grammy night a win
+replaces its category's nomination. `applyGrammyBonus` likewise adds only the
+difference over what a category already paid. The Oscars still wait for a
+winner before scoring nominations.
 
 **Full bonus-rule coverage, not just what a market happened to list:** the
 projections' market-based version explicitly skips Best Supporting

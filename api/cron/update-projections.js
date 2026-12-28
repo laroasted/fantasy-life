@@ -1090,8 +1090,12 @@ function addTierBonus(models, probs, tierValues, tierLabels) {
  * likely pick in this market gets credit (no 2nd/3rd place tier) — for
  * an award category that has exactly one winner and no partial-credit
  * placement, like a Grammy category. */
-function addSingleWinnerTier(models, probs, tier, label) {
-  return addTierBonus(models, probs, [tier], label ? [label] : undefined);
+function addSingleWinnerTier(models, probs, tier, label, bankedByPickId) {
+  // A win replaces what this category already paid (its nomination, or the
+  // win itself once settled), so only the difference is added.
+  const contenders = models.filter((m) => typeof probs[m.id] === 'number').sort((a, b) => probs[b.id] - probs[a.id]);
+  const banked = (contenders[0] && bankedByPickId && bankedByPickId[contenders[0].id]) || 0;
+  return addTierBonus(models, probs, [Math.max(0, tier - banked)], label ? [label] : undefined);
 }
 
 /**
@@ -1205,7 +1209,8 @@ const GRAMMY_MARKETS = [
   { title: 'Best New Artist Winner', tier: 3 },
 ];
 
-async function applyGrammyBonus(models, pastDeadline) {
+// grammyRows: the picks' music_grammys rows (points already in picks.bonus).
+async function applyGrammyBonus(models, pastDeadline, grammyRows) {
   let current = models;
   const reasonParts = [];
   for (const market of GRAMMY_MARKETS) {
@@ -1214,7 +1219,12 @@ async function applyGrammyBonus(models, pastDeadline) {
     let lookup;
     try { lookup = await findMarketProbabilitiesForPicks(market.title, picksWithVariants); }
     catch (e) { lookup = { probs: {}, reason: 'exception:' + e.message }; }
-    current = addSingleWinnerTier(current, lookup.probs, market.tier, 'Projected to win ' + market.title.replace(/ Winner$/, ''));
+    const award = market.title.replace(/ Winner$/, '');
+    const bankedByPickId = {};
+    (grammyRows || []).forEach((g) => {
+      if (String(g.category || '').toLowerCase().trim() === award.toLowerCase()) bankedByPickId[g.pick_id] = Number(g.pts) || 0;
+    });
+    current = addSingleWinnerTier(current, lookup.probs, market.tier, 'Projected to win ' + award, bankedByPickId);
     reasonParts.push(market.title + ':' + (lookup.reason || 'matched'));
     await delay(150);
   }
@@ -1659,8 +1669,16 @@ module.exports = async function handler(req, res) {
   await runCategory('Actress', 'desc', (picks) => buildFilmModel(picks, fyEnd, ownerNameById, pastDeadline, avgRtByPickId),
     { kind: 'custom', apply: (models, pastDeadlineFn) => applyOscarBonus(models, pastDeadlineFn, 'Best Actress') });
   // ── Musician ──
+  // A failed read throws inside runCategory, which logs it and keeps the
+  // stored projection rather than writing one that double counts.
+  const loadGrammyRows = async () => {
+    const { data, error } = await supabase.from('music_grammys').select('pick_id, category, pts')
+      .in('pick_id', (picksByCategory.Musician || []).map((p) => p.id));
+    if (error) throw new Error('music_grammys read failed: ' + error.message);
+    return data;
+  };
   await runCategory('Musician', 'desc', (picks) => buildMusicianModel(picks, fyStart, fyEnd, ownerNameById),
-    { kind: 'custom', apply: (models, pastDeadlineFn) => applyGrammyBonus(models, pastDeadlineFn) });
+    { kind: 'custom', apply: (models, pastDeadlineFn) => loadGrammyRows().then((rows) => applyGrammyBonus(models, pastDeadlineFn, rows)) });
   // ── Deterministic / explicitly-not-a-forecast categories ──
   await runStatic('Country', 'static', 'deterministic');
   await runStatic('Stock', 'trend_only', 'not_a_projection');
@@ -1827,7 +1845,7 @@ function bonusConfigFor(league, seasonYear) {
 
 // Exported for local unit testing of the pure math core (see
 // scripts/test-projections-math.js) — not used by the Vercel handler.
-module.exports.__testing = { rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
+module.exports.__testing = { addSingleWinnerTier, rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix };
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.

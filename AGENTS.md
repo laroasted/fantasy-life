@@ -695,6 +695,11 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
 - Breakdown rows for Tennis/Golf/F1 (`event_majors`) are also written by
   `update-events.js`; see "Breakdown rows" in `docs/bonus-automation.md`.
 
+- Grammy lines (`music_grammys`) and the Musician bonus are written by
+  `update-billboard.js`, nominations as soon as they're announced; the bonus
+  is the sum of the pick's rows. Covers 7 categories (`GRAMMY_CATEGORIES`).
+  See "Grammy nominations score when announced" in `docs/bonus-automation.md`.
+
 ## Actor/Actress film rows (`update-entertainment.js`)
 
 - Each credit in the fantasy-year window costs one TMDB call,
