@@ -51,10 +51,11 @@ function ResultList({ heading, color, results, events, showOwner }) {
 
 /**
  * The results a member needs to finish first. Shown inside their expanded
- * row in the Overall view. Never rendered for a paywalled member (Scoreboard
- * shows the paywall panel instead); if the member they're measured against
- * is paywalled, everything here is hidden, since it would give away roughly
- * how many points that member has.
+ * row, in the Overall view's own "Path to 1st" score-view (not alongside
+ * the category breakdown — see Scoreboard.jsx's scoreView). Never rendered
+ * for a paywalled member (Scoreboard shows the paywall panel instead); if
+ * the member they're measured against is paywalled, everything here is
+ * hidden, since it would give away roughly how many points that member has.
  */
 export default function PathToFirst({ seasonData, memberId, isMobile }) {
   const path = useMemo(() => buildPathToFirst(seasonData, memberId), [seasonData, memberId]);
@@ -131,8 +132,6 @@ export default function PathToFirst({ seasonData, memberId, isMobile }) {
         <ResultList heading={anyOne ? "If this happens" : "Has to happen"} color={HIT} results={hits} events={events} />
         <ResultList heading={anyOne ? "If this falls short" : "Has to fall short"} color={MISS} results={misses} events={events} showOwner />
       </div>
-
-      <div style={{ fontSize: 11, color: theme.dim, marginTop: space.md }}>{`Works even if ${safe && threat ? threat.name : me.name}'s other picks add nothing more. Everyone else's are assumed to land as projected.`}</div>
     </div>
   );
 }
