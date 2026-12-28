@@ -1285,3 +1285,40 @@ Both take an optional `now` parameter (unused in production, always the
 real date) purely for deterministic tests — same pattern already
 established by `cfpDecidedPickIds`'s own `now` argument. New tests:
 `src/cron/rankingPointsModel.test.js`.
+
+## Stock: real volatility-based swing, not zero movement either way (2026-12)
+
+Stock used to go through `runStatic('Stock', 'trend_only', 'not_a_projection')`
+— p10/p50/p90 always null, the only category in the app with literally no
+modeled variance in either direction. That also meant Stock contributed
+nothing to `me.swing` in Path to 1st (`proj.p90 === null` there is
+treated as "no real spread to show").
+
+Replaced with `buildStockVolatilityModel()`, now run through the same
+Monte Carlo pipeline (`runCategory`) every other continuous category
+uses:
+
+- **Spread, not direction.** Each pick's own trailing 3-month daily
+  closes (Yahoo Finance, same host/ticker convention `update-stocks.js`
+  already uses) give a real historical daily volatility (stdev of daily
+  log returns). That's scaled to the trading days remaining until the
+  season ends and used as the standard deviation of a **zero-mean**
+  normal draw added to the pick's current % change. Zero mean is
+  deliberate: this file has no real signal for which way a stock moves,
+  only a real, measured fact about how much it typically moves — the
+  same "never invent a probability or trend" line this doc already draws
+  for every other category.
+- **Unclamped.** Every accumulation-style base model above floors its
+  delta at 0 (points only go up). A stock can fall, so this is the one
+  model allowed to return a negative delta.
+- Falls back to held-flat (delta always 0, not a guess) when a ticker's
+  history can't be fetched or there are fewer than 10 daily bars —
+  confidence stays `low` either way, since even a successful fetch is a
+  short-horizon normal-return approximation of something genuinely
+  fat-tailed, not a forecast to trust the way, say, a sports win% model
+  is.
+- Once the season is over (no trading days remain), held flat with
+  `static:` sourceNote — picks up `categoryIsFinal` for free, same as
+  every other category using that convention.
+
+New tests: `src/cron/stockVolatility.test.js`.

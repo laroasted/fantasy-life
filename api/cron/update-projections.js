@@ -611,6 +611,82 @@ async function buildRankingPointsModel(picks, category, ownerNameById, seasonYea
 }
 
 /**
+ * Stock — used to be runStatic'd (p10/p50/p90 always null, zero modeled
+ * movement in either direction, confidence 'not_a_projection'), the only
+ * category with literally no variance of any kind. Real stock prices are
+ * the single most volatile thing in this app, so that was the wrong
+ * category to leave unmodeled. Fixed with a real, zero-centered spread
+ * from the pick's OWN historical daily volatility (Yahoo Finance daily
+ * closes, same host/ticker-normalization convention update-stocks.js
+ * already uses for its price fetch) — standard GBM-style variance
+ * estimation, not an invented trend: this file's rule is "never invent a
+ * probability or trend," and a stock's own realized volatility is neither
+ * — it's a measured fact about how much this specific stock actually
+ * moves, used only to size the spread, never to guess a direction (mean
+ * delta is always 0 — no view on whether the stock goes up or down,
+ * which this codebase has no real signal for anyway). Unclamped, unlike
+ * every accumulation-style model above: a stock can genuinely fall, so
+ * this is one of the few deltaSamplers allowed to return a negative
+ * number. Confidence held at 'low' even on success — a real, data-driven
+ * spread, but still a short-horizon normal-return approximation, not a
+ * claim of forecasting accuracy.
+ */
+async function fetchDailyVolatility(ticker) {
+  try {
+    const yahooTicker = ticker.replace(/\./g, '-');
+    const data = await fetchJsonWithTimeout('https://query1.finance.yahoo.com/v8/finance/chart/' + encodeURIComponent(yahooTicker) + '?range=3mo&interval=1d', 8000);
+    const result = data && data.chart && data.chart.result && data.chart.result[0];
+    const closes = result && result.indicators && result.indicators.quote && result.indicators.quote[0] && result.indicators.quote[0].close;
+    const valid = (closes || []).filter((c) => typeof c === 'number' && c > 0);
+    if (valid.length < 10) return null;
+    const logReturns = [];
+    for (let i = 1; i < valid.length; i++) logReturns.push(Math.log(valid[i] / valid[i - 1]));
+    const mean = logReturns.reduce((a, b) => a + b, 0) / logReturns.length;
+    const variance = logReturns.reduce((a, b) => a + (b - mean) * (b - mean), 0) / Math.max(1, logReturns.length - 1);
+    return Math.sqrt(variance); // daily volatility: stdev of daily log returns
+  } catch (e) { return null; }
+}
+
+// Trading days left until the season ends, approximated from calendar
+// days (5/7 — not a real market-holiday calendar, same honesty bar as
+// every other "approximate, drives variance not a displayed fact" note
+// in this file). `now` is for tests only.
+function tradingDaysRemaining(fyEnd, now) {
+  const calendarDays = Math.max(0, Math.round((new Date(fyEnd + 'T00:00:00Z') - (now || new Date())) / 86400000));
+  return calendarDays * 5 / 7;
+}
+
+async function buildStockVolatilityModel(picks, fyEnd, ownerNameById, now) {
+  const horizon = tradingDaysRemaining(fyEnd, now);
+  return Promise.all(picks.map(async (pick) => {
+    const ownerName = ownerNameById[pick.member_id] || pick.member_id;
+    const currentPct = Number(pick.metric) || 0;
+    if (horizon <= 0) {
+      return {
+        id: pick.id, ownerName, pickName: pick.pick, currentMetric: currentPct,
+        deltaSampler: () => 0, bonusSampler: () => 0, confidence: 'low',
+        sourceNote: 'static:season_over_no_trading_days_remaining',
+      };
+    }
+    const dailyVol = await fetchDailyVolatility(pick.pick);
+    if (dailyVol === null) {
+      return {
+        id: pick.id, ownerName, pickName: pick.pick, currentMetric: currentPct,
+        deltaSampler: () => 0, bonusSampler: () => 0, confidence: 'low',
+        sourceNote: 'fallback:no_historical_volatility(held_flat)',
+      };
+    }
+    const sigmaHorizon = dailyVol * Math.sqrt(horizon) * 100; // log-return stdev -> percentage points, matching picks.metric's units
+    return {
+      id: pick.id, ownerName, pickName: pick.pick, currentMetric: currentPct,
+      deltaSampler: (rng) => sampleNormal(rng, 0, sigmaHorizon),
+      bonusSampler: () => 0, confidence: 'low',
+      sourceNote: 'real_historical_volatility(dailyVol=' + dailyVol.toFixed(4) + ',horizonTradingDays=' + Math.round(horizon) + ')',
+    };
+  }));
+}
+
+/**
  * NCAAF/NCAAB — base metric is AP poll points (update-college.js), which
  * is a weekly voter-sentiment score, NOT a per-game accumulated stat —
  * it can go up OR down week to week, unlike win% or cumulative points.
@@ -1931,7 +2007,12 @@ module.exports = async function handler(req, res) {
     { kind: 'custom', apply: (models, pastDeadlineFn) => loadGrammyRows().then((rows) => applyGrammyBonus(models, pastDeadlineFn, rows)) });
   // ── Deterministic / explicitly-not-a-forecast categories ──
   await runStatic('Country', 'static', 'deterministic');
-  await runStatic('Stock', 'trend_only', 'not_a_projection');
+  // Stock used to be runStatic'd too (no variance of any kind — see
+  // buildStockVolatilityModel's own comment for why that was the wrong
+  // call). Now runs through the real Monte Carlo pipeline like every
+  // other continuous category, with a real, zero-centered spread from
+  // each pick's own historical volatility.
+  await runCategory('Stock', 'desc', (picks) => buildStockVolatilityModel(picks, fyEnd, ownerNameById), null);
 
   console.log('\nDone!');
   return res.status(200).json({
@@ -2105,7 +2186,7 @@ function bonusConfigFor(league, seasonYear, now) {
 
 // Exported for local unit testing of the pure math core (see
 // scripts/test-projections-math.js) — not used by the Vercel handler.
-module.exports.__testing = { isSportBaseActive, bonusConfigFor, buildPointsRateModel, addSingleWinnerTier, combinedAwardTierBonus, isNominationShaped, onlyNominees, leadOscarBanked, rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix, buildRankingPointsModel, tennisMajorsRemaining, fetchF1RacesRemaining, remainingEventsThisMonth };
+module.exports.__testing = { isSportBaseActive, bonusConfigFor, buildPointsRateModel, addSingleWinnerTier, combinedAwardTierBonus, isNominationShaped, onlyNominees, leadOscarBanked, rankIntoTierBonus, cfpDecidedPickIds, tennisAoBonusMode, TENNIS_AO_BRACKET, bracketLadder, rankToPoints, simulateCategory, percentile, sampleNormal, sampleBinomial, gaussian, matchMarketProbabilities, mentionsTeam, championshipYearsIn, nameVariants, stripPickPrefix, buildRankingPointsModel, tennisMajorsRemaining, fetchF1RacesRemaining, remainingEventsThisMonth, buildStockVolatilityModel, fetchDailyVolatility, tradingDaysRemaining };
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.
