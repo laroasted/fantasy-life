@@ -407,8 +407,17 @@ describe('computePlayoffTier / buildPlayoffRoundRows (ESPN team schedule fixture
     expect(computePlayoffTier([{ text: 'Exhibition', won: true }], PLAYOFF_ROUNDS.NHL)).toBeNull();
   });
 
-  test('fetch failure returns [] rather than throwing', async () => {
+  // null, not []: [] means "no postseason games" and, in a live bracket,
+  // writes the missed-playoffs sentinel. The handler skips a pick on null.
+  test('fetch failure returns null rather than throwing or []', async () => {
     stubFetch({}, { ok: false });
+    expect(await fetchTeamPostseasonGames('basketball', 'nba', '2')).toBeNull();
+    global.fetch = jest.fn(async () => { throw new Error('socket hang up'); });
+    expect(await fetchTeamPostseasonGames('basketball', 'nba', '2')).toBeNull();
+  });
+
+  test('a successful read with no events is still [] (genuinely no postseason games)', async () => {
+    stubFetch({ events: [] });
     expect(await fetchTeamPostseasonGames('basketball', 'nba', '2')).toEqual([]);
   });
 });

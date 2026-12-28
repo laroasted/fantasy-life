@@ -187,6 +187,7 @@ function buildSummary(body) {
         if (r[k] !== undefined && typeof r[k] !== 'object') entry[k] = r[k];
       });
       if (Array.isArray(r.unmatched)) entry.unmatched = r.unmatched.length;
+      if (Array.isArray(r.missingOpenPrice) && r.missingOpenPrice.length > 0) entry.missing_open_price = r.missingOpenPrice.length;
       results[key] = entry;
     });
     summary.results = results;

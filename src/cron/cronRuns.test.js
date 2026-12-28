@@ -274,6 +274,12 @@ describe("unmatched extractors", () => {
     expect(buildSummary({ message: "m", results: { F1: { status: "updated" } } }).none_matched).toBeUndefined();
     expect(extractNoneMatched(null)).toEqual([]);
   });
+  test("stock picks missing an open price are counted apart from unmatched", () => {
+    const body = { message: "m", results: { Stock: { status: "updated", unmatched: [], missingOpenPrice: [{ member: "m2", pick: "NVDA" }] } } };
+    expect(buildSummary(body).results.Stock).toEqual({ status: "updated", unmatched: 0, missing_open_price: 1 });
+    expect(extractUnmatched("update-stocks", body)).toEqual([]);
+    expect(buildSummary({ message: "m", results: { Stock: { status: "updated", missingOpenPrice: [] } } }).results.Stock).toEqual({ status: "updated" });
+  });
   test("summary is capped", () => {
     const results = {};
     for (let i = 0; i < 500; i++) results["cat" + i] = { status: "updated", reason: "x".repeat(20) };
