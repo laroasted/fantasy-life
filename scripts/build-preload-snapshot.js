@@ -63,6 +63,17 @@ function writePlaceholder(reason) {
   console.warn(`[build-preload-snapshot] Skipping (${reason}) — leaving existing public/preload-season.js as-is.`);
 }
 
+// Also written into preload-season.js: asks for the live scores while the
+// app's code is still downloading, so they're ready about when the app
+// starts and the snapshot shows only briefly. The key goes in the URL and no
+// headers are set, which spares the browser a CORS preflight. Read once by
+// takeEarlySeasonFetch() in src/utils/storage.js; any failure there falls
+// back to the app's normal load.
+const EARLY_FETCH =
+  'window.__EARLY_SEASON_FETCH__ = window.fetch && fetch(' +
+  JSON.stringify(`${SUPABASE_URL}/rest/v1/rpc/get_season_payload?apikey=${SUPABASE_ANON_KEY}`) +
+  ', { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : undefined; }).catch(function () {});\n';
+
 async function main() {
   let createClient;
   try {
@@ -137,7 +148,8 @@ async function main() {
       '// Auto-generated at build time by scripts/build-preload-snapshot.js — do not hand-edit.\n' +
       '// See that file for what this is and why it exists.\n' +
       `window.__PRELOADED_SEASON__ = ${JSON.stringify(snapshot)};\n` +
-      `window.__PRELOADED_SEASON_GENERATED_AT__ = ${JSON.stringify(generatedAt)};\n`;
+      `window.__PRELOADED_SEASON_GENERATED_AT__ = ${JSON.stringify(generatedAt)};\n` +
+      EARLY_FETCH;
 
     fs.writeFileSync(OUTPUT_PATH, fileContents, 'utf8');
     console.log(

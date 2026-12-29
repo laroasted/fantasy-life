@@ -161,6 +161,13 @@ function tabFromUrl() {
 
 // "Sun" for an event landing this week, "Nov 15" for anything further out —
 // same <=6-day "this week" window Calendar.jsx uses for its "now" status.
+// Time only for today; older scores (a cached or deploy-time copy) get the date.
+function updatedLabel(d) {
+  const time = d.toLocaleTimeString();
+  if (d.toDateString() === new Date().toDateString()) return time;
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + ", " + time;
+}
+
 function fmtEventWhen(dateStr) {
   var parts = dateStr.split("-").map(Number);
   var date = new Date(parts[0], parts[1] - 1, parts[2]);
@@ -1653,7 +1660,7 @@ export default function App() {
                         <circle cx="12" cy="12" r="9" stroke={theme.bdr} strokeWidth="3" />
                         <path d="M21 12a9 9 0 0 0-9-9" stroke={theme.acc} strokeWidth="3" strokeLinecap="round" />
                       </svg>
-                      Showing last-known scores from {lastUpdated.toLocaleTimeString()} — updating…
+                      Showing last-known scores from {updatedLabel(lastUpdated)} — updating…
                     </span>
                   ) : (
                     <span style={{ fontSize: 10, color: theme.dim, opacity: 0.6,
@@ -1666,7 +1673,7 @@ export default function App() {
                         : dataSource === "local" ? "Cached"
                         : dataSource === "prebuilt" ? "Preview"
                         : "Offline"}
-                      {" "}· {justSynced ? "Updated just now" : "Updated " + lastUpdated.toLocaleTimeString()}
+                      {" "}· {justSynced ? "Updated just now" : "Updated " + updatedLabel(lastUpdated)}
                     </span>
                   )}
                   {/* Refresh lives here on desktop now, next to the status it

@@ -232,11 +232,11 @@ must fit under the 12-function cap (see item 3).
 - ✅ AdSense removed (`AdUnit`, `ads.txt`, unfilled-slot CSS, privacy
   policy section) in #128. The boot splash copy and preload snapshot stay
   for first paint, crawlers and link previews.
-- Investigate the ~126 KB gzipped lazy chunk (`build/static/js/936.*`),
-  nearly as large as the main bundle.
-- The build-time preload snapshot can be days old; consider a rebuild
-  after the daily snapshot cron or serving it from `/api` with a short
-  cache.
+- ✅ The ~126 KB lazy chunk was Mixpanel's default build, mostly its session
+  recorder. The core build is 36 KB.
+- ✅ The preload snapshot can be days old, so the page now asks for live
+  scores before the app's code has downloaded. On a simulated slow phone
+  live scores appear about 0.45s sooner.
 - ✅ First visit loaded the app twice: the service worker's first
   `clientsClaim()` fired `controllerchange`, which reloaded the page.
   Fixed in #122 (reload only when an existing worker is replaced).

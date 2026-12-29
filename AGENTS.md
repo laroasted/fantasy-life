@@ -13,6 +13,8 @@ the long-form version; this file is the in-repo quick reference.
   not user-facing, and are not instrumented).
 - All calls go through **`src/utils/analytics.js`** — components never
   import `mixpanel-browser` directly.
+- Imports the core build (`loader-module-core`), which has no session recorder.
+  Switch back to `mixpanel-browser` if session replay is ever wanted.
 - Token: `REACT_APP_MIXPANEL_TOKEN` env var (set in Vercel project settings;
   `.env.example` documents the var name, `.env` is gitignored).
 - Init happens once, in `src/index.js`, before the app renders.
@@ -914,6 +916,11 @@ Change these once instead of editing each cron. They don't count toward the
   plain blocking `<script>` tag in `index.html`'s `<head>` (before the app
   bundle, which is injected at the end of `<body>`), so the global is
   guaranteed to exist by the time `App.jsx`'s first render reads it.
+- The same file also starts the live-scores request
+  (`window.__EARLY_SEASON_FETCH__`), so it runs while the app's code is still
+  downloading. `fetchSeasonViaRpc()` uses it for the first load only and makes
+  its own request if it failed. This, not frequent redeploys, is what keeps
+  the snapshot from showing for long.
 - `readPreloadedSeason()` (`storage.js`) reads it back.`App.jsx`'s four
   first-paint state initializers (`activeSeason`, `loaded`, `lastUpdated`,
   `dataSource`) and `loadSeason()`'s own supabase→local→hardcoded fallback

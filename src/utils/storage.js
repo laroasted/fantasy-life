@@ -433,6 +433,17 @@ function isMissingFunctionError(error) {
 }
 
 /**
+* The active-season request preload-season.js started before this app's code
+* arrived (scripts/build-preload-snapshot.js), or null. Good for the first
+* load only: later loads need fresh data.
+*/
+function takeEarlySeasonFetch() {
+ const early = window.__EARLY_SEASON_FETCH__;
+ window.__EARLY_SEASON_FETCH__ = null;
+ return early || null;
+}
+
+/**
 * One round trip: returns { ok: true, season } (season may be null when
 * no matching season exists, same as the multi-query path) or
 * { ok: false } to signal "use the fallback".
@@ -440,7 +451,9 @@ function isMissingFunctionError(error) {
 async function fetchSeasonViaRpc(year) {
  if (seasonPayloadRpcMissing) return { ok: false };
  try {
- const { data, error } = await supabasePublic.rpc('get_season_payload', {
+ // undefined: no early request, or it failed.
+ const early = year ? undefined : await takeEarlySeasonFetch();
+ const { data, error } = early ? { data: early } : await supabasePublic.rpc('get_season_payload', {
   p_year: year || null,
  });
  if (error) {
