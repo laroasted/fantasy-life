@@ -62,6 +62,12 @@
       "path": "/api/push?action=weekly-digest",
       "requestMethod": "POST"
     },
+    "game-day": {
+      "schedule": "0 11 * * *",
+      "timezone": "America/New_York",
+      "path": "/api/push?action=game-day",
+      "requestMethod": "POST"
+    },
     "calendar-sync": {
       "schedule": "0 4 * * *",
       "path": "/api/push?action=calendar-sync",

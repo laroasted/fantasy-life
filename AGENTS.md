@@ -531,9 +531,44 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   test call (`memberId` or `dryRun`) is not logged. A run where pushes were
   attempted but none was delivered (`sent` 0, `failed` > 0, e.g. every
   subscription expired) returns 500 so it logs as failed; a skip logs as ok
-  with `message: "Skipped: <reason>"`. Its `CRON_JOBS` entry carries
-  `tz: "America/New_York"` and slot 11:00 UTC Monday (the summer hour;
-  winter runs an hour later in UTC and still counts as on time).
+  with `message: "Skipped: <reason>"`. Its `CRON_JOBS` schedule carries
+  `tz: "America/New_York"` and slot 11:00 UTC Monday (the summer hour);
+  `previousExpectedSlot()` moves a `tz` slot an hour later on days the
+  zone is on standard time, so the winter grace window starts at 12:00 UTC.
+
+- **Daily game-day push** (`api/_lib/gameDay.js`, dispatched as
+  `?action=game-day` in `api/push.js`, same `CRON_SECRET` gate; no new
+  Serverless Function). vercel.json's `game-day` schedule POSTs
+  `/api/push?action=game-day` at 11:00 `America/New_York` daily. One
+  `sendPushToMember()` push per claimed member whose picks play today
+  (Eastern date), deep-linked to `/?tab=scoreboard`, listing up to four
+  games with Eastern start times ("Bears vs Packers 1:00 PM ET") plus
+  "+N more". Nothing on a day with no games. Sources, one read per league
+  per day, only for categories that have a subscribed member's pick:
+  ESPN `/teams` + `/scoreboard?dates=YYYYMMDD` for NFL, NBA, NHL, MLB,
+  MLS, NCAAF, NCAAB (preseason, finished, postponed and cancelled games
+  dropped; bowl/tournament names from `notes`); ESPN PGA scoreboard
+  (golfer in the field of a tournament running today, CUT/WD/DQ dropped);
+  ESPN ATP scoreboard men's singles (matches ESPN has scheduled for
+  today; later rounds often aren't scheduled at 11am, so this misses
+  some); Jolpica for F1 (race day only). Actor, Actress, Musician,
+  Country and Stock get nothing. Picks resolve to a team against the
+  league's full team list (stored `external_id` first, as in scoring),
+  then games are found by team id, so a pick never matches a different
+  team that happens to play. A league whose read fails is skipped and
+  named in `message`; every read failing throws (500). Skips:
+  `no_active_season`, `offseason`, `no_subscription`, `no_games_today`.
+  Logged in `cron_runs` as job `game-day` (Health row "Game-day pushes",
+  `CRON_JOBS` slot 15:00 UTC in summer, 16:00 in winter); test calls (`memberId`,
+  `dryRun`) aren't logged. Manual test: POST with the `CRON_SECRET`
+  bearer and `{ "dryRun": true }`.
+- **Shared pick matching** (`api/_lib/pickMatch.js`): the team and athlete
+  matchers used by `update-sports.js` (pro teams), `update-college.js`
+  (college teams, exported as `matchCollegeTeam`/`COLLEGE_NAME_ALIASES`)
+  and `update-events.js` (`matchAthleteStrict`), moved unchanged so the
+  game-day push matches picks exactly the way scoring does. The crons
+  still re-export them on `module.exports` for their tests. The loose
+  `matchAthlete()` stays in `update-events.js`.
 
 ## Calendar sync
 

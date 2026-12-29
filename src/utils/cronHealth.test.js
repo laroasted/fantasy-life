@@ -9,21 +9,39 @@ test("CRON_JOBS matches vercel.json's schedules", () => {
   const toCron = (s) =>
     [s.minute, s.hour, s.dayOfMonth != null ? s.dayOfMonth : "*", "*", s.daysOfWeek ? (s.daysOfWeek.length === 5 ? "1-5" : s.daysOfWeek.join(",")) : "*"].join(" ");
   // Every schedule wrapped by withRunLog(): the api/cron/* data jobs, plus
-  // the Monday digest and the calendar sync (api/push.js actions).
+  // the Monday digest, the calendar sync and the daily game-day push
+  // (api/push.js actions).
   const loggedSchedules = Object.keys(vercel.schedules).filter((k) =>
     vercel.schedules[k].path.startsWith("/api/cron/") || vercel.schedules[k].path.startsWith("/api/push?action="));
   expect(CRON_JOBS.map((j) => j.job).sort()).toEqual(loggedSchedules.sort());
   CRON_JOBS.forEach((j) => {
     const v = vercel.schedules[j.job];
-    expect(j.tz || null).toBe(v.timezone || null);
-    if (!j.tz) return expect(toCron(j.schedule)).toBe(v.schedule);
+    const tz = j.schedule.tz;
+    expect(tz || null).toBe(v.timezone || null);
+    if (!tz) return expect(toCron(j.schedule)).toBe(v.schedule);
     // America/New_York: the UTC slot is the start of the summer (EDT,
     // UTC-4) hour, so compare hour and days, not the minute.
-    expect(j.tz).toBe("America/New_York");
+    expect(tz).toBe("America/New_York");
     const [, hour, dom, mon, dow] = v.schedule.split(" ");
     expect(j.schedule.minute).toBe(0);
     expect(toCron({ ...j.schedule, hour: j.schedule.hour - 4 }).split(" ").slice(1).join(" ")).toBe([hour, dom, mon, dow].join(" "));
   });
+});
+
+test("game-day: a winter run (an hour later in UTC) counts as on time", () => {
+  const s = schedule("game-day");
+  // Mon Jan 4 2027, 11:00 EST = 16:00 UTC; checked that evening.
+  expect(jobStaleness(s, utc(2027, 1, 4, 16, 5), utc(2027, 1, 4, 23))).toBe("ok");
+  // Mon Jun 7 2027, 11:00 EDT = 15:00 UTC.
+  expect(jobStaleness(s, utc(2027, 6, 7, 15, 5), utc(2027, 6, 7, 23))).toBe("ok");
+  // Last success two days back: stale once today's slot plus grace passes.
+  expect(jobStaleness(s, utc(2027, 1, 2, 16, 5), utc(2027, 1, 4, 18, 30))).toBe("stale");
+  // Winter: yesterday's run still counts at 17:30 UTC (today's 16:00 slot
+  // plus grace hasn't passed), so a run late in the 16:00 hour isn't flagged.
+  expect(jobStaleness(s, utc(2027, 1, 3, 16, 55), utc(2027, 1, 4, 17, 30))).toBe("ok");
+  expect(jobStaleness(s, utc(2027, 1, 3, 16, 55), utc(2027, 1, 4, 18, 5))).toBe("stale");
+  // Summer keeps the 15:00 slot: stale from 17:00 UTC.
+  expect(jobStaleness(s, utc(2027, 6, 6, 15, 5), utc(2027, 6, 7, 17, 5))).toBe("stale");
 });
 
 test("weekly-digest: a winter run (an hour later in UTC) counts as on time", () => {
@@ -34,8 +52,9 @@ test("weekly-digest: a winter run (an hour later in UTC) counts as on time", () 
   expect(jobStaleness(s, utc(2027, 6, 7, 11, 45), utc(2027, 6, 8, 9))).toBe("ok");
   expect(jobStaleness(s, utc(2027, 6, 7, 11, 5), utc(2027, 6, 8, 9))).toBe("ok");
   // Last success the week before: stale once Monday's slot plus grace passes.
-  expect(jobStaleness(s, utc(2026, 12, 28, 12, 45), utc(2027, 1, 4, 13, 30))).toBe("stale");
-  expect(jobStaleness(s, utc(2026, 12, 28, 12, 45), utc(2027, 1, 4, 12, 30))).toBe("ok");
+  // Winter slot is 12:00 UTC, so not stale until 14:00 UTC.
+  expect(jobStaleness(s, utc(2026, 12, 28, 12, 45), utc(2027, 1, 4, 14, 30))).toBe("stale");
+  expect(jobStaleness(s, utc(2026, 12, 28, 12, 45), utc(2027, 1, 4, 13, 30))).toBe("ok");
 });
 
 describe("previousExpectedSlot", () => {

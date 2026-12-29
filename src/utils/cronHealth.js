@@ -3,8 +3,8 @@
 // no Supabase import, so they're testable on their own; the fetch lives in
 // storage.js's fetchCronHealth().
 //
-// Schedules mirror vercel.json's "schedules" block (UTC; a job with `tz`
-// is converted, see weekly-digest). If a cron's schedule changes there,
+// Schedules mirror vercel.json's "schedules" block (UTC; a schedule with
+// `tz` gives the summer UTC hour, see weekly-digest). If a cron's schedule changes there,
 // change it here too. `daysOfWeek` uses
 // Date#getUTCDay() numbering (0 = Sunday).
 export var CRON_JOBS = [
@@ -19,9 +19,13 @@ export var CRON_JOBS = [
  { job: "update-projections", label: "Projections", cadence: "Daily", schedule: { hour: 9, minute: 0 } },
  // Not under api/cron/: api/push.js?action=weekly-digest. Its vercel.json
  // schedule is 07:43 America/New_York (`tz`): the 11:00 UTC hour in summer,
- // 12:00 in winter. The slot is the start of the earlier hour (Hobby can
- // fire anywhere in the hour), so a winter run still counts as on time.
- { job: "weekly-digest", label: "Monday digest", cadence: "Weekly (Mon)", schedule: { hour: 11, minute: 0, daysOfWeek: [1] }, tz: "America/New_York" },
+ // 12:00 in winter. `hour` is the summer UTC hour (the start of the hour,
+ // since Hobby can fire anywhere in it); previousExpectedSlot() moves the
+ // slot an hour later on days the zone is on standard time.
+ { job: "weekly-digest", label: "Monday digest", cadence: "Weekly (Mon)", schedule: { hour: 11, minute: 0, daysOfWeek: [1], tz: "America/New_York" } },
+ // api/push.js?action=game-day, daily at 11:00 America/New_York: the 15:00
+ // UTC hour in summer, 16:00 in winter (same handling as the digest).
+ { job: "game-day", label: "Game-day pushes", cadence: "Daily", schedule: { hour: 15, minute: 0, tz: "America/New_York" } },
  // Also not under api/cron/: api/push.js?action=calendar-sync.
  { job: "calendar-sync", label: "Calendar", cadence: "Daily", schedule: { hour: 4, minute: 0 } },
 ];
@@ -38,6 +42,29 @@ function slotMatchesDay(schedule, date) {
  return true;
 }
 
+// Minutes `timeZone` is ahead of UTC at instant `ms` (New York: -240 in
+// summer, -300 in winter).
+function tzOffsetMinutes(ms, timeZone) {
+ var parts = new Intl.DateTimeFormat("en-US", {
+  timeZone: timeZone, hourCycle: "h23",
+  year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric",
+ }).formatToParts(new Date(ms));
+ var p = {};
+ parts.forEach(function (x) { p[x.type] = Number(x.value); });
+ var asUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute);
+ return Math.round((asUtc - Math.floor(ms / 60000) * 60000) / 60000);
+}
+
+// A `tz` schedule's hour is the summer UTC hour. On a day the zone is
+// behind its summer offset (standard time), the run lands that much later
+// in UTC, so the slot moves with it.
+function slotFor(schedule, day) {
+ var slot = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), schedule.hour, schedule.minute || 0);
+ if (!schedule.tz) return slot;
+ var summer = tzOffsetMinutes(Date.UTC(day.getUTCFullYear(), 6, 1, 12), schedule.tz);
+ return slot + (summer - tzOffsetMinutes(slot, schedule.tz)) * 60000;
+}
+
 // Start of the most recent scheduled slot that should have finished by
 // `now` (i.e. slot start + grace <= now), or null if none in ~6 weeks.
 export function previousExpectedSlot(schedule, now, graceMs) {
@@ -45,7 +72,7 @@ export function previousExpectedSlot(schedule, now, graceMs) {
  var grace = graceMs == null ? STALE_GRACE_MS : graceMs;
  for (var d = 0; d <= 45; d++) {
   var day = new Date(nowMs - d * DAY_MS);
-  var slot = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), schedule.hour, schedule.minute || 0);
+  var slot = slotFor(schedule, day);
   if (!slotMatchesDay(schedule, new Date(slot))) continue;
   if (slot + grace <= nowMs) return new Date(slot);
  }

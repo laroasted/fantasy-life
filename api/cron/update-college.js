@@ -88,7 +88,9 @@
 
 const { createClient } = require('@supabase/supabase-js');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
-const { selectPicks, storedIdFor, namesAgree, normalizeName, createBackfiller } = require('../_lib/externalIds');
+const { selectPicks, storedIdFor, createBackfiller } = require('../_lib/externalIds');
+// Team-name matching is shared with the game-day push (api/_lib/pickMatch.js).
+const { COLLEGE_NAME_ALIASES: NAME_ALIASES, matchCollegeTeam: matchTeam, resolveCollegeTeamById, isExactCollegeMatch } = require('../_lib/pickMatch');
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -484,12 +486,6 @@ async function syncCollegeRoundsInner(supabase, league, picks, rowsByPickId, loc
  if (inserted > 0 || changed > 0) console.log(' ' + league + ': breakdown rows — ' + inserted + ' added, ' + changed + ' updated');
 }
 
-// Pick name → ESPN's own naming. ESPN calls Connecticut "UConn" in every
-// field (location, nickname, abbreviation "CONN"), so the dropdown's
-// "Connecticut" never matched anything and scored as Unranked even while
-// UConn sat at #3 in the AP poll. update-projections.js already carried
-// this same alias for its Kalshi/Polymarket lookups.
-const NAME_ALIASES = { 'Connecticut': 'UConn', 'Ole Miss': 'Mississippi', 'SMU': 'SMU Mustangs', 'LSU': 'LSU Tigers', 'UCLA': 'UCLA Bruins', 'USC': 'USC Trojans', 'BYU': 'BYU Cougars', 'TCU': 'TCU Horned Frogs' };
 
 /**
 * Assigns base points with split/average tiebreaker logic.
@@ -557,60 +553,6 @@ function parseRanks(ranks) {
  });
 }
 
-// Exact matches on every name field for every term first, THEN a
-// mascot-substring fallback. Order matters because the rankings list holds
-// only ~25 teams: a substring check against the full displayName would let
-// an unranked "Texas" or "Michigan" pick grab "Texas Tech Red Raiders" /
-// "Michigan State Spartans", and running it before trying the alias'
-// sibling term let "Ole Miss" → "Mississippi" grab "Mississippi State".
-function matchTeam(pickName, espnTeams) {
- var pick = pickName.trim(), alias = NAME_ALIASES[pick], terms = alias ? [alias, pick] : [pick];
- var eq = function (a, b) { return (a || '').toLowerCase() === b; };
- for (var term of terms) {
-  var lower = term.toLowerCase();
-  var exact = espnTeams.find(t => eq(t.location, lower) || eq(t.displayName, lower) || eq(t.nickname, lower) || eq(t.abbreviation, lower));
-  if (exact) return exact;
- }
- for (var term2 of terms) {
-  var lower2 = term2.toLowerCase();
-  var mascot = espnTeams.find(t => (t.teamName || '').toLowerCase().includes(lower2)); if (mascot) return mascot;
- }
- return null;
-}
-
-// A team found by a pick's stored espn_team id (roadmap 6b), checked
-// against the pick name because the id is member-supplied and survives a
-// pick rename in Settings. Looks in the league's full team list when it
-// loaded, else in the AP list (where a missing id can't be told apart
-// from "unranked", so that case falls back to name matching too).
-// Returns the team or null; null means "match by name as before".
-function resolveCollegeTeamById(pick, fullTeams, rankedTeams, league) {
- var storedId = storedIdFor(pick, 'espn_team');
- if (!storedId) return null;
- var list = fullTeams || rankedTeams || [];
- var team = list.find(function (t) { return String(t.id) === storedId; });
- // Equal names, or name matching against the whole list lands on this same
- // team; matching against [team] alone would let a mascot substring pass.
- if (team && (namesAgree(pick.pick, [team.displayName, team.location, team.nickname]) || matchTeam(pick.pick, list) === team)) return team;
- console.warn(' ' + league + ': stored espn_team ' + storedId + ' for "' + pick.pick + '" ' +
-  (team ? 'is "' + team.displayName + '", which doesn\'t match the pick' : (fullTeams ? 'is not in this league\'s team list' : 'could not be checked (team list unavailable)')) +
-  ' — matching by name instead');
- return null;
-}
-
-// True when a name match against the full team list is safe to record as
-// the pick's id: the pick (or its alias) equals the team's full name or
-// school name exactly, and no other team shares that name.
-function isExactCollegeMatch(pickName, team, teams) {
- if (!team) return false;
- var pick = pickName.trim(), terms = NAME_ALIASES[pick] ? [NAME_ALIASES[pick], pick] : [pick];
- return terms.some(function (term) {
-  var n = normalizeName(term);
-  var field = ['displayName', 'location'].find(function (f) { return normalizeName(team[f]) === n; });
-  if (!field) return false;
-  return teams.filter(function (t) { return normalizeName(t[field]) === n; }).length === 1;
- });
-}
 
 module.exports = async function handler(req, res) {
  var authHeader = req.headers['authorization'], cronSecret = process.env.CRON_SECRET;
