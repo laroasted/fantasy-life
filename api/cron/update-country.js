@@ -37,7 +37,7 @@
  * points they collectively occupy.
  */
  
-const { startCron, loadActiveSeason, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, noteWriteError, finishRun, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { COUNTRY_ISO3, OLYMPIC_BONUS, olympicMedalNote } = require('../../src/constants/countries');
 
@@ -240,6 +240,7 @@ module.exports = async function handler(req, res) {
         }
       })
       .eq('year', fantasyYear);
+    noteWriteError(supabase, 'gdp_forecasts cache', cacheErr);
     if (cacheErr) {
       console.error('  Failed to cache fresh IMF data to gdp_forecasts:', cacheErr.message);
     }
@@ -471,6 +472,7 @@ module.exports = async function handler(req, res) {
               pts: bonusPts,
               note: medalNote
             }, { onConflict: 'pick_id' });
+          noteWriteError(supabase, 'country_olympics ' + pick.member_id, olyErr);
 
           var picksWriteOk = true;
           if (!olyErr && !bonusLocked) {
@@ -536,7 +538,7 @@ module.exports = async function handler(req, res) {
   await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);
 
   console.log('\n═══ Done! ═══');
-  return res.status(200).json({
+  return finishRun(res, supabase, {
     message: 'Country update complete',
     season: fantasyYear,
     gdpSource: gdpSource,

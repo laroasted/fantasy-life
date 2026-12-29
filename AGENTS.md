@@ -265,7 +265,8 @@ Change these once instead of editing each cron. They don't count toward the
   `isFieldLocked()`, `assignRankPoints()` (tie-averaged
   ranking points), `isActive()`, `updatePickScore()` (the guarded `picks`
   write), `scoreDelta()` and `finishRun()` (500 if any category has status
-  `'error'`, e.g. `picksReadFailed()`). Every score write goes through
+  `'error'`, e.g. `picksReadFailed()`, or any write failed). Pass every other
+  write's error to `noteWriteError()`. Every score write goes through
   `updatePickScore()`; log a score event only when it returns `ok`.
 - `breakdownRows.js`: `syncBreakdownRows()` for `sport_rounds` and
   `event_majors`, locks included. College passes `orderFollowsWanted`; the pro

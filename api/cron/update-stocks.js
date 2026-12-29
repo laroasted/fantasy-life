@@ -20,7 +20,7 @@
  * uses to avoid re-applying a split it already folded in.
  */
  
-const { startCron, loadActiveSeason, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, noteWriteError, finishRun, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 
  
@@ -230,6 +230,7 @@ module.exports = async function handler(req, res) {
       if (r.preSplitOpenPrice !== null) stockUpdate.pre_split_open_price = r.preSplitOpenPrice;
     }
     var { error: stockUpdateErr } = await supabase.from('stock_prices').update(stockUpdate).eq('pick_id', r.id);
+    noteWriteError(supabase, 'stock_prices ' + r.member_id, stockUpdateErr);
     if (stockUpdateErr) { console.error('  Failed to update stock_prices ' + r.member_id + ':', stockUpdateErr.message); continue; }
 
     updated++;
@@ -258,7 +259,7 @@ module.exports = async function handler(req, res) {
   await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);
 
   console.log('\n✅ Updated ' + updated + '/' + priceResults.length + ' stock scores');
-  return res.status(200).json({ message: 'Updated ' + updated + '/' + priceResults.length + ' stock scores', season: seasonYear, timestamp: new Date().toISOString(), rankings: rankings,
+  return finishRun(res, supabase, { message: 'Updated ' + updated + '/' + priceResults.length + ' stock scores', season: seasonYear, timestamp: new Date().toISOString(), rankings: rankings,
     results: { Stock: { status: 'updated', updated: updated, total: picks.length, unmatched: unmatchedPicks, missingOpenPrice: noOpenPricePicks } } });
 };
 

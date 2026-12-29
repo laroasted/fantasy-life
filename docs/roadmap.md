@@ -261,8 +261,7 @@ must fit under the 12-function cap (see item 3).
 - ✅ A cron that can't read the season, members or picks now fails (500), so
   Health shows it. Before, it logged a success, and a failed members read
   also ignored every lock for that run.
-- A failed score *write* (`updatePickScore()`) is still only in Vercel's
-  logs, and the run counts as a success. The next run retries it.
+- ✅ A run with any failed score or breakdown write now fails too (500).
 - Trim change-history prose from code comments (`App.jsx` is 1,674 lines);
   keep the "why", move PR history to commit messages.
 - Plan for the Vercel 12-function cap: consolidate further or upgrade.

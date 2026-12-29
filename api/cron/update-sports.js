@@ -69,7 +69,7 @@
  *      commissioner entry) is left untouched.
  */
 
-const { startCron, loadActiveSeason, loadMemberNames, picksReadFailed, finishRun, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, noteWriteError, picksReadFailed, finishRun, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { syncBreakdownRows, roundsWanted, SPORT_ROUNDS } = require('../_lib/breakdownRows');
 const { classifyRound, fetchTeamScheduleEvents, parseScheduleGame } = require('../_lib/postseason');
@@ -480,6 +480,7 @@ function syncSportRounds(supabase, league, picks, rowsByPickId, locks, memberNam
       const stale = rows.find((r) => r.round_name === MISSED_PLAYOFFS_ROUND_NAME);
       if (!stale) return;
       const { error } = await supabase.from('sport_rounds').delete().eq('id', stale.id);
+      noteWriteError(supabase, 'sport_rounds ' + ownerName, error);
       if (error) console.error(`  ${league}: failed to clear stale "missed playoffs" sentinel for ${ownerName}:`, error.message);
     },
   });
@@ -519,6 +520,7 @@ async function clearStaleMissedPlayoffsSentinels(supabase, league, picks) {
     if (pickIds.length === 0) return;
     const { error } = await supabase.from('sport_rounds').delete()
       .in('pick_id', pickIds).eq('round_name', MISSED_PLAYOFFS_ROUND_NAME);
+    noteWriteError(supabase, 'sport_rounds ' + league, error);
     if (error) console.error(`  ${league}: failed to clear stale "missed playoffs" sentinels:`, error.message);
   } catch (err) {
     console.error(`  ${league}: clearStaleMissedPlayoffsSentinels failed:`, err.message);
@@ -967,6 +969,7 @@ module.exports = async function handler(req, res) {
         auto_lock_fired: { ...autoLockFired, ...autoLockFiredWrites },
       })
       .eq('id', season.id);
+    noteWriteError(supabase, 'auto-locks', lockErr);
     if (lockErr) console.error('Failed to write auto-locks:', lockErr.message);
     else console.log(`Wrote ${Object.keys(autoLockWrites).length} auto-lock entries (${Object.keys(autoLockFiredWrites).length} newly fired)`);
   }
@@ -979,7 +982,7 @@ module.exports = async function handler(req, res) {
   await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);
 
   console.log('\nDone!');
-  return finishRun(res, {
+  return finishRun(res, supabase, {
     message: 'Sports standings update complete',
     season: seasonYear,
     timestamp: new Date().toISOString(),

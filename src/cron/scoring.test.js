@@ -4,7 +4,7 @@
 // api/_lib/scoring.js and api/_lib/breakdownRows.js: what every scoring cron shares.
 
 jest.mock("@supabase/supabase-js", () => ({ createClient: () => ({ client: true }) }));
-const { startCron, assignRankPoints, updatePickScore, scoreDelta } = require("../../api/_lib/scoring");
+const { startCron, assignRankPoints, updatePickScore, scoreDelta, finishRun } = require("../../api/_lib/scoring");
 const { syncBreakdownRows, roundsWanted, SPORT_ROUNDS } = require("../../api/_lib/breakdownRows");
 
 beforeEach(() => ["log", "error"].forEach((m) => jest.spyOn(console, m).mockImplementation(() => {})));
@@ -65,6 +65,30 @@ describe("assignRankPoints", () => {
   });
 });
 
+describe("finishRun", () => {
+  const finish = (client, body) => {
+    const res = { status: (c) => { res.code = c; return res; }, json: (b) => { res.body = b; return res; } };
+    finishRun(res, client, body);
+    return res;
+  };
+  const failingDb = () => {
+    const q = { update: () => q, eq: () => q, select: async () => ({ data: null, error: { message: "timeout" } }) };
+    return { from: () => q };
+  };
+
+  test("a failed score write fails that run and no other", async () => {
+    const run = failingDb(), otherRun = fakeTable([{ id: 1, base: 5 }]);
+    expect(await updatePickScore(run, 7, { base: 7 }, { base: 5 })).toMatchObject({ ok: false, raced: false });
+    await updatePickScore(otherRun, 1, { base: 7 }, { base: 5 });
+    expect(finish(run, { message: "done", rankings: [1] })).toMatchObject({ code: 500, body: { error: "1 failed write(s), first: picks 7: timeout", rankings: [1] } });
+    expect(finish(otherRun, { message: "done" })).toMatchObject({ code: 200, body: { message: "done" } });
+  });
+  test("losing a race to another run is not a failure", async () => {
+    const db = fakeTable([{ id: 1, base: 9 }]);
+    expect(await updatePickScore(db, 1, { base: 7 }, { base: 5 })).toMatchObject({ raced: true });
+    expect(finish(db, { message: "done" }).code).toBe(200);
+  });
+});
 describe("updatePickScore", () => {
   test("two runs that read the same score: only the first counts", async () => {
     const db = fakeTable([{ id: 1, base: 5, bonus: null }]);
