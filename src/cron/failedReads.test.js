@@ -63,6 +63,13 @@ test.each(cases)("%s fails when it can't read %s", async (job, table) => {
   expect(r.error).toMatch(/connection lost/);
 });
 
+test("a league past its freeze date reports an unreadable picks table too", async () => {
+  jest.useFakeTimers({ now: new Date("2026-12-29T12:00:00Z"), doNotFake: ["setTimeout", "clearTimeout", "setImmediate", "nextTick", "queueMicrotask"] });
+  try {
+    expect((await run("update-events", "picks")).error).toMatch(/Golf picks read failed/);
+  } finally { jest.useRealTimers(); }
+});
+
 test.each(JOBS)("%s still skips quietly when there is no active season", async (job) => {
   expect(await run(job, null, { season: null })).toMatchObject({ code: 200, logged: [[job, true]], scoreWrites: [] });
 });

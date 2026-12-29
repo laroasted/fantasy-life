@@ -769,7 +769,8 @@ module.exports = async function handler(req, res) {
       // from the same data that set the (now frozen) bonus. Without this,
       // a league that froze before this sync existed (Golf, Aug 31) would
       // never get rows for the majors it already scored.
-      var { data: frozenPicks } = await supabase.from('picks').select('id, member_id, pick').eq('season_year', seasonYear).eq('category', league);
+      var { data: frozenPicks, error: frozenErr } = await supabase.from('picks').select('id, member_id, pick').eq('season_year', seasonYear).eq('category', league);
+      if (frozenErr) { results[league] = picksReadFailed(frozenErr); continue; }
       if (frozenPicks && frozenPicks.length > 0) {
         var frozenBonus = await fetchBonusData(league, seasonYear, majorWindow);
         await syncEventRows(supabase, league, frozenPicks, frozenBonus.events, locks, memberNameById);
