@@ -3,8 +3,8 @@
  */
 // Settings → Push Test's "Game-day test" (api/push.js ?action=test-member
 // with kind "game-day"): builds today's game-day pushes for everyone as a dry
-// run, then sends the chosen member their own push for real, or a short note
-// when they have none today.
+// run, then sends the chosen member their own push for real. On a day none of
+// their picks play it sends nothing, like the real run, and says why.
 
 const OLD_ENV = { SUPABASE_SERVICE_KEY: process.env.SUPABASE_SERVICE_KEY };
 process.env.SUPABASE_SERVICE_KEY = "test-service-key";
@@ -70,25 +70,35 @@ test("sends the member their real game-day lines from a dry run of everyone", as
   expect(sendPushToMember.mock.calls[0][1]).toBe("duke");
   expect(sendPushToMember.mock.calls[0][2]).toEqual({ title: PUSH.title, body: PUSH.body, url: PUSH.url });
   expect(res.body.sent).toBe(1);
-  expect(res.body.gameDay).toEqual({ title: PUSH.title, body: PUSH.body, hasGames: true, members: 2, failedReads: ["NHL"], skipped: null });
+  expect(res.body.gameDay).toEqual({ hasGames: true, title: PUSH.title, body: PUSH.body, members: 2, failedReads: ["NHL"], skipped: null });
 });
 
-test("sends a short note when none of the member's picks play today", async () => {
+test("sends nothing when none of the member's picks play today", async () => {
   runGameDay.mockImplementation(async () => ({ ok: true, sent: 0, failed: 0, pushes: [{ memberId: "other", title: "t", body: "b", url: "/" }], failedReads: [] }));
   const res = await call({ memberId: "duke", kind: "game-day" });
   expect(res.statusCode).toBe(200);
-  const payload = sendPushToMember.mock.calls[0][2];
-  expect(payload.title).toBe("Game-day test");
-  expect(payload.body).toBe("No game-day push for you today: none of your picks play today.");
+  expect(sendPushToMember).not.toHaveBeenCalled();
+  expect(res.body.sent).toBe(0);
   expect(res.body.gameDay.hasGames).toBe(false);
   expect(res.body.gameDay.members).toBe(1);
+  expect(res.body.gameDay.reason).toBe("none of this member's picks play today");
 });
 
-test("names a skipped run in the note", async () => {
+test("an unread league with no push for the member sends nothing and names the league", async () => {
+  runGameDay.mockImplementation(async () => ({ ok: true, sent: 0, failed: 0, pushes: [], failedReads: ["NHL"], skipped: "no_games_today" }));
+  const res = await call({ memberId: "duke", kind: "game-day" });
+  expect(res.statusCode).toBe(200);
+  expect(sendPushToMember).not.toHaveBeenCalled();
+  expect(res.body.gameDay.reason).toBe("none of this member's picks play today in the leagues that could be read (couldn't read NHL)");
+  expect(res.body.gameDay.failedReads).toEqual(["NHL"]);
+});
+
+test("a skipped run sends nothing and says why", async () => {
   runGameDay.mockImplementation(async () => ({ ok: true, sent: 0, failed: 0, pushes: [], failedReads: [], skipped: "offseason" }));
   const res = await call({ memberId: "duke", kind: "game-day" });
-  expect(sendPushToMember.mock.calls[0][2].body).toBe("No game-day push for you today: the season is between fantasy years.");
+  expect(sendPushToMember).not.toHaveBeenCalled();
   expect(res.body.gameDay.skipped).toBe("offseason");
+  expect(res.body.gameDay.reason).toBe("the season is between fantasy years");
 });
 
 test("a failed read of every league is a 500 with the reason, and sends nothing", async () => {

@@ -495,15 +495,10 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
  // One line on what today's game-day run would do, under the member's row.
  function gameDaySummary(gd) {
   if (!gd) return "";
-  var parts = [];
-  if (gd.skipped && gd.skipped !== "no_games_today") {
-   parts.push("Today's run sends nothing: " + gd.body.replace(/^No game-day push for you today: /, "").replace(/\.$/, ""));
-  } else {
-   parts.push("Today's run reaches " + gd.members + " member" + (gd.members === 1 ? "" : "s"));
-  }
-  if (gd.failedReads && gd.failedReads.length) parts.push("couldn't read " + gd.failedReads.join(", "));
-  var head = parts.join("; ") + ".";
-  return gd.hasGames ? head + " Pushed: \u201c" + gd.title + "\u201d " + gd.body : head + " This member gets no game-day push today, so a short note went out instead.";
+  if (!gd.hasGames) return "Nothing sent: " + gd.reason + ".";
+  var head = "Today's run reaches " + gd.members + " member" + (gd.members === 1 ? "" : "s");
+  if (gd.failedReads && gd.failedReads.length) head += "; couldn't read " + gd.failedReads.join(", ");
+  return head + ". Pushed: \u201c" + gd.title + "\u201d " + gd.body;
  }
 
  // ─── Add a detail row ───
@@ -1669,8 +1664,8 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
       confirming push actually reaches someone before relying on it during a live draft or a
       real score update. "No active subscription" means that member hasn't enabled push (or
       enabled it on a different device than the one you're checking). "Game-day test" sends
-      that member today's 11am game-day push now, with their real lines, and shows what
-      today's run would do for everyone.
+      that member today's 11am game-day push now, with their real lines. On a day none of
+      their picks play it sends nothing, the same as the 11am run, and says why here.
      </p>
      <div style={{ display: "flex", flexDirection: "column", gap: space.sm }}>
       {members.map(function (m) {
@@ -1708,7 +1703,7 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
         </div>
         {gdStatus && gdStatus !== "sending" && (
          <div style={{ marginTop: space.xs, fontSize: 11, color: theme.dim, lineHeight: 1.4 }}>
-          {"Game-day test: " + gdStatus + (gd ? ". " + gameDaySummary(gd) : "")}
+          {"Game-day test: " + (gd && !gd.hasGames ? gameDaySummary(gd) : gdStatus + (gd ? ". " + gameDaySummary(gd) : ""))}
          </div>
         )}
         </div>

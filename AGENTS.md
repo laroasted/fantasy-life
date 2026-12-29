@@ -564,8 +564,10 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   bearer and `{ "dryRun": true }`, or Settings → Push Test → "Game-day
   test" (`?action=test-member` with `kind: "game-day"`, commissioner
   session): a dry run for everyone, then that member's own push sent for
-  real (or a short note when they get none), plus a summary of members
-  reached and leagues that couldn't be read. Also not logged.
+  real, plus a summary of members reached and leagues that couldn't be
+  read. Like the real run, it sends nothing on a day none of the member's
+  picks play (no "no games" or "couldn't read" push); the Settings row says
+  why instead. Also not logged.
 - **Shared pick matching** (`api/_lib/pickMatch.js`): the team and athlete
   matchers used by `update-sports.js` (pro teams), `update-college.js`
   (college teams, exported as `matchCollegeTeam`/`COLLEGE_NAME_ALIASES`)

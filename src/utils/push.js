@@ -101,8 +101,8 @@ export async function notifyTurn() {
 * that from them the way a background push-infra failure elsewhere
 * should stay invisible to an ordinary visitor.
 */
-// kind "game-day" sends the member today's game-day push (or a note that
-// none of their picks play) and adds a gameDay summary of today's run.
+// kind "game-day" sends the member today's game-day push, or nothing on a
+// day none of their picks play, and adds a gameDay summary of today's run.
 export async function sendTestPush(memberId, kind) {
   try {
     const { data: { session } } = await supabase.auth.getSession();

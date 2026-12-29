@@ -181,15 +181,16 @@ async function handleTestMember(req, res, supabase) {
 // The Push Test tab's "Game-day test": builds today's game-day pushes for
 // everyone without sending them (the same reads the 11am run makes), then
 // sends this member their own push for real, so the commissioner sees the
-// exact lines on the device. When none of the member's picks play today it
-// sends a short note instead, since the real run would send them nothing.
-// The reply's gameDay summary says how many members today's run would
-// reach and which leagues couldn't be read. Not logged in cron_runs.
+// exact lines on the device. Like the real run, it sends nothing on a day
+// none of the member's picks play: no "no games" note, no push about a
+// schedule that couldn't be read. The reply's gameDay summary says why
+// nothing went out, how many members today's run would reach and which
+// leagues couldn't be read, for the Settings row only. Not logged in
+// cron_runs.
 const GAME_DAY_SKIP_TEXT = {
   no_active_season: 'there is no active season',
   offseason: 'the season is between fantasy years',
   no_subscription: 'nobody has push turned on',
-  no_games_today: 'no one\'s picks play today',
 };
 
 async function handleTestMemberGameDay(req, res, supabase, memberId) {
@@ -200,22 +201,28 @@ async function handleTestMemberGameDay(req, res, supabase, memberId) {
     console.error('game-day test failed:', err.message);
     return res.status(500).json({ error: 'Game-day test failed', detail: err.message });
   }
-  const mine = (preview.pushes || []).find((p) => p.memberId === memberId) || null;
-  const reason = preview.skipped ? GAME_DAY_SKIP_TEXT[preview.skipped] || preview.skipped : 'none of your picks play today';
-  const payload = mine
-    ? { title: mine.title, body: mine.body, url: mine.url }
-    : { title: 'Game-day test', body: `No game-day push for you today: ${reason}.`, url: '/?tab=scoreboard' };
-  const result = await sendPushToMember(supabase, memberId, payload);
-  return res.status(200).json(Object.assign({}, result, {
-    gameDay: {
-      title: payload.title,
-      body: payload.body,
-      hasGames: !!mine,
-      members: (preview.pushes || []).length,
-      failedReads: preview.failedReads || [],
-      skipped: preview.skipped || null,
-    },
-  }));
+  const pushes = preview.pushes || [];
+  const failedReads = preview.failedReads || [];
+  const mine = pushes.find((p) => p.memberId === memberId) || null;
+  const summary = {
+    hasGames: !!mine,
+    title: mine ? mine.title : null,
+    body: mine ? mine.body : null,
+    members: pushes.length,
+    failedReads,
+    skipped: preview.skipped || null,
+  };
+  if (!mine) {
+    let reason = GAME_DAY_SKIP_TEXT[preview.skipped];
+    if (!reason) {
+      reason = failedReads.length
+        ? `none of this member's picks play today in the leagues that could be read (couldn't read ${failedReads.join(', ')})`
+        : "none of this member's picks play today";
+    }
+    return res.status(200).json({ sent: 0, failed: 0, gameDay: Object.assign(summary, { reason }) });
+  }
+  const result = await sendPushToMember(supabase, memberId, { title: mine.title, body: mine.body, url: mine.url });
+  return res.status(200).json(Object.assign({}, result, { gameDay: summary }));
 }
 
 // True when the caller's own session belongs to a commissioner. Otherwise
