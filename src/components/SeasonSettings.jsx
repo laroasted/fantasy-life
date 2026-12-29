@@ -185,6 +185,8 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
  // rest of this component's non-persisted UI state; nothing here is
  // saved with the season.
  var _n = useState({}), testPushStatus = _n[0], setTestPushStatus = _n[1];
+ // Push tab: what the last game-day test found, per member (see handleSendTestPush).
+ var _gdt = useState({}), gameDayTest = _gdt[0], setGameDayTest = _gdt[1];
  // Set whenever an onSave() call below rejects — App.jsx's
  // handleSettingsSave throws when the Supabase write itself failed
  // (network blip, RLS hiccup), as opposed to the commissioner-access
@@ -453,9 +455,15 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
  }
 
  // ─── Push tab: send one test push to a single member ───
- async function handleSendTestPush(memberId) {
-  setTestPushStatus(function (prev) { return Object.assign({}, prev, { [memberId]: "sending" }); });
-  var result = await sendTestPush(memberId);
+ // kind "game-day" sends that member today's game-day push for real (the
+ // same lines the 11am run would send) and keeps a summary of today's run.
+ async function handleSendTestPush(memberId, kind) {
+  var key = kind ? memberId + ":" + kind : memberId;
+  setTestPushStatus(function (prev) { return Object.assign({}, prev, { [key]: "sending" }); });
+  var result = await sendTestPush(memberId, kind);
+  if (kind === "game-day") {
+   setGameDayTest(function (prev) { return Object.assign({}, prev, { [memberId]: result.ok ? result.gameDay : null }); });
+  }
   var label;
   if (!result.ok) {
    label = result.reason === "not_signed_in" ? "Not signed in" : "Failed: " + result.reason;
@@ -481,7 +489,16 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
   } else {
    label = "No active subscription for this member";
   }
-  setTestPushStatus(function (prev) { return Object.assign({}, prev, { [memberId]: label }); });
+  setTestPushStatus(function (prev) { return Object.assign({}, prev, { [key]: label }); });
+ }
+
+ // One line on what today's game-day run would do, under the member's row.
+ function gameDaySummary(gd) {
+  if (!gd) return "";
+  if (!gd.hasGames) return "Nothing sent: " + gd.reason + ".";
+  var head = "Today's run reaches " + gd.members + " member" + (gd.members === 1 ? "" : "s");
+  if (gd.failedReads && gd.failedReads.length) head += "; couldn't read " + gd.failedReads.join(", ");
+  return head + ". Pushed: \u201c" + gd.title + "\u201d " + gd.body;
  }
 
  // ─── Add a detail row ───
@@ -1646,17 +1663,21 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
       Send a one-off test notification straight to a member's own device(s) — useful for
       confirming push actually reaches someone before relying on it during a live draft or a
       real score update. "No active subscription" means that member hasn't enabled push (or
-      enabled it on a different device than the one you're checking).
+      enabled it on a different device than the one you're checking). "Game-day test" sends
+      that member today's 11am game-day push now, with their real lines. On a day none of
+      their picks play it sends nothing, the same as the 11am run, and says why here.
      </p>
      <div style={{ display: "flex", flexDirection: "column", gap: space.sm }}>
       {members.map(function (m) {
        var status = testPushStatus[m.id];
+       var gdStatus = testPushStatus[m.id + ":game-day"];
+       var gd = gameDayTest[m.id];
        return (
         <div key={m.id} style={{
          padding: `${space.sm}px ${space.md}px`, borderRadius: 8, background: "rgba(51,65,85,0.2)",
          border: "1px solid " + theme.bdr,
-         display: "flex", justifyContent: "space-between", alignItems: "center", gap: space.sm,
         }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: space.sm }}>
          <div style={{ display: "flex", alignItems: "center", gap: space.sm, minWidth: 0 }}>
           <span style={{ fontWeight: 700, fontSize: typeScale.base, color: MEMBER_COLORS[m.id] || theme.txt }}>
            {m.name}
@@ -1673,6 +1694,18 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
            cursor: status === "sending" ? "default" : "pointer" }}>
           {status === "sending" ? "Sending…" : "Send test push"}
          </button>
+         <button onClick={function () { handleSendTestPush(m.id, "game-day"); }} disabled={gdStatus === "sending"}
+          style={{ ...buttonStyle(theme.srf), border: "1px solid " + theme.bdr, fontSize: 11,
+           padding: `${space.sm}px ${space.sm}px`, flexShrink: 0, opacity: gdStatus === "sending" ? 0.6 : 1,
+           cursor: gdStatus === "sending" ? "default" : "pointer" }}>
+          {gdStatus === "sending" ? "Checking…" : "Game-day test"}
+         </button>
+        </div>
+        {gdStatus && gdStatus !== "sending" && (
+         <div style={{ marginTop: space.xs, fontSize: 11, color: theme.dim, lineHeight: 1.4 }}>
+          {"Game-day test: " + (gd && !gd.hasGames ? gameDaySummary(gd) : gdStatus + (gd ? ". " + gameDaySummary(gd) : ""))}
+         </div>
+        )}
         </div>
        );
       })}
