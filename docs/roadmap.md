@@ -9,23 +9,20 @@ its status. Confidence levels are given where a claim is an estimate.
 |---|------|------|--------|
 | 1 | Reload the scoreboard after resume / realtime reconnect | Reliability | ✅ Done (#112) |
 | 2 | Entertainment cron: fail safe, add timeouts, then speed up; cap OMDb use from manual Refresh | Reliability + perf | ✅ Done (#113, #120, #124) |
-| 3 | Cron run log + commissioner Health panel + failure alerts | Automation | ✅ Done (#121) · run phase28 SQL |
+| 3 | Cron run log + commissioner Health panel + failure alerts | Automation | ✅ Done (#121) |
 | 4 | Load archived seasons on demand | Perf | ✅ Done (#118) |
 | 5 | CI that runs tests, plus scoring-engine tests | Reliability | ✅ Done (#116) |
-| 6 | Store external IDs on picks (stop re-matching by name) | Correctness | ✅ Done (#117, #125, #126) · run phase26 SQL |
-| 7 | One-round-trip season query | Perf | ✅ Done (#114) · run phase27 SQL |
+| 6 | Store external IDs on picks (stop re-matching by name) | Correctness | ✅ Done (#117, #125, #126) |
+| 7 | One-round-trip season query | Perf | ✅ Done (#114) |
 | 8 | Monday morning digest push | Product | ✅ Done (#115) · first send Mon Dec 14 |
 | 9 | "What do I need?" (Path to 1st) on the Scoreboard | Product | ✅ Built |
 | — | Backlog: smaller perf items, cleanup, product ideas | Mixed | Backlog |
 
 Each item is built in its own Claude Code session and PR. Migrations:
-phase26 (6a), phase27 (7) and phase28 (3) have merged and must be run by
-hand in the Supabase SQL editor; each file is idempotent and the code
-works without it (except phase29, a policy-only fix that makes the live
-Calendar readable: `supabase/phase29_calendar_events_public_read.sql`).
+phase26 (6a), phase27 (7) and phase28 (3). New ones are run by hand in the
+Supabase SQL editor; each file is idempotent.
 
-**SQL to run, in any order:** `supabase/phase26_pick_external_ids.sql`,
-`supabase/phase27_season_payload_rpc.sql`, `supabase/phase28_cron_runs.sql`.
+**SQL to run:** none. Phases 26-30 are live (checked 2026-12-29).
 
 **Check after deploy:** item 8's schedule is the first in `vercel.json`
 with a query string in `path` (`/api/push?action=weekly-digest`). If the
@@ -259,14 +256,11 @@ must fit under the 12-function cap (see item 3).
   only snapshotting from the scheduled run.
 
 **Maintainability**
-- Deduplicate cron helpers into `api/_lib/`: `fetchWikipediaWikitext`
-  (copies in `update-billboard.js` and `update-entertainment.js`; one
-  already exists in `api/_lib/fantasyYear.js`), `fetchTeamPostseasonGames`
-  (in both `update-sports.js` and `update-college.js`), and the shared
-  cron preamble (auth, client, active season). The pro and college team
-  matchers and the strict athlete matcher moved to `api/_lib/pickMatch.js`
-  with the game-day push. This frees no Vercel function slot
-  (`api/_lib` doesn't count toward the cap).
+- ✅ Cron helpers shared in `api/_lib/` (see "Shared cron code" in
+  `AGENTS.md`).
+- Each cron still reads the active season itself, and a failed read there is
+  reported as "No active season found" with a 200, so Health shows it as a
+  success. Return a 500 instead.
 - Trim change-history prose from code comments (`App.jsx` is 1,674 lines);
   keep the "why", move PR history to commit messages.
 - Plan for the Vercel 12-function cap: consolidate further or upgrade.
@@ -279,7 +273,7 @@ must fit under the 12-function cap (see item 3).
   archived seasons.
 - ✅ "What do I need?" view (Path to 1st): see `docs/projections-feature-plan.md`.
 - ✅ New seasons get a Calendar at the draft, and film dates stay current
-  (`api/_lib/calendarSync.js`; run `supabase/phase30_calendar_sync.sql`).
+  (`api/_lib/calendarSync.js`).
 - Confirm sports dates from ESPN, which would replace the "TBD" rows. Check
   first how far ahead ESPN lists each event.
 - ✅ MLS scoring follows the league's 2027 calendar change

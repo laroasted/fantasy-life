@@ -28,10 +28,10 @@
 // duplicate schedule delivery would send a second copy that day.
 
 const { sendPushToMember } = require('./push');
+const { LEAGUE_TIME_ZONE: GAME_DAY_TIME_ZONE, localDateString } = require('./dates');
 const { selectPicks } = require('./externalIds');
 const { resolveTeamForPick, resolveCollegeTeamById, matchCollegeTeam, matchAthleteStrict } = require('./pickMatch');
 
-const GAME_DAY_TIME_ZONE = 'America/New_York';
 const ESPN = 'https://site.api.espn.com/apis/site/v2/sports';
 const MAX_LINES = 4;
 
@@ -46,11 +46,6 @@ const TEAM_LEAGUES = {
   NCAAF: { sport: 'football', league: 'college-football', college: true, scoreboardParams: '&groups=80&limit=300' },
   NCAAB: { sport: 'basketball', league: 'mens-college-basketball', college: true, scoreboardParams: '&groups=50&limit=400' },
 };
-
-// "YYYY-MM-DD" for `date` as seen in `timeZone`.
-function localDateString(date, timeZone = GAME_DAY_TIME_ZONE) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
-}
 
 function startTimeText(iso, timeZone = GAME_DAY_TIME_ZONE) {
   const d = new Date(iso);

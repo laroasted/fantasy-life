@@ -19,13 +19,13 @@
 // seem to support. Callers now hit /api/push?action=subscribe,
 // ?action=unsubscribe, ?action=test.
 const { createClient } = require('@supabase/supabase-js');
+const { SUPABASE_URL } = require('./_lib/supabase');
 const { sendPushToAllSubscribers, sendPushToMember, isAllowedPushEndpoint } = require('./_lib/push');
 const { runWeeklyDigest } = require('./_lib/weeklyDigest');
 const { runGameDay } = require('./_lib/gameDay');
 const { runCalendarSync } = require('./_lib/calendarSync');
 const { withRunLog, notifyCommissioners } = require('./_lib/cronRuns');
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
 // Same publishable/anon key storage.js ships to every visitor's browser
 // bundle — safe to hold here too, since it's not a secret. Used only to

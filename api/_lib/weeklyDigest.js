@@ -18,6 +18,7 @@
 // tail between the Oscars and the next draft looks exactly like that).
 
 const { sendPushToMember } = require('./push');
+const { localDateString, addDays, ordinal } = require('./dates');
 
 // Mirrors CATEGORY_ORDER in src/constants/categories.js. Scoreboard.jsx's
 // overallStandings only sums categories in that list, so this does too.
@@ -28,7 +29,6 @@ const CATEGORY_ORDER = [
   'Country', 'Stock',
 ];
 
-const DIGEST_TIME_ZONE = 'America/New_York';
 
 // Exact mirror of withRanks() in src/components/Scoreboard.jsx:
 // competition ranking, so tied scores share a rank and the next distinct
@@ -79,17 +79,6 @@ function pickBiggestMover(movers) {
   return best;
 }
 
-function ordinal(n) {
-  const mod100 = n % 100;
-  if (mod100 >= 11 && mod100 <= 13) return `${n}th`;
-  switch (n % 10) {
-    case 1: return `${n}st`;
-    case 2: return `${n}nd`;
-    case 3: return `${n}rd`;
-    default: return `${n}th`;
-  }
-}
-
 // One decimal at most, trailing ".0" dropped, explicit sign.
 function signedPts(n) {
   const r = Math.round(n * 10) / 10;
@@ -99,17 +88,6 @@ function signedPts(n) {
 
 function isPaywalled(paywalls, memberId) {
   return !!(memberId && paywalls && paywalls[memberId] && paywalls[memberId].enabled);
-}
-
-// "YYYY-MM-DD" for `date` as seen in `timeZone`.
-function localDateString(date, timeZone = DIGEST_TIME_ZONE) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
-}
-
-function addDays(dateStr, days) {
-  const d = new Date(`${dateStr}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
 }
 
 function weekdayShort(dateStr) {

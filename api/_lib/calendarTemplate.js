@@ -7,9 +7,10 @@
 // the real 2026 dates in src/cron/calendarSync.test.js. Everything except the
 // draft and the market close is marked TBD until a real date replaces it.
 
+const { addDays, ordinal } = require('./dates');
+
 const DAY_MS = 86400000;
 const iso = (d) => d.toISOString().slice(0, 10);
-const addDays = (dateStr, n) => iso(new Date(Date.parse(dateStr + 'T00:00:00Z') + n * DAY_MS));
 
 const SUN = 0, MON = 1, TUE = 2, THU = 4, FRI = 5, SAT = 6;
 
@@ -26,10 +27,6 @@ function lastWeekdayOfYear(year) {
   let d = year + '-12-31';
   while ([0, 6].includes(new Date(d + 'T00:00:00Z').getUTCDay())) d = addDays(d, -1);
   return d;
-}
-function ordinal(n) {
-  const t = n % 100 > 10 && n % 100 < 14 ? 'th' : { 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th';
-  return n + t;
 }
 function roman(n) {
   return [[50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']]
@@ -121,4 +118,4 @@ function seasonTemplate(y, draftDate) {
     }));
 }
 
-module.exports = { seasonTemplate, addDays };
+module.exports = { seasonTemplate };

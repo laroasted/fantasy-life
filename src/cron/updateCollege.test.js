@@ -14,7 +14,6 @@ const {
   isExactCollegeMatch,
   NAME_ALIASES,
   parseRanks,
-  assignBasePointsWithTiebreaker,
   NCAAF_ROUNDS,
   NCAAB_ROUNDS,
   classifyRound,
@@ -24,6 +23,8 @@ const {
   fetchESPNTeams,
   buildCollegeRoundRows,
 } = college;
+const { assignRankPoints } = require('../../api/_lib/scoring');
+const assignBasePointsWithTiebreaker = (rows, n) => assignRankPoints(rows, n, { metricKey: 'apPoints' });
 
 const apRankings = require('./fixtures/espn-ncaaf-ap-rankings.json');
 const dukePostseason = require('./fixtures/espn-ncaab-duke-postseason.json');

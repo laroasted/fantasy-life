@@ -103,15 +103,14 @@
  *   and never re-imported (excludedFilmTitles).
  */
 
-const { createClient } = require('@supabase/supabase-js');
+const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
-const { resolveFantasyYearEnd, parseInfoboxDate } = require('../_lib/fantasyYear');
+const { resolveFantasyYearEnd, parseInfoboxDate, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
+const { extractCategoryBlock } = require('../_lib/awardPages');
 const { applyRowLocks } = require('../_lib/rowLocks');
 const { selectPicks, storedIdFor, namesAgree, createBackfiller } = require('../_lib/externalIds');
 const { TRIGGER_HEADER } = require('../_lib/cronRuns');
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const TMDB_API_KEY = process.env.TMDB_API_KEY;
 const OMDB_API_KEY = process.env.OMDB_API_KEY;
 const TMDB_BASE = 'https://api.themoviedb.org/3';
@@ -339,33 +338,6 @@ const NON_FILM_PATTERNS = [
   /:\s*a look back\b/i,
 ];
  
-/**
- * Assigns base points with split/average tiebreaker logic.
- * Input array must already be sorted descending by totalScore before calling.
- */
-function assignBasePointsWithTiebreaker(rankings, totalMembers) {
-  var n = rankings.length;
-  var i = 0;
-  while (i < n) {
-    var j = i;
-    while (j < n && rankings[j].totalScore === rankings[i].totalScore) j++;
-    var pointSum = 0;
-    for (var p = i; p < j; p++) pointSum += (totalMembers - p);
-    var avgPoints = Math.round((pointSum / (j - i)) * 100) / 100;
-    for (var p = i; p < j; p++) {
-      rankings[p].base = avgPoints;
-      rankings[p].rank = i + 1;
-    }
-    i = j;
-  }
-  return rankings;
-}
- 
-function isFieldLocked(locks, category, ownerName, field) {
-  if (!locks) return false;
-  return !!locks[category + '|' + ownerName + '|' + field];
-}
-
 // ═══════════════════════════════════════════════════════════════════════
 // OSCAR BONUS — resolved from the Academy Awards' own Wikipedia article.
 // See the 2026-11 changelog above for why Wikipedia (not Wikidata) and why
@@ -382,51 +354,6 @@ const OSCAR_CATEGORIES = {
     { label: 'Best Supporting Actress', keywords: ['actress in a supporting role'], winTier: 7, nomTier: 2 },
   ],
 };
-
-async function fetchWikipediaWikitext(title) {
-  try {
-    var url = 'https://en.wikipedia.org/w/api.php?action=parse&page=' + encodeURIComponent(title) + '&prop=wikitext&format=json&redirects=1';
-    var res = await fetch(url, { headers: { 'User-Agent': 'FantasyLifeHub/1.0 (private league scoring tool)' }, signal: AbortSignal.timeout(10000) });
-    if (!res.ok) return null;
-    var data = await res.json();
-    if (data.error) return null;
-    return (data.parse && data.parse.wikitext && data.parse.wikitext['*']) || null;
-  } catch (err) { console.error('  Wikipedia fetch failed for "' + title + '":', err.message); return null; }
-}
-
-// FIX (2026-11, Codex review on PR #55): categories on these ceremony
-// pages are NOT ==heading== sections — verified live against the 97th
-// Academy Awards article's real wikitext. Each category is a
-// `{{Award category|color|[[Real Name|Display Name]]}}` template marker
-// inside a wikitable (two categories per row, `|-` separating rows), e.g.:
-//   | {{Award category|#F9EFAA|[[Academy Award for Best Actor|Best Actor in a Leading Role]]}}
-//   * '''[[Adrien Brody]] – ''[[The Brutalist]]'' as László Tóth ‡'''
-//   ** [[Timothée Chalamet]] – ''[[A Complete Unknown]]'' as [[Bob Dylan]]
-//   ** ...
-// Matches the keyword against the marker line itself (its target or
-// display text, either way) rather than a heading, and the block runs
-// until the next marker, the next table row, or the next real heading.
-function extractCategoryBlock(wikitext, categoryKeywords) {
-  var lines = wikitext.split('\n');
-  var markerRegex = /\{\{Award category\|/i;
-  var startIdx = -1;
-  for (var i = 0; i < lines.length; i++) {
-    if (markerRegex.test(lines[i])) {
-      var lower = lines[i].toLowerCase();
-      if (categoryKeywords.some(function (k) { return lower.includes(k); })) { startIdx = i; break; }
-    }
-  }
-  if (startIdx === -1) return null;
-  var buffer = [];
-  for (var j = startIdx + 1; j < lines.length; j++) {
-    var line = lines[j];
-    if (markerRegex.test(line)) break;   // next category's marker
-    if (/^\s*\|-/.test(line)) break;     // table row separator
-    if (/^={2,4}/.test(line)) break;     // next real heading
-    buffer.push(line);
-  }
-  return buffer.length > 0 ? buffer.join('\n') : null;
-}
 
 // One acting entry line, `[[Person]] – ''[[Film]]'' as Role`, as the person's
 // names (link target and shown text) and the film. Only the text before the
@@ -533,16 +460,14 @@ async function settlePriorSeasonOscars(supabase, activeYear, memberNameById, sco
       if (isFieldLocked(prevLocks, category, own, 'bonus')) { console.log('  ' + prevYear + ' ' + own + ': Oscar bonus locked, skipping'); continue; }
       var oldBonus = Number(pp.bonus) || 0;
       if (oldBonus === entry.tier) continue;
-      var q = supabase.from('picks').update({ bonus: entry.tier, bonus_note: entry.label || null }).eq('id', pp.id);
-      q = pp.bonus === null || pp.bonus === undefined ? q.is('bonus', null) : q.eq('bonus', pp.bonus);
-      var { data: rows, error } = await q.select('id');
-      if (error || !rows || rows.length === 0) continue; // failed or a concurrent run already applied it
+      var write = await updatePickScore(supabase, pp.id, { bonus: entry.tier, bonus_note: entry.label || null }, { bonus: pp.bonus });
+      if (!write.ok) continue; // failed, or a concurrent run already applied it
       updated++;
       scoreEvents.push({
         season_year: prevYear,
         member_id: pp.member_id,
         category: category,
-        delta: Math.round((entry.tier - oldBonus) * 10) / 10,
+        delta: scoreDelta({ bonus: oldBonus }, { bonus: entry.tier }),
         cause: pp.pick + ' — ' + (entry.label || 'Oscar credit removed'),
         source: 'update-entertainment',
       });
@@ -870,13 +795,10 @@ function formatDate(isoDate) {
 }
  
 async function handler(req, res) {
-  var authHeader = req.headers['authorization'], cronSecret = process.env.CRON_SECRET;
-  if (!cronSecret || authHeader !== 'Bearer ' + cronSecret) return res.status(401).json({ error: 'Unauthorized' });
-  if (!SUPABASE_SERVICE_KEY) return res.status(500).json({ error: 'Missing SUPABASE_SERVICE_KEY' });
+  var supabase = startCron(req, res);
+  if (!supabase) return undefined;
   if (!TMDB_API_KEY) return res.status(500).json({ error: 'Missing TMDB_API_KEY' });
   if (!OMDB_API_KEY) return res.status(500).json({ error: 'Missing OMDB_API_KEY' });
- 
-  var supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
   console.log('  Fantasy Life — Updating Actor/Actress Box Office...\n');
  
   var { data: season } = await supabase.from('seasons').select('year, locks, fy_start, fy_end').eq('status', 'active').single();
@@ -891,9 +813,7 @@ async function handler(req, res) {
  
   console.log('  Fantasy Year window: ' + FY_START + ' → ' + FY_END + '\n');
  
-  var { data: membersArr } = await supabase.from('members').select('id, name');
-  var memberNameById = {};
-  (membersArr || []).forEach(function(m) { memberNameById[m.id] = m.name; });
+  var memberNameById = await loadMemberNames(supabase);
  
   var results = {};
   // Collected across both categories, then batch-written once at the end
@@ -1237,7 +1157,7 @@ async function handler(req, res) {
     }
 
     rankings.sort(function(a, b) { return b.totalScore - a.totalScore; });
-    rankings = assignBasePointsWithTiebreaker(rankings, picks.length);
+    rankings = assignRankPoints(rankings, picks.length, { metricKey: 'totalScore', pointsKey: 'base' });
  
     var updated = 0;
     for (var r of rankings) {
@@ -1267,28 +1187,17 @@ async function handler(req, res) {
         // there's nothing to log a delta for).
         var newBaseVal, newBonusVal, writeFailed = false;
         if (Object.keys(updateObj).length > 0) {
-          // Optimistic concurrency on whichever of base/bonus this cycle
-          // writes — same fix, same reasoning as update-sports.js's
-          // identical comment: without conditioning on the pre-update
-          // value just read (matchingPick.base/bonus), two near-
-          // simultaneous invocations of this cron (the scheduled weekly
-          // run and a visitor's manual Refresh via api/refresh-all.js, or
-          // a retried Vercel cron trigger) both push their own
-          // score_events row for the same real change. A lost race is
-          // folded into the existing `writeFailed` path below — it
-          // already means "nothing changed from this invocation's own
-          // perspective," which is exactly right here too: a concurrent
-          // run already applied it, so this one must not record it again.
-          var updateQuery = supabase.from('picks').update(updateObj).eq('id', matchingPick.id);
-          if (!baseLocked) updateQuery = updateQuery.eq('base', matchingPick.base);
-          if (bonusWritable) updateQuery = matchingPick.bonus == null ? updateQuery.is('bonus', null) : updateQuery.eq('bonus', matchingPick.bonus);
-          var { data: updatedPickRows, error } = await updateQuery.select('id');
-          if (!error && updatedPickRows && updatedPickRows.length > 0) {
+          var expected = {};
+          if (!baseLocked) expected.base = matchingPick.base;
+          if (bonusWritable) expected.bonus = matchingPick.bonus;
+          var write = await updatePickScore(supabase, matchingPick.id, updateObj, expected);
+          if (write.ok) {
             updated++;
             newBaseVal = baseLocked ? (Number(matchingPick.base) || 0) : (Number(r.base) || 0);
             newBonusVal = bonusWritable ? bonusEntry.tier : (Number(matchingPick.bonus) || 0);
           } else {
-            if (!error) console.log('    ' + own + ': base/bonus changed under us (a concurrent run already applied this) — skipping duplicate score event');
+            if (write.error) console.error('    Failed to update ' + own + ':', write.error.message);
+            else console.log('    ' + own + ': a concurrent run already applied this, skipping');
             writeFailed = true;
             newBaseVal = Number(matchingPick.base) || 0;
             newBonusVal = Number(matchingPick.bonus) || 0;
@@ -1307,9 +1216,7 @@ async function handler(req, res) {
         // inline in the same per-pick loop). Now accounts for a bonus
         // change too, not just base.
         if (!writeFailed) {
-          var oldTotal = (Number(matchingPick.base) || 0) + (Number(matchingPick.bonus) || 0);
-          var newTotal = newBaseVal + newBonusVal;
-          var delta = Math.round((newTotal - oldTotal) * 10) / 10;
+          var delta = scoreDelta(matchingPick, { base: newBaseVal, bonus: newBonusVal });
           if (delta !== 0) {
             var causeParts = [];
             if (!baseLocked) causeParts.push((Math.round((r.totalScore || 0) * 100) / 100) + ' pts' +
@@ -1356,7 +1263,6 @@ module.exports.isLikelyNoise = isLikelyNoise;
 module.exports.excludedFilmTitles = excludedFilmTitles;
 module.exports.resolveFilmValue = resolveFilmValue;
 module.exports.cachedRTFor = cachedRTFor;
-module.exports.assignBasePointsWithTiebreaker = assignBasePointsWithTiebreaker;
 module.exports.mapWithConcurrency = mapWithConcurrency;
 module.exports.resolvePerson = resolvePerson;
 module.exports.computeOscarCategoryResults = computeOscarCategoryResults;

@@ -86,14 +86,14 @@
 *   game, never a best-of-N series).
 */
 
-const { createClient } = require('@supabase/supabase-js');
+const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, isActive, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
+const { syncBreakdownRows, roundsWanted, SPORT_ROUNDS } = require('../_lib/breakdownRows');
+const { classifyRound, fetchTeamScheduleEvents, parseScheduleGame } = require('../_lib/postseason');
 const { selectPicks, storedIdFor, createBackfiller } = require('../_lib/externalIds');
 // Team-name matching is shared with the game-day push (api/_lib/pickMatch.js).
 const { COLLEGE_NAME_ALIASES: NAME_ALIASES, matchCollegeTeam: matchTeam, resolveCollegeTeamById, isExactCollegeMatch } = require('../_lib/pickMatch');
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
 
 const COLLEGE_LEAGUES = {
  NCAAF: {
@@ -137,16 +137,6 @@ const NCAAB_ROUNDS = [
  { label: 'Final Four', keywords: ['final four'], loseTier: 5 },
  { label: 'National Championship', keywords: ['national championship'], winTier: 10, loseTier: 7 },
 ];
-
-// Finds the most-advanced round whose keywords appear in `text`. Checked
-// from the championship round backwards — same as update-sports.js.
-function classifyRound(text, rounds) {
- var lower = (text || '').toLowerCase();
- for (var i = rounds.length - 1; i >= 0; i--) {
-  if (rounds[i].keywords.some(function(k) { return lower.indexOf(k) !== -1; })) return { index: i, round: rounds[i] };
- }
- return null;
-}
 
 // Every team in the league (not just AP-ranked ones) — needed to resolve
 // an espnTeamId for the per-team schedule lookup below, since an unranked
@@ -193,45 +183,27 @@ async function fetchESPNTeams(sport, league) {
 // team could skip into already pays the same as the round before it), so
 // no caller needs to pass NCAAB_ROUNDS here.
 async function fetchTeamPostseasonGames(sport, league, teamId, seasonYear, rounds) {
- try {
-  var url = 'https://site.api.espn.com/apis/site/v2/sports/' + sport + '/' + league + '/teams/' + teamId + '/schedule?seasontype=3' + (seasonYear ? '&season=' + seasonYear : '');
-  var res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
-  if (!res.ok) return [];
-  var data = await res.json();
-  var events = data?.events || [];
-  var mapped = events.map(function(e) {
-   var comp = e?.competitions?.[0];
-   var statusObj = comp?.status || e?.status;
-   var completed = !!statusObj?.type?.completed;
-   var competitor = (comp?.competitors || []).find(function(c) { return String(c?.team?.id ?? c?.id) === String(teamId); });
-   var opponentCompetitor = (comp?.competitors || []).find(function(c) { return String(c?.team?.id ?? c?.id) !== String(teamId); });
-   var won = !!competitor?.winner;
-   var opponent = opponentCompetitor?.team?.displayName || opponentCompetitor?.team?.name || null;
-   var score = competitor?.score?.displayValue ?? (competitor?.score?.value != null ? String(competitor.score.value) : null);
-   var opponentScore = opponentCompetitor?.score?.displayValue ?? (opponentCompetitor?.score?.value != null ? String(opponentCompetitor.score.value) : null);
-   var notes = comp?.notes || [];
-   var noteHeadline = notes[0]?.headline || '';
-   var textParts = [e?.name, e?.shortName, e?.week?.text].concat(notes.map(function(n) { return n?.headline; })).filter(Boolean);
-   var dateMs = e?.date ? new Date(e.date).getTime() : 0;
-   return { completed: completed, won: won, opponent: opponent, score: score, opponentScore: opponentScore, text: textParts.join(' | '), noteHeadline: noteHeadline, dateMs: dateMs };
-  });
-  var completedGames = mapped.filter(function(g) { return g.completed; }).sort(function(a, b) { return a.dateMs - b.dateMs; });
-  // Bye detection (see computeNCAAFTier/buildCollegeRoundRows) — a team
-  // that skipped the CFP's First Round outright (a top-4 seed's bye)
-  // never generates a "CFP First Round" event at all, so `completedGames`
-  // alone looks identical whether this team has a bye or simply hasn't
-  // played yet: empty either way, until its own first game is completed.
-  // The tell is in the FULL schedule, completed or not — look at every
-  // event ESPN returned for this team this postseason; if the earliest
-  // one by date classifies to a later round than the first, this team
-  // skipped straight past it.
-  if (rounds && mapped.length > 0) {
-   var earliest = mapped.slice().sort(function(a, b) { return a.dateMs - b.dateMs; })[0];
-   var classified = classifyRound(earliest.text, rounds);
-   if (classified && classified.index > 0) completedGames.firstRoundBye = true;
-  }
-  return completedGames;
- } catch (err) { console.error('  Team schedule fetch failed for team ' + teamId + ':', err.message); return []; }
+ var events = await fetchTeamScheduleEvents(sport, league, teamId, '?seasontype=3' + (seasonYear ? '&season=' + seasonYear : ''));
+ // A failed read counts as "no games yet": nothing here writes a "missed it"
+ // row, so an empty list changes nothing.
+ if (!events) return [];
+ var mapped = events.map(function(e) { return parseScheduleGame(e, teamId); });
+ var completedGames = mapped.filter(function(g) { return g.completed; }).sort(function(a, b) { return a.dateMs - b.dateMs; });
+ // Bye detection (see computeNCAAFTier/buildCollegeRoundRows) — a team
+ // that skipped the CFP's First Round outright (a top-4 seed's bye)
+ // never generates a "CFP First Round" event at all, so `completedGames`
+ // alone looks identical whether this team has a bye or simply hasn't
+ // played yet: empty either way, until its own first game is completed.
+ // The tell is in the FULL schedule, completed or not — look at every
+ // event ESPN returned for this team this postseason; if the earliest
+ // one by date classifies to a later round than the first, this team
+ // skipped straight past it.
+ if (rounds && mapped.length > 0) {
+  var earliest = mapped.slice().sort(function(a, b) { return a.dateMs - b.dateMs; })[0];
+  var classified = classifyRound(earliest.text, rounds);
+  if (classified && classified.index > 0) completedGames.firstRoundBye = true;
+ }
+ return completedGames;
 }
 
 // Shared furthest-round-reached resolution for both brackets — every round
@@ -392,132 +364,13 @@ function buildCollegeRoundRows(games, rounds, bonusResult, isNCAAF) {
  return rows;
 }
 
-// Settings' "—" placeholder and a blank/null value are the same thing for
-// comparison purposes (same reasoning as blankDashSport in
-// update-sports.js) — otherwise a Settings save and the next cron run
-// would keep flipping a field between them.
-function blankDashCollege(v) { return v === null || v === undefined || v === '' || v === '\u2014' ? null : v; }
-
-// `sport_rounds` has no unique key, so two overlapping runs (the scheduled
-// cron and a visitor's manual Refresh) can both see a missing row and both
-// insert it — same race update-sports.js's own dedupeInsertedSportRows
-// handles for its five leagues. After inserting, keep only the lowest-id
-// copy per round name; both racing runs make the same choice, so they
-// converge.
-async function dedupeInsertedCollegeRounds(supabase, league, pickId, roundNames) {
- var { data: rows, error } = await supabase.from('sport_rounds').select('id, round_name').eq('pick_id', pickId).in('round_name', roundNames);
- if (error || !rows) return;
- var keep = {}, extra = [];
- rows.slice().sort(function(a, b) { return a.id < b.id ? -1 : 1; }).forEach(function(r) {
-  if (keep[r.round_name]) extra.push(r.id); else keep[r.round_name] = r.id;
+// Rows are kept in bracket order every run, so a round added late still sorts
+// before the later ones already stored.
+function syncCollegeRounds(supabase, league, picks, rowsByPickId, locks, memberNameById) {
+ return syncBreakdownRows(supabase, {
+  ...SPORT_ROUNDS, league, picks, locks, memberNameById, orderFollowsWanted: true,
+  wantedFor: (pick) => roundsWanted(rowsByPickId[pick.id]),
  });
- if (extra.length === 0) return;
- var { error: delErr } = await supabase.from('sport_rounds').delete().in('id', extra);
- if (delErr) console.error(' ' + league + ': duplicate round row cleanup failed for pick ' + pickId + ':', delErr.message);
- else console.log(' ' + league + ': removed ' + extra.length + ' duplicate round row(s) from a concurrent run');
-}
-
-// Display-only, same guardrail as update-sports.js's syncSportRounds: a
-// failure here is logged and must never stop the base/bonus scoring above.
-async function syncCollegeRounds(supabase, league, picks, rowsByPickId, locks, memberNameById) {
- try { await syncCollegeRoundsInner(supabase, league, picks, rowsByPickId, locks, memberNameById); }
- catch (err) { console.error(' ' + league + ': breakdown row sync failed:', err.message); }
-}
-
-async function syncCollegeRoundsInner(supabase, league, picks, rowsByPickId, locks, memberNameById) {
- var picksWithRows = picks.filter(function(p) { return rowsByPickId[p.id] && rowsByPickId[p.id].length > 0; });
- if (picksWithRows.length === 0) return;
- var pickIds = picksWithRows.map(function(p) { return p.id; });
- var { data: existing, error: exErr } = await supabase.from('sport_rounds')
-  .select('id, pick_id, round_name, round_order, opponent, result, series, pts, note').in('pick_id', pickIds);
- if (exErr) { console.error(' ' + league + ': sport_rounds read failed, skipping breakdown sync:', exErr.message); return; }
- var byPick = {};
- (existing || []).forEach(function(row) { (byPick[row.pick_id] = byPick[row.pick_id] || []).push(row); });
-
- var inserted = 0, changed = 0;
- for (var pick of picksWithRows) {
-  var ownerName = memberNameById[pick.member_id] || pick.member_id;
-  // Same guardrail as update-sports.js: the commissioner owns this pick's
-  // bonus, breakdown included, once they've locked it.
-  if (isFieldLocked(locks, league, ownerName, 'bonus')) continue;
-  var rows = (byPick[pick.id] || []).slice().sort(function(a, b) { return (Number(a.round_order) || 0) - (Number(b.round_order) || 0); });
-  var claimed = {};
-  var insertedNames = [];
-  var wanted = rowsByPickId[pick.id];
-  for (var w = 0; w < wanted.length; w++) {
-   var want = wanted[w];
-   // Bracket position (1-based index within `wanted`, already in
-   // chronological/bracket order — see buildCollegeRoundRows) — not an
-   // append-after-existing-max counter. A pre-existing row set (manual
-   // entry predating this fix, or a round whose name didn't match on an
-   // earlier run) can hold only a LATER round; appending an earlier
-   // round after it would sort the breakdown out of bracket order
-   // forever, since nothing here ever revisits an already-matched row's
-   // order. Recomputed every run for every row, matched or new — only an
-   // unlocked pick's rows ever reach this loop, and round_order has no
-   // meaning beyond sort order.
-   var desiredOrder = w + 1;
-   var idx = rows.findIndex(function(r, i) { return !claimed[i] && r.round_name === want.round_name; });
-   if (idx >= 0) {
-    claimed[idx] = true;
-    var row = rows[idx];
-    if (locks[league + '|' + ownerName + '|row' + idx]) continue;
-    // Field-level locks (`<League>|<owner>|d<idx>|<field>`), same
-    // convention Settings/Scoreboard already use for sport_rounds.
-    var patch = {};
-    ['opponent', 'result', 'series', 'note'].forEach(function(f) {
-     if (locks[league + '|' + ownerName + '|d' + idx + '|' + f]) return;
-     if (blankDashCollege(row[f]) !== blankDashCollege(want[f])) patch[f] = want[f];
-    });
-    if (!locks[league + '|' + ownerName + '|d' + idx + '|pts'] && Number(row.pts) !== Number(want.pts)) patch.pts = want.pts;
-    if (Number(row.round_order) !== desiredOrder) patch.round_order = desiredOrder;
-    if (Object.keys(patch).length === 0) continue;
-    var { error: upErr } = await supabase.from('sport_rounds').update(patch).eq('id', row.id);
-    if (upErr) console.error(' ' + league + ': sport_rounds update failed for ' + ownerName + ' / ' + want.round_name + ':', upErr.message);
-    else changed++;
-   } else {
-    var { error: insErr } = await supabase.from('sport_rounds').insert({ pick_id: pick.id, round_order: desiredOrder, ...want });
-    if (insErr) console.error(' ' + league + ': sport_rounds insert failed for ' + ownerName + ' / ' + want.round_name + ':', insErr.message);
-    else { inserted++; insertedNames.push(want.round_name); }
-   }
-  }
-  if (insertedNames.length > 0) await dedupeInsertedCollegeRounds(supabase, league, pick.id, insertedNames);
- }
- if (inserted > 0 || changed > 0) console.log(' ' + league + ': breakdown rows — ' + inserted + ' added, ' + changed + ' updated');
-}
-
-
-/**
-* Assigns base points with split/average tiebreaker logic.
-* Input array must already be sorted descending by apPoints before calling.
-*/
-function assignBasePointsWithTiebreaker(matched, totalMembers) {
- var n = matched.length;
- var i = 0;
- while (i < n) {
-  var j = i;
-  while (j < n && matched[j].apPoints === matched[i].apPoints) j++;
-  var pointSum = 0;
-  for (var p = i; p < j; p++) pointSum += (totalMembers - p);
-  var avgPoints = Math.round((pointSum / (j - i)) * 100) / 100;
-  for (var p = i; p < j; p++) {
-   matched[p].newBase = avgPoints;
-   matched[p].rank = i + 1;
-  }
-  i = j;
- }
- return matched;
-}
-
-function isFieldLocked(locks, category, ownerName, field) {
- if (!locks) return false;
- return !!locks[category + '|' + ownerName + '|' + field];
-}
-
-function isActive(config) {
- var now = new Date(), month = now.getMonth() + 1, day = now.getDate(), today = month * 100 + day;
- var start = config.activeStart.month * 100 + config.activeStart.day, freeze = config.freezeDate.month * 100 + config.freezeDate.day;
- return start <= freeze ? (today >= start && today <= freeze) : (today >= start || today <= freeze);
 }
 
 async function fetchAPRankings(league, config) {
@@ -555,11 +408,8 @@ function parseRanks(ranks) {
 
 
 module.exports = async function handler(req, res) {
- var authHeader = req.headers['authorization'], cronSecret = process.env.CRON_SECRET;
- if (!cronSecret || authHeader !== 'Bearer ' + cronSecret) return res.status(401).json({ error: 'Unauthorized' });
- if (!SUPABASE_SERVICE_KEY) return res.status(500).json({ error: 'Missing SUPABASE_SERVICE_KEY env var' });
-
- var supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+ var supabase = startCron(req, res);
+ if (!supabase) return undefined;
  console.log(' Fantasy Life — Updating College AP Rankings...\n');
 
  var { data: season } = await supabase.from('seasons').select('year, locks').eq('status', 'active').single();
@@ -567,9 +417,7 @@ module.exports = async function handler(req, res) {
 
  var seasonYear = season.year, locks = season.locks || {};
 
- var { data: members } = await supabase.from('members').select('id, name');
- var memberNameById = {};
- (members || []).forEach(function(m) { memberNameById[m.id] = m.name; });
+ var memberNameById = await loadMemberNames(supabase);
 
  var results = {};
  // Collected across both leagues, then batch-written once at the end via
@@ -631,7 +479,7 @@ module.exports = async function handler(req, res) {
     matched.push({ ...pick, espnTeam: espnTeam ? espnTeam.displayName : null, apRank: espnTeam ? espnTeam.rank : 'Unranked', apPoints: espnTeam ? espnTeam.apPoints : 0 });
    }
    matched.sort(function(a, b) { return b.apPoints - a.apPoints; });
-   matched = assignBasePointsWithTiebreaker(matched, picks.length);
+   matched = assignRankPoints(matched, picks.length, { metricKey: 'apPoints' });
   } else {
    console.log(' ' + league + ': No AP data — base unchanged, bonus still evaluated');
    matched = picks.map(function(p) { return { ...p, espnTeam: null, apRank: 'Unranked', apPoints: 0, newBase: p.base, rank: 0 }; });
@@ -705,24 +553,12 @@ module.exports = async function handler(req, res) {
    if (bonusResult && bonusLocked) skipped.push('bonus');
    if (skipped.length > 0) console.log(' ' + ownerName + ': skipped locked/frozen fields: ' + skipped.join(', '));
 
-   // Optimistic concurrency on whichever of base/bonus this cycle writes
-   // — same fix, same reasoning as update-sports.js's identical comment:
-   // without conditioning on the pre-update value just read (m.base/
-   // m.bonus), two near-simultaneous invocations of this cron (the
-   // scheduled run and a visitor's manual Refresh via
-   // api/refresh-all.js, or a retried Vercel cron trigger) both push
-   // their own score_events row for the same real change. Whichever
-   // commits first moves base/bonus away from what this one read, so a
-   // second invocation's conditional UPDATE matches zero rows.
-   var updateQuery = supabase.from('picks').update(updateObj).eq('id', m.id);
-   if (baseWritable) updateQuery = updateQuery.eq('base', m.base);
-   if (bonusWritable) updateQuery = updateQuery.eq('bonus', m.bonus);
-   var { data: updatedRows, error: updateErr } = await updateQuery.select('id');
-   if (updateErr) { console.error(' Failed to update ' + m.member_id + ':', updateErr.message); continue; }
-   if (!updatedRows || updatedRows.length === 0) {
-    console.log(' ' + m.member_id + ': base/bonus changed under us (a concurrent run already applied this) — skipping duplicate score event');
-    continue;
-   }
+   var expected = {};
+   if (baseWritable) expected.base = m.base;
+   if (bonusWritable) expected.bonus = m.bonus;
+   var write = await updatePickScore(supabase, m.id, updateObj, expected);
+   if (write.error) { console.error(' Failed to update ' + m.member_id + ':', write.error.message); continue; }
+   if (!write.ok) { console.log(' ' + m.member_id + ': a concurrent run already applied this, skipping'); continue; }
 
    updated++;
 
@@ -731,9 +567,7 @@ module.exports = async function handler(req, res) {
    // for a bonus change same as base.
    var newBaseVal = baseWritable ? (Number(m.newBase) || 0) : (Number(m.base) || 0);
    var newBonusVal = bonusWritable ? bonusResult.tier : (Number(m.bonus) || 0);
-   var oldTotal = (Number(m.base) || 0) + (Number(m.bonus) || 0);
-   var newTotal = newBaseVal + newBonusVal;
-   var delta = Math.round((newTotal - oldTotal) * 10) / 10;
+   var delta = scoreDelta(m, { base: newBaseVal, bonus: newBonusVal });
    if (delta !== 0) {
     var causeParts = [];
     if (baseWritable) causeParts.push((m.espnTeam || 'Unranked') + (m.apPoints > 0 ? ' (#' + m.apRank + ' AP, ' + m.apPoints + ' pts)' : ''));
@@ -787,7 +621,6 @@ module.exports.resolveCollegeTeamById = resolveCollegeTeamById;
 module.exports.isExactCollegeMatch = isExactCollegeMatch;
 module.exports.NAME_ALIASES = NAME_ALIASES;
 module.exports.parseRanks = parseRanks;
-module.exports.assignBasePointsWithTiebreaker = assignBasePointsWithTiebreaker;
 module.exports.NCAAF_ROUNDS = NCAAF_ROUNDS;
 module.exports.NCAAB_ROUNDS = NCAAB_ROUNDS;
 module.exports.classifyRound = classifyRound;

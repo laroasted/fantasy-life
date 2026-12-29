@@ -64,13 +64,12 @@
  *        this build's network-restricted sandbox.
  */
  
-const { createClient } = require('@supabase/supabase-js');
+const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
-const { resolveFantasyYearEnd } = require('../_lib/fantasyYear');
+const { resolveFantasyYearEnd, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
+const { extractCategoryBlock } = require('../_lib/awardPages');
 const { applyRowLocks } = require('../_lib/rowLocks');
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
  
 // ━━━ GitHub JSON source ━━━
 const GITHUB_BASE = 'https://raw.githubusercontent.com/mhollingshead/billboard-hot-100/main';
@@ -113,29 +112,6 @@ function isGarbageArtist(artist) {
 // HELPERS
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
  
-function assignBasePointsWithTiebreaker(ranked, totalMembers) {
-  var n = ranked.length;
-  var i = 0;
-  while (i < n) {
-    var j = i;
-    while (j < n && ranked[j].totalWeeks === ranked[i].totalWeeks) j++;
-    var pointSum = 0;
-    for (var p = i; p < j; p++) pointSum += (totalMembers - p);
-    var avgPoints = Math.round((pointSum / (j - i)) * 100) / 100;
-    for (var p = i; p < j; p++) {
-      ranked[p].newBase = avgPoints;
-      ranked[p].rank = i + 1;
-    }
-    i = j;
-  }
-  return ranked;
-}
- 
-function isFieldLocked(locks, category, ownerName, field) {
-  if (!locks) return false;
-  return !!locks[category + '|' + ownerName + '|' + field];
-}
-
 // ═══════════════════════════════════════════════════════════════════════
 // GRAMMY BONUS — resolved from the ceremony's own Wikipedia article.
 // Same rationale as update-entertainment.js's Oscar bonus (see its own
@@ -156,51 +132,11 @@ const GRAMMY_CATEGORIES = [
   { label: 'Best New Artist', keywords: ['best new artist'], winTier: 3, nomTier: 1 },
 ];
 
-async function fetchWikipediaWikitext(title) {
-  try {
-    var url = 'https://en.wikipedia.org/w/api.php?action=parse&page=' + encodeURIComponent(title) + '&prop=wikitext&format=json&redirects=1';
-    var res = await fetch(url, { headers: { 'User-Agent': 'FantasyLifeHub/1.0 (private league scoring tool)' }, signal: AbortSignal.timeout(10000) });
-    if (!res.ok) return null;
-    var data = await res.json();
-    if (data.error) return null;
-    return (data.parse && data.parse.wikitext && data.parse.wikitext['*']) || null;
-  } catch (err) { console.error('  Wikipedia fetch failed for "' + title + '":', err.message); return null; }
-}
-
-// FIX (2026-11, Codex review on PR #55): categories on these ceremony
-// pages are NOT ==heading== sections — verified live against the 2025
-// Grammy Awards article's real wikitext. Each category is a
-// `{{Award category|color|[[Real Name|Display Name]]}}` template marker
-// inside a wikitable (one or two categories per row). Two different
-// nominee shapes exist on the SAME page: "General Field" categories
-// (Album/Record/Song of the Year) list one `*` bullet PER NOMINEE with a
-// `**` producer/engineer credits sub-line each; genre categories (Best
-// Rock Album, etc.) list only the WINNER as a `*` bullet with every other
-// nominee as a `**` sub-line. extractWinnerAndNominees() below handles
-// both: winner = first bolded bullet at any depth, nominees = every
-// other bullet line that isn't a credits line.
-function extractCategoryBlock(wikitext, categoryKeywords) {
-  var lines = wikitext.split('\n');
-  var markerRegex = /\{\{Award category\|/i;
-  var startIdx = -1;
-  for (var i = 0; i < lines.length; i++) {
-    if (markerRegex.test(lines[i])) {
-      var lower = lines[i].toLowerCase();
-      if (categoryKeywords.some(function(k) { return lower.includes(k); })) { startIdx = i; break; }
-    }
-  }
-  if (startIdx === -1) return null;
-  var buffer = [];
-  for (var j = startIdx + 1; j < lines.length; j++) {
-    var line = lines[j];
-    if (markerRegex.test(line)) break;   // next category's marker
-    if (/^\s*\|-/.test(line)) break;     // table row separator
-    if (/^={2,4}/.test(line)) break;     // next real heading
-    buffer.push(line);
-  }
-  return buffer.length > 0 ? buffer.join('\n') : null;
-}
-
+// Two nominee shapes exist on the same page (checked against the 2025 Grammy
+// article). "General Field" categories (Album/Record/Song of the Year) list
+// one `*` bullet per nominee, each with a `**` credits line. Genre categories
+// list only the winner as a `*` bullet and every other nominee as `**`.
+// extractWinnerAndNominees() below handles both.
 function extractWikiNames(line) {
   var names = [], m, re = /\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g;
   while ((m = re.exec(line)) !== null) {
@@ -772,12 +708,8 @@ function artistMatches(pickedArtist, billboardArtist) {
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
  
 module.exports = async function handler(req, res) {
-  var authHeader = req.headers['authorization'];
-  var cronSecret = process.env.CRON_SECRET;
-  if (!cronSecret || authHeader !== 'Bearer ' + cronSecret) return res.status(401).json({ error: 'Unauthorized' });
-  if (!SUPABASE_SERVICE_KEY) return res.status(500).json({ error: 'Missing SUPABASE_SERVICE_KEY env var' });
- 
-  var supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+  var supabase = startCron(req, res);
+  if (!supabase) return undefined;
   console.log('━━━ Fantasy Life — Billboard Hot 100 Update ━━━');
   console.log('Run time: ' + new Date().toISOString());
  
@@ -793,9 +725,7 @@ module.exports = async function handler(req, res) {
  
   console.log('Fantasy Year: ' + FY_START + ' → ' + FY_END);
  
-  var { data: membersArr } = await supabase.from('members').select('id, name');
-  var memberNameById = {};
-  (membersArr || []).forEach(function(m) { memberNameById[m.id] = m.name; });
+  var memberNameById = await loadMemberNames(supabase);
  
   var allChartDates = getChartDates(FY_START, FY_END);
   console.log('Chart dates in window: ' + allChartDates.length + ' weeks (' + allChartDates[0] + ' → ' + allChartDates[allChartDates.length - 1] + ')');
@@ -992,7 +922,7 @@ module.exports = async function handler(req, res) {
   });
 
   var ranked = Object.values(artistStats).sort(function(a, b) { return b.totalWeeks - a.totalWeeks; });
-  ranked = assignBasePointsWithTiebreaker(ranked, picks.length);
+  ranked = assignRankPoints(ranked, picks.length, { metricKey: 'totalWeeks' });
  
   var updated = 0;
   var rankings = [];
@@ -1037,26 +967,14 @@ module.exports = async function handler(req, res) {
     if (bonusEntry && bonusLocked) skipped.push('bonus');
     if (skipped.length > 0) console.log('  ' + ownerName + ': locked — ' + skipped.join(', '));
  
-    // Optimistic concurrency on whichever of base/bonus this cycle
-    // writes — same fix, same reasoning as update-sports.js's identical
-    // comment: without conditioning on the pre-update value just read
-    // (r.base/r.bonus), two near-simultaneous invocations of this cron
-    // (the scheduled weekly run and a visitor's manual Refresh via
-    // api/refresh-all.js, or a retried Vercel cron trigger) both push
-    // their own score_events row for the same real change. Whichever
-    // commits first moves base/bonus away from what this one read, so a
-    // second invocation's conditional UPDATE matches zero rows — and the
-    // music_songs delete/insert below is skipped too, rather than
-    // redundantly churning rows a concurrent run already wrote.
-    var pickQuery = supabase.from('picks').update(updateObj).eq('id', r.id);
-    if (!baseLocked) pickQuery = pickQuery.eq('base', r.base);
-    if (bonusWritable) pickQuery = pickQuery.eq('bonus', r.bonus);
-    var { data: updatedPickRows, error: pickErr } = await pickQuery.select('id');
-    if (pickErr) { console.error('✗ Failed to update pick ' + r.member_id + ':', pickErr.message); continue; }
-    if (!updatedPickRows || updatedPickRows.length === 0) {
-      console.log('  ' + r.member_id + ': base/bonus changed under us (a concurrent run already applied this) — skipping duplicate score event');
-      continue;
-    }
+    // A lost race also skips the song and Grammy rows below: the other run
+    // wrote them.
+    var expected = {};
+    if (!baseLocked) expected.base = r.base;
+    if (bonusWritable) expected.bonus = r.bonus;
+    var write = await updatePickScore(supabase, r.id, updateObj, expected);
+    if (write.error) { console.error('✗ Failed to update pick ' + r.member_id + ':', write.error.message); continue; }
+    if (!write.ok) { console.log('  ' + r.member_id + ': a concurrent run already applied this, skipping'); continue; }
 
     // Scoreboard's Grammy lines. A failed write is retried next run, since
     // the plan is always made against what's stored.
@@ -1088,9 +1006,7 @@ module.exports = async function handler(req, res) {
     // "new" value stays equal to the pre-update value, so it contributes
     // 0 to delta — no special case needed to skip locked no-ops.
     var newBaseVal = baseLocked ? (Number(r.base) || 0) : (Number(r.newBase) || 0);
-    var oldTotal = (Number(r.base) || 0) + (Number(r.bonus) || 0);
-    var newTotal = newBaseVal + newBonusVal;
-    var delta = Math.round((newTotal - oldTotal) * 10) / 10;
+    var delta = scoreDelta(r, { base: newBaseVal, bonus: newBonusVal });
     if (delta !== 0) {
       var causeParts = [recordText];
       if (bonusWritable) causeParts.push(bonusEntry.label);

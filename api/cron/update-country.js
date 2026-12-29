@@ -37,12 +37,10 @@
  * points they collectively occupy.
  */
  
-const { createClient } = require('@supabase/supabase-js');
+const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { COUNTRY_ISO3, OLYMPIC_BONUS, olympicMedalNote } = require('../../src/constants/countries');
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
 
 // COUNTRY_ISO3 (country/alias name → ISO 3166-1 alpha-3 code, used to map a
 // pick to the ISO keys in gdp_forecasts.data) now lives in
@@ -102,29 +100,6 @@ const COUNTRY_NOC = {
 // ═══════════════════════════════════════════════════════════════════════
 // HELPER FUNCTIONS
 // ═══════════════════════════════════════════════════════════════════════
- 
-function assignBasePointsWithTiebreaker(gdpResults, totalMembers) {
-  var n = gdpResults.length;
-  var i = 0;
-  while (i < n) {
-    if (gdpResults[i].gdpGrowth === null) { i++; continue; }
-    var j = i;
-    while (j < n && gdpResults[j].gdpGrowth !== null && gdpResults[j].gdpGrowth === gdpResults[i].gdpGrowth) j++;
-    var pointSum = 0;
-    for (var p = i; p < j; p++) pointSum += (totalMembers - p);
-    var avgPoints = Math.round((pointSum / (j - i)) * 100) / 100;
-    for (var p = i; p < j; p++) {
-      gdpResults[p].newBase = avgPoints;
-      gdpResults[p].rank = i + 1;
-    }
-    i = j;
-  }
-  return gdpResults;
-}
- 
-function isFieldLocked(locks, category, ownerName, field) {
-  return locks ? !!locks[category + '|' + ownerName + '|' + field] : false;
-}
  
 function getCountryISO(pickName) {
   if (!pickName) return null;
@@ -227,16 +202,8 @@ async function fetchOlympicMedals() {
 // ═══════════════════════════════════════════════════════════════════════
 
 module.exports = async function handler(req, res) {
-  var authHeader = req.headers['authorization'];
-  var cronSecret = process.env.CRON_SECRET;
-  if (!cronSecret || authHeader !== 'Bearer ' + cronSecret) {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
-  if (!SUPABASE_SERVICE_KEY) {
-    return res.status(500).json({ error: 'Missing SUPABASE_SERVICE_KEY env var' });
-  }
- 
-  var supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+  var supabase = startCron(req, res);
+  if (!supabase) return undefined;
   console.log('═══ Fantasy Life — Country GDP + Olympics Update ═══');
 
   // ── Load active season (including cached gdp_forecasts as fallback) ──
@@ -297,9 +264,7 @@ module.exports = async function handler(req, res) {
   console.log('GDP entries: ' + Object.keys(gdpData).length + ' countries');
  
   // ── Load members ──
-  var { data: membersArr } = await supabase.from('members').select('id, name');
-  var memberNameById = {};
-  (membersArr || []).forEach(function(m) { memberNameById[m.id] = m.name; });
+  var memberNameById = await loadMemberNames(supabase);
  
   // ── Load Country picks ──
   var { data: picks } = await supabase
@@ -349,7 +314,7 @@ module.exports = async function handler(req, res) {
       return b.gdpGrowth - a.gdpGrowth;
     });
  
-    gdpResults = assignBasePointsWithTiebreaker(gdpResults, totalMembers);
+    gdpResults = assignRankPoints(gdpResults, totalMembers, { metricKey: 'gdpGrowth' });
  
     console.log('\nRankings:');
     gdpResults.forEach(function(r) {
@@ -398,28 +363,16 @@ module.exports = async function handler(req, res) {
           console.log('  🔒 ' + ownerName + ': skipped locked: ' + skipped.join(', '));
         }
 
-        // Optimistic concurrency on `base` (the only field GDP's own
-        // delta below is computed from) — same fix, same reasoning as
-        // update-sports.js's identical comment: without conditioning on
-        // the pre-update value just read (r.base), two near-simultaneous
-        // invocations of this cron (the scheduled monthly run and a
-        // visitor's manual Refresh via api/refresh-all.js, or a retried
-        // Vercel cron trigger) both push their own score_events row for
-        // the same real change. Whichever commits first moves base away
-        // from what this one read, so a second invocation's conditional
-        // UPDATE matches zero rows.
-        var updateQuery = supabase.from('picks').update(updateObj).eq('id', r.id);
-        if (!baseLocked) updateQuery = updateQuery.eq('base', r.base);
-        var { data: updatedRows, error } = await updateQuery.select('id');
-        if (error) {
-          console.error('  DB error updating ' + r.pick + ':', error.message);
-        } else if (!updatedRows || updatedRows.length === 0) {
-          console.log('  ' + ownerName + ': base changed under us (a concurrent run already applied this) — skipping duplicate score event');
+        var write = await updatePickScore(supabase, r.id, updateObj, baseLocked ? {} : { base: r.base });
+        if (write.error) {
+          console.error('  DB error updating ' + r.pick + ':', write.error.message);
+        } else if (!write.ok) {
+          console.log('  ' + ownerName + ': a concurrent run already applied this, skipping');
         } else {
           updated++;
 
           var newBaseVal = baseLocked ? (Number(r.base) || 0) : (Number(r.newBase) || 0);
-          var gdpDelta = Math.round((newBaseVal - (Number(r.base) || 0)) * 10) / 10;
+          var gdpDelta = scoreDelta({ base: r.base }, { base: newBaseVal });
           if (gdpDelta !== 0) {
             scoreEvents.push({
               season_year: fantasyYear,
@@ -524,29 +477,15 @@ module.exports = async function handler(req, res) {
 
           var picksWriteOk = true;
           if (!olyErr && !bonusLocked) {
-            // Optimistic concurrency on `bonus` (the only field this
-            // Olympics delta is computed from) — same fix, same
-            // reasoning as the GDP block above and update-sports.js's
-            // original comment: without conditioning on the pre-update
-            // value just read (pick.bonus), two near-simultaneous
-            // invocations of this cron both push their own score_events
-            // row for the same real medal-count change. A lost race sets
-            // picksWriteOk = false, the same flag an outright write error
-            // already uses to suppress the duplicate score event below.
-            var { data: updatedPicksRows, error: picksErr } = await supabase.from('picks').update({
+            var bonusWrite = await updatePickScore(supabase, pick.id, {
               bonus: bonusPts,
               bonus_note: bonusPts > 0 ? medalNote : '',
-              updated_at: new Date().toISOString()
-            }).eq('id', pick.id).eq('bonus', pick.bonus).select('id');
-            if (picksErr) {
-              console.error('  DB error updating bonus for ' + pick.pick + ':', picksErr.message);
-              picksWriteOk = false;
-            } else if (!updatedPicksRows || updatedPicksRows.length === 0) {
-              console.log('  ' + ownerName2 + ': bonus changed under us (a concurrent run already applied this) — skipping duplicate score event');
-              picksWriteOk = false;
-            } else {
-              olympicsUpdated++;
-            }
+              updated_at: new Date().toISOString(),
+            }, { bonus: pick.bonus });
+            picksWriteOk = bonusWrite.ok;
+            if (bonusWrite.error) console.error('  DB error updating bonus for ' + pick.pick + ':', bonusWrite.error.message);
+            else if (!bonusWrite.ok) console.log('  ' + ownerName2 + ': a concurrent run already applied this, skipping');
+            else olympicsUpdated++;
           } else if (bonusLocked) {
             console.log('  🔒 ' + ownerName2 + ': bonus locked');
             olympicsUpdated++;
@@ -560,7 +499,7 @@ module.exports = async function handler(req, res) {
           // the diff below naturally computes to 0 — no special-casing needed.
           if (!olyErr && picksWriteOk) {
             var newBonusVal = bonusLocked ? (Number(pick.bonus) || 0) : (Number(bonusPts) || 0);
-            var olympicsDelta = Math.round((newBonusVal - (Number(pick.bonus) || 0)) * 10) / 10;
+            var olympicsDelta = scoreDelta({ bonus: pick.bonus }, { bonus: newBonusVal });
             if (olympicsDelta !== 0) {
               scoreEvents.push({
                 season_year: fantasyYear,

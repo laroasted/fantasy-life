@@ -13,7 +13,8 @@
 //
 // Lives under api/_lib/ so it doesn't count toward Vercel's 12-function cap.
 
-const { seasonTemplate, addDays } = require('./calendarTemplate');
+const { seasonTemplate } = require('./calendarTemplate');
+const { addDays, localDateString } = require('./dates');
 const { fetchWikipediaWikitext, resolveOscarNight } = require('./fantasyYear');
 
 // A confirmed Oscar date moving further than this is more likely a bad page
@@ -99,7 +100,7 @@ const check = (what, { data, error }) => {
 };
 
 async function runCalendarSync(supabase, { now = new Date(), fetchWikitext = fetchWikipediaWikitext } = {}) {
-  const today = now.toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+  const today = localDateString(now);
   const { data: season, error: seasonErr } = await supabase.from('seasons').select('year, fy_start, fy_end').eq('status', 'active').maybeSingle();
   if (seasonErr) throw new Error('season lookup failed: ' + seasonErr.message);
   if (!season) return { skipped: 'no_active_season' };
