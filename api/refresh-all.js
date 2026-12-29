@@ -69,6 +69,7 @@
  */
 
 const { createClient } = require('@supabase/supabase-js');
+const { SUPABASE_URL } = require('./_lib/supabase');
 
 // Required statically, by literal path, not via a runtime variable passed
 // to require(). Vercel's build-time bundler (@vercel/nft) traces literal
@@ -88,7 +89,6 @@ const updateCountry = require('./cron/update-country');
 const snapshotScores = require('./cron/snapshot-scores');
 const { checkJobCooldowns } = require('./_lib/refreshCooldowns');
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const CRON_SECRET = process.env.CRON_SECRET;
 const COOLDOWN_MS = 2 * 60 * 1000;

@@ -19,13 +19,13 @@
 // seem to support. Callers now hit /api/push?action=subscribe,
 // ?action=unsubscribe, ?action=test.
 const { createClient } = require('@supabase/supabase-js');
+const { SUPABASE_URL } = require('./_lib/supabase');
 const { sendPushToAllSubscribers, sendPushToMember, isAllowedPushEndpoint } = require('./_lib/push');
 const { runWeeklyDigest } = require('./_lib/weeklyDigest');
 const { runGameDay } = require('./_lib/gameDay');
 const { runCalendarSync } = require('./_lib/calendarSync');
 const { withRunLog, notifyCommissioners } = require('./_lib/cronRuns');
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
 // Same publishable/anon key storage.js ships to every visitor's browser
 // bundle — safe to hold here too, since it's not a secret. Used only to
@@ -379,7 +379,8 @@ async function handleCalendarSync(req, res, supabase) {
       console.log(`calendar-sync: skipped (${result.skipped})`);
       return res.status(200).json(Object.assign(result, { message: `Skipped: ${result.skipped}` }));
     }
-    result.message = `Added ${result.events_added} events; films: ${result.films_added} added, ${result.films_updated} updated, ${result.films_removed} removed`
+    result.message = `Added ${result.events_added} events; films: ${result.films_added} added, ${result.films_updated} updated, ${result.films_removed} removed; dates set: ${result.dates_set}`
+      + (result.espn_failed.length > 0 ? `; ESPN read failed: ${result.espn_failed.join(', ')}` : '')
       + result.held.map((h) => `; held ${h.title} (${h.from} to ${h.to})`).join('');
     // A held date stays held until someone fixes it, so remind weekly, not daily.
     if (result.held.length > 0 && new Date().getUTCDay() === 1) {

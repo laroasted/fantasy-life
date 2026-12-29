@@ -37,12 +37,12 @@
  * entered the real outcome) is used as-is, never simulated over.
  */
 
-const { createClient } = require('@supabase/supabase-js');
+const { startCron, loadMemberNames, isFieldLocked } = require('../_lib/scoring');
 const { mlsSeason } = require('../_lib/mlsSeason');
-const { seasonTemplate, addDays } = require('../_lib/calendarTemplate');
+const { stripPickPrefix } = require('../_lib/pickMatch');
+const { seasonTemplate } = require('../_lib/calendarTemplate');
+const { addDays } = require('../_lib/dates');
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
 const TMDB_API_KEY = process.env.TMDB_API_KEY;
 const TMDB_BASE = 'https://api.themoviedb.org/3';
 
@@ -98,21 +98,6 @@ const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function clamp(x, lo, hi) { return Math.max(lo, Math.min(hi, x)); }
 
-/**
- * NFL/NBA/MLB/NHL/MLS picks are stored with a leading abbreviation prefix
- * — "KC Chiefs", "LAL Lakers", "TB Lightning" (see update-sports.js's own
- * stripPickPrefix(), same regex, same reason: ESPN's team names don't
- * carry it). A betting market's question text says "Kansas City Chiefs",
- * which does NOT contain "kc chiefs" as a substring — so passing the raw
- * pick string into the odds-market match was a real bug, not just a
- * reachability question: it could never have matched regardless of
- * whether Kalshi/Polymarket actually carry these markets. Caught by
- * re-reading this file against update-sports.js's own documented data
- * format, not from a live response.
- */
-function stripPickPrefix(pickName) {
-  return (pickName || '').trim().replace(/^[A-Z]{2,4}\s+/, '');
-}
 function round2(x) { return x === null || x === undefined ? null : Math.round(x * 100) / 100; }
 
 // Box-Muller — one standard-normal draw per call.
@@ -1577,10 +1562,6 @@ async function applyF1FeaturedRaceBonus(models, pastDeadline) {
 // SUPABASE I/O
 // ═══════════════════════════════════════════════════════════════════════
 
-function isFieldLocked(locks, category, ownerName, field) {
-  return !!(locks && locks[category + '|' + ownerName + '|' + field]);
-}
-
 async function upsertProjections(supabase, seasonYear, category, rows) {
   if (rows.length === 0) return 0;
   const payload = rows.map((r) => ({
@@ -1615,12 +1596,8 @@ async function logRun(supabase, seasonYear, category, status, detail, startedAt)
 // ═══════════════════════════════════════════════════════════════════════
 
 module.exports = async function handler(req, res) {
-  const authHeader = req.headers['authorization'];
-  const cronSecret = process.env.CRON_SECRET;
-  if (!cronSecret || authHeader !== 'Bearer ' + cronSecret) return res.status(401).json({ error: 'Unauthorized' });
-  if (!SUPABASE_SERVICE_KEY) return res.status(500).json({ error: 'Missing SUPABASE_SERVICE_KEY env var' });
-
-  const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+  const supabase = startCron(req, res);
+  if (!supabase) return undefined;
   console.log('Fantasy Life — Computing Season Projections...\n');
 
   const { data: season } = await supabase.from('seasons').select('year, locks, fy_start, fy_end').eq('status', 'active').single();
@@ -1631,9 +1608,7 @@ module.exports = async function handler(req, res) {
   const fyStart = season.fy_start || `${seasonYear}-01-01`;
   const fyEnd = season.fy_end || `${seasonYear}-12-31`;
 
-  const { data: membersArr } = await supabase.from('members').select('id, name');
-  const ownerNameById = {};
-  (membersArr || []).forEach((m) => { ownerNameById[m.id] = m.name; });
+  const ownerNameById = await loadMemberNames(supabase);
 
   const { data: allPicks, error: picksErr } = await supabase
     .from('picks').select('id, member_id, category, pick, base, bonus, bonus_note, total, metric, record')

@@ -17,7 +17,7 @@ jest.mock("../../api/_lib/cronRuns", () => ({ withRunLog: jest.fn((job, fn) => f
 const { runCalendarSync } = require("../../api/_lib/calendarSync");
 const { withRunLog, notifyCommissioners } = require("../../api/_lib/cronRuns");
 const handler = require("../../api/push");
-const OK = { season: 2027, held: [], events_added: 50, films_added: 1, films_updated: 0, films_removed: 0 };
+const OK = { season: 2027, held: [], events_added: 50, films_added: 1, films_updated: 0, films_removed: 0, dates_set: 2, espn_failed: ["hockey/nhl"] };
 
 async function call(authorization) {
   const res = { statusCode: null, body: null, status(c) { this.statusCode = c; return this; }, json(b) { this.body = b; return this; } };
@@ -38,7 +38,7 @@ test("a commissioner can run it, unlogged", async () => {
   expect(withRunLog).not.toHaveBeenCalled();
 });
 test("the schedule runs it, logged; a failure is a 500", async () => {
-  expect((await call("Bearer test-secret")).body.message).toBe("Added 50 events; films: 1 added, 0 updated, 0 removed");
+  expect((await call("Bearer test-secret")).body.message).toBe("Added 50 events; films: 1 added, 0 updated, 0 removed; dates set: 2; ESPN read failed: hockey/nhl");
   expect(withRunLog).toHaveBeenCalledWith("calendar-sync", expect.any(Function));
   runCalendarSync.mockRejectedValue(new Error("down"));
   expect((await call("Bearer test-secret")).statusCode).toBe(500);

@@ -11,17 +11,11 @@
  * duplicate run for the same day just overwrites that day's snapshot.
  */
 
-const { createClient } = require('@supabase/supabase-js');
-
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
+const { startCron } = require('../_lib/scoring');
 
 module.exports = async function handler(req, res) {
-  var authHeader = req.headers['authorization'], cronSecret = process.env.CRON_SECRET;
-  if (!cronSecret || authHeader !== 'Bearer ' + cronSecret) return res.status(401).json({ error: 'Unauthorized' });
-  if (!SUPABASE_SERVICE_KEY) return res.status(500).json({ error: 'Missing SUPABASE_SERVICE_KEY env var' });
-
-  var supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+  var supabase = startCron(req, res);
+  if (!supabase) return undefined;
   console.log('📸 Snapshotting scores...\n');
 
   var { data: season } = await supabase.from('seasons').select('year').eq('status', 'active').single();

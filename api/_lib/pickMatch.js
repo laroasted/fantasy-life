@@ -49,7 +49,7 @@ const NAME_ALIASES = {
 // before the contains/exact match can work.
 function stripPickPrefix(pickName) {
   // Remove leading 2–4 uppercase letters followed by a space: "LAL ", "BOS ", "TB ", "KC "
-  return pickName.trim().replace(/^[A-Z]{2,4}\s+/, '');
+  return (pickName || '').trim().replace(/^[A-Z]{2,4}\s+/, '');
 }
  
 // Lowercase with accents folded, so "Montreal" matches ESPN's "CF Montréal".

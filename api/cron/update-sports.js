@@ -69,16 +69,16 @@
  *      commissioner entry) is left untouched.
  */
 
-const { createClient } = require('@supabase/supabase-js');
+const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
+const { syncBreakdownRows, roundsWanted, SPORT_ROUNDS } = require('../_lib/breakdownRows');
+const { classifyRound, fetchTeamScheduleEvents, parseScheduleGame } = require('../_lib/postseason');
 const { resolveOscarNight, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
 const { mlsSeason } = require('../_lib/mlsSeason');
 const { selectPicks, createBackfiller } = require('../_lib/externalIds');
 // Team-name matching is shared with the game-day push (api/_lib/pickMatch.js).
 const { NAME_ALIASES, stripPickPrefix, matchTeam, isExactTeamMatch, resolveTeamForPick } = require('../_lib/pickMatch');
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
 
 const ESPN_LEAGUES = {
   NFL: {
@@ -209,17 +209,6 @@ const PLAYOFF_ROUNDS = {
 // Scoreboard never has to infer a league-wide state from sibling picks.
 const MISSED_PLAYOFFS_ROUND_NAME = '__MISSED_PLAYOFFS__';
 
-// Finds the most-advanced round whose keywords appear in `text`. Checked
-// from the championship round backwards so a label containing more than
-// one keyword-ish word resolves to the more specific/later round.
-function classifyRound(text, rounds) {
-  const lower = (text || '').toLowerCase();
-  for (let i = rounds.length - 1; i >= 0; i--) {
-    if (rounds[i].keywords.some((k) => lower.includes(k))) return { index: i, round: rounds[i] };
-  }
-  return null;
-}
-
 // Gate for the expensive per-team schedule calls below. No `season` param
 // on purpose — see docs/bonus-automation.md: this app's internal
 // seasonYear is already known (FIX 4 above) to NOT line up with every
@@ -295,47 +284,28 @@ async function fetchPostseasonExists(sport, league) {
 // hasn't started" from "actually missed the playoffs" (see that
 // function's own comment).
 async function fetchTeamPostseasonGames(sport, league, teamId) {
-  try {
-    // FIX 10 (2026-12) — `?seasontype=3` on THIS endpoint (team schedule,
-    // as opposed to the scoreboard one above) is live-verified broken for
-    // soccer: it returns an empty `events` array even for a team with
-    // completed playoff games sitting right there in its full schedule —
-    // confirmed against Columbus Crew's real 2026 MLS Round One games,
-    // which only appear when the param is omitted entirely. So for soccer
-    // this fetches the whole schedule and separates postseason games itself
-    // using each event's own `seasonType.id` (soccer's actual per-stage
-    // code — "1" is Regular Season, every playoff round is a higher id;
-    // verified live: Round One games carry `seasonType.id: "6"`), which is
-    // a different, unrelated field from the `season.type` the other four
-    // leagues' events use.
-    const isSoccer = sport === 'soccer';
-    const url = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/teams/${teamId}/schedule${isSoccer ? '' : '?seasontype=3'}`;
-    const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
-    // null, not [], on a failed read: [] means "no postseason games", which
-    // during a live bracket writes the "missed playoffs" sentinel for a
-    // team that may well be alive. The caller skips the pick on null.
-    if (!res.ok) return null;
-    const data = await res.json();
-    const events = data?.events || [];
-    return events
-      .filter((e) => !isSoccer || String(e?.seasonType?.id) !== '1')
-      .map((e) => {
-        const comp = e?.competitions?.[0];
-        const statusObj = comp?.status || e?.status;
-        const completed = !!statusObj?.type?.completed;
-        const competitor = (comp?.competitors || []).find((c) => String(c?.team?.id ?? c?.id) === String(teamId));
-        const won = !!competitor?.winner;
-        const opponentCompetitor = (comp?.competitors || []).find((c) => String(c?.team?.id ?? c?.id) !== String(teamId));
-        const opponent = opponentCompetitor?.team?.displayName || opponentCompetitor?.team?.name || null;
-        const textParts = [e?.name, e?.shortName, e?.week?.text, e?.seasonType?.name, ...((comp?.notes || []).map((n) => n?.headline))].filter(Boolean);
-        const dateMs = e?.date ? new Date(e.date).getTime() : 0;
-        return { completed, won, opponent, text: textParts.join(' | '), dateMs };
-      })
-      .sort((a, b) => a.dateMs - b.dateMs);
-  } catch (err) {
-    console.error(`  Team schedule fetch failed for team ${teamId}:`, err.message);
-    return null;
-  }
+  // FIX 10 (2026-12) — `?seasontype=3` on THIS endpoint (team schedule,
+  // as opposed to the scoreboard one above) is live-verified broken for
+  // soccer: it returns an empty `events` array even for a team with
+  // completed playoff games sitting right there in its full schedule —
+  // confirmed against Columbus Crew's real 2026 MLS Round One games,
+  // which only appear when the param is omitted entirely. So for soccer
+  // this fetches the whole schedule and separates postseason games itself
+  // using each event's own `seasonType.id` (soccer's actual per-stage
+  // code — "1" is Regular Season, every playoff round is a higher id;
+  // verified live: Round One games carry `seasonType.id: "6"`), which is
+  // a different, unrelated field from the `season.type` the other four
+  // leagues' events use.
+  const isSoccer = sport === 'soccer';
+  const events = await fetchTeamScheduleEvents(sport, league, teamId, isSoccer ? '' : '?seasontype=3');
+  // null, not [], on a failed read: [] means "no postseason games", which
+  // during a live bracket writes the "missed playoffs" sentinel for a
+  // team that may well be alive. The caller skips the pick on null.
+  if (!events) return null;
+  return events
+    .filter((e) => !isSoccer || String(e?.seasonType?.id) !== '1')
+    .map((e) => parseScheduleGame(e, teamId, [e?.seasonType?.name]))
+    .sort((a, b) => a.dateMs - b.dateMs);
 }
 
 // Groups a team's completed postseason games by round (reusing
@@ -499,39 +469,24 @@ function buildPlayoffRoundRows(games, rounds, bonusResult, allGames) {
   });
 }
 
-// `sport_rounds` has no unique key, so two overlapping runs (the scheduled
-// cron and a visitor's manual Refresh) can both see a missing row and both
-// insert it — same race event_majors has (see dedupeInsertedRows in
-// update-events.js). After inserting, keep only the lowest-id copy per
-// round name; both racing runs make the same choice, so they converge.
-async function dedupeInsertedSportRows(supabase, league, pickId, roundNames) {
-  const { data: rows, error } = await supabase.from('sport_rounds').select('id, round_name').eq('pick_id', pickId).in('round_name', roundNames);
-  if (error || !rows) return;
-  const keep = {}, extra = [];
-  rows.slice().sort((a, b) => (a.id < b.id ? -1 : 1)).forEach((r) => {
-    if (keep[r.round_name]) extra.push(r.id); else keep[r.round_name] = r.id;
+function syncSportRounds(supabase, league, picks, rowsByPickId, locks, memberNameById) {
+  return syncBreakdownRows(supabase, {
+    ...SPORT_ROUNDS, league, picks, locks, memberNameById,
+    wantedFor: (pick) => roundsWanted(rowsByPickId[pick.id]),
+    // Once ESPN lists a real game for this team, a "missed playoffs" row from
+    // an earlier run (MISSED_PLAYOFFS_ROUND_NAME above) is wrong. Remove it.
+    afterPick: async ({ rows, wanted, ownerName }) => {
+      if (wanted.some((w) => w.name === MISSED_PLAYOFFS_ROUND_NAME)) return;
+      const stale = rows.find((r) => r.round_name === MISSED_PLAYOFFS_ROUND_NAME);
+      if (!stale) return;
+      const { error } = await supabase.from('sport_rounds').delete().eq('id', stale.id);
+      if (error) console.error(`  ${league}: failed to clear stale "missed playoffs" sentinel for ${ownerName}:`, error.message);
+    },
   });
-  if (extra.length === 0) return;
-  const { error: delErr } = await supabase.from('sport_rounds').delete().in('id', extra);
-  if (delErr) console.error(`  ${league}: duplicate round row cleanup failed for pick ${pickId}:`, delErr.message);
-  else console.log(`  ${league}: removed ${extra.length} duplicate round row(s) from a concurrent run`);
-}
-
-// Settings' "—" placeholder and a blank/null value are the same thing for
-// comparison purposes (same reasoning as blankDash in update-events.js) —
-// otherwise a Settings save and the next cron run would keep flipping a
-// field between them.
-function blankDashSport(v) { return v === null || v === undefined || v === '' || v === '—' ? null : v; }
-
-// Display-only, same guardrail as syncEventRows: a failure here is logged
-// and must never stop the base/bonus scoring that runs before it.
-async function syncSportRounds(supabase, league, picks, rowsByPickId, locks, memberNameById) {
-  try { await syncSportRoundsInner(supabase, league, picks, rowsByPickId, locks, memberNameById); }
-  catch (err) { console.error(`  ${league}: breakdown row sync failed:`, err.message); }
 }
 
 // FIX 14 (2026-12) — a "missed playoffs" sentinel (MISSED_PLAYOFFS_ROUND_NAME
-// above) only ever gets cleared by syncSportRoundsInner's own per-pick
+// above) only ever gets cleared by syncSportRounds' own per-pick
 // cleanup, which runs inside the `if (hasPostseason)` branch alongside real
 // round data for that SAME pick. If hasPostseason briefly evaluated true on
 // an earlier run (ESPN's scoreboard occasionally includes a stray or
@@ -568,67 +523,6 @@ async function clearStaleMissedPlayoffsSentinels(supabase, league, picks) {
   } catch (err) {
     console.error(`  ${league}: clearStaleMissedPlayoffsSentinels failed:`, err.message);
   }
-}
-
-async function syncSportRoundsInner(supabase, league, picks, rowsByPickId, locks, memberNameById) {
-  const picksWithRows = picks.filter((p) => rowsByPickId[p.id] && rowsByPickId[p.id].length > 0);
-  if (picksWithRows.length === 0) return;
-  const pickIds = picksWithRows.map((p) => p.id);
-  const { data: existing, error: exErr } = await supabase.from('sport_rounds')
-    .select('id, pick_id, round_name, round_order, opponent, result, series, pts, note').in('pick_id', pickIds);
-  if (exErr) { console.error(`  ${league}: sport_rounds read failed, skipping breakdown sync:`, exErr.message); return; }
-  const byPick = {};
-  (existing || []).forEach((row) => { (byPick[row.pick_id] = byPick[row.pick_id] || []).push(row); });
-
-  let inserted = 0, changed = 0;
-  for (const pick of picksWithRows) {
-    const ownerName = memberNameById[pick.member_id] || pick.member_id;
-    // Same guardrail as event_majors: the commissioner owns this pick's
-    // bonus, breakdown included, once they've locked it.
-    if (isFieldLocked(locks, league, ownerName, 'bonus')) continue;
-    const rows = (byPick[pick.id] || []).slice().sort((a, b) => (Number(a.round_order) || 0) - (Number(b.round_order) || 0));
-    let nextOrder = rows.reduce((m, r) => Math.max(m, Number(r.round_order) || 0), 0);
-    const claimed = {};
-    const insertedNames = [];
-    for (const want of rowsByPickId[pick.id]) {
-      const idx = rows.findIndex((r, i) => !claimed[i] && r.round_name === want.round_name);
-      if (idx >= 0) {
-        claimed[idx] = true;
-        const row = rows[idx];
-        if (locks[`${league}|${ownerName}|row${idx}`]) continue;
-        // Field-level locks (`<League>|<owner>|d<idx>|<field>`), same
-        // convention Settings/Scoreboard already use for event_majors.
-        const patch = {};
-        ['opponent', 'result', 'series', 'note'].forEach((f) => {
-          if (locks[`${league}|${ownerName}|d${idx}|${f}`]) return;
-          if (blankDashSport(row[f]) !== blankDashSport(want[f])) patch[f] = want[f];
-        });
-        if (!locks[`${league}|${ownerName}|d${idx}|pts`] && Number(row.pts) !== Number(want.pts)) patch.pts = want.pts;
-        if (Object.keys(patch).length === 0) continue;
-        const { error: upErr } = await supabase.from('sport_rounds').update(patch).eq('id', row.id);
-        if (upErr) console.error(`  ${league}: sport_rounds update failed for ${ownerName} / ${want.round_name}:`, upErr.message);
-        else changed++;
-      } else {
-        nextOrder += 1;
-        const { error: insErr } = await supabase.from('sport_rounds').insert({ pick_id: pick.id, round_order: nextOrder, ...want });
-        if (insErr) console.error(`  ${league}: sport_rounds insert failed for ${ownerName} / ${want.round_name}:`, insErr.message);
-        else { inserted++; insertedNames.push(want.round_name); }
-      }
-    }
-    if (insertedNames.length > 0) await dedupeInsertedSportRows(supabase, league, pick.id, insertedNames);
-    // If a previously-written "missed playoffs" sentinel (see
-    // MISSED_PLAYOFFS_ROUND_NAME above) is no longer in this run's wanted
-    // rows, ESPN has since published a real game for this team — clear the
-    // stale sentinel so it doesn't sit alongside the real round data.
-    if (!rowsByPickId[pick.id].some((w) => w.round_name === MISSED_PLAYOFFS_ROUND_NAME)) {
-      const stale = rows.find((r) => r.round_name === MISSED_PLAYOFFS_ROUND_NAME);
-      if (stale) {
-        const { error: delErr } = await supabase.from('sport_rounds').delete().eq('id', stale.id);
-        if (delErr) console.error(`  ${league}: failed to clear stale "missed playoffs" sentinel for ${ownerName}:`, delErr.message);
-      }
-    }
-  }
-  if (inserted > 0 || changed > 0) console.log(`  ${league}: breakdown rows — ${inserted} added, ${changed} updated`);
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -696,13 +590,6 @@ async function isChampionshipDecided(sport, league, rounds) {
 }
  
  
-// ── Lock helper ──
-function isFieldLocked(locks, category, ownerName, field) {
-  if (!locks) return false;
-  return !!locks[`${category}|${ownerName}|${field}`];
-}
- 
-
 async function fetchESPNStandings(league, config) {
   try {
     const res = await fetch(config.url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
@@ -789,31 +676,12 @@ function parseEntry(entry, config) {
  */
 function assignBasePointsWithTies(matched, totalMembers) {
   matched.sort((a, b) => b.metric - a.metric);
-  const result = [];
-  let i = 0;
-  while (i < matched.length) {
-    let j = i;
-    while (j < matched.length && matched[j].metric === matched[i].metric) j++;
-    const posSum = Array.from({ length: j - i }, (_, k) => totalMembers - i - k)
-      .reduce((a, b) => a + b, 0);
-    const avgBase = posSum / (j - i);
-    for (let k = i; k < j; k++) result.push({ ...matched[k], newBase: avgBase });
-    i = j;
-  }
-  return result;
+  return assignRankPoints(matched, totalMembers, { metricKey: 'metric' });
 }
 
 module.exports = async function handler(req, res) {
-  const authHeader = req.headers['authorization'];
-  const cronSecret = process.env.CRON_SECRET;
-  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
-  if (!SUPABASE_SERVICE_KEY) {
-    return res.status(500).json({ error: 'Missing SUPABASE_SERVICE_KEY env var' });
-  }
- 
-  const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+  const supabase = startCron(req, res);
+  if (!supabase) return undefined;
   console.log('Fantasy Life — Updating Sports Standings...\n');
  
   const { data: season } = await supabase
@@ -838,9 +706,7 @@ module.exports = async function handler(req, res) {
   const autoLockWrites = {};
   const autoLockFiredWrites = {};
  
-  const { data: members } = await supabase.from('members').select('id, name');
-  const memberNameById = {};
-  (members || []).forEach(m => { memberNameById[m.id] = m.name; });
+  const memberNameById = await loadMemberNames(supabase);
  
   const results = {};
   const currentMonth = new Date().getMonth() + 1;
@@ -1011,31 +877,12 @@ module.exports = async function handler(req, res) {
         console.log(` ${ownerName}: skipped locked/frozen fields: ${skippedFields.join(', ')}`);
       }
 
-      // Optimistic concurrency on whichever of base/bonus this cycle is
-      // actually writing: condition the UPDATE on the pre-update value
-      // this invocation read (m.base/m.bonus), and check whether it
-      // actually matched a row. Without this, two near-simultaneous
-      // invocations of this same cron — the scheduled Vercel cron and a
-      // visitor's manual Refresh (api/refresh-all.js) hitting it around
-      // the same moment, or Vercel itself retrying a cron trigger — both
-      // read the same pre-update row, both independently compute the
-      // same new value from the same ESPN response (harmless on its
-      // own), and both unconditionally overwrote `picks` and pushed
-      // their own score_events row for the same real change: the
-      // Activity Feed showed the change twice and the member got two
-      // push notifications for one score change. Whichever invocation's
-      // UPDATE commits first changes base/bonus away from what this one
-      // read, so the second invocation's conditional UPDATE matches zero
-      // rows — it backs off instead of recording a duplicate.
-      let updateQuery = supabase.from('picks').update(updateObj).eq('id', m.id);
-      if (baseWritable) updateQuery = updateQuery.eq('base', m.base);
-      if (bonusWritable) updateQuery = updateQuery.eq('bonus', m.bonus);
-      const { data: updatedRows, error: updateErr } = await updateQuery.select('id');
-      if (updateErr) { console.error(` Failed to update ${m.member_id}:`, updateErr.message); continue; }
-      if (!updatedRows || updatedRows.length === 0) {
-        console.log(` ${m.member_id}: base/bonus changed under us (a concurrent run already applied this) — skipping duplicate score event`);
-        continue;
-      }
+      const expected = {};
+      if (baseWritable) expected.base = m.base;
+      if (bonusWritable) expected.bonus = m.bonus;
+      const write = await updatePickScore(supabase, m.id, updateObj, expected);
+      if (write.error) { console.error(` Failed to update ${m.member_id}:`, write.error.message); continue; }
+      if (!write.ok) { console.log(` ${m.member_id}: a concurrent run already applied this, skipping`); continue; }
 
       updated++;
 
@@ -1043,9 +890,7 @@ module.exports = async function handler(req, res) {
       // actually moved, now accounting for a bonus change same as base.
       const newBaseVal = baseWritable ? (Number(m.newBase) || 0) : (Number(m.base) || 0);
       const newBonusVal = bonusWritable ? bonusResult.tier : (Number(m.bonus) || 0);
-      const oldTotal = (Number(m.base) || 0) + (Number(m.bonus) || 0);
-      const newTotal = newBaseVal + newBonusVal;
-      const delta = Math.round((newTotal - oldTotal) * 10) / 10;
+      const delta = scoreDelta(m, { base: newBaseVal, bonus: newBonusVal });
       if (delta !== 0) {
         const causeParts = [];
         if (baseWritable) causeParts.push(m.espnTeam + (m.record ? ` (${m.record})` : ''));

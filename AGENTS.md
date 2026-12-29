@@ -255,6 +255,28 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   that without re-checking the RLS policies in `supabase/phase1_commissioner_auth.sql`.
 - Toll amount/currency: `src/constants/paywall.js`.
 
+## Shared cron code (`api/_lib/`)
+
+Change these once instead of editing each cron. They don't count toward the
+12-function cap.
+
+- `scoring.js`: `startCron()` (secret and service-key checks, client),
+  `loadMemberNames()`, `isFieldLocked()`, `assignRankPoints()` (tie-averaged
+  ranking points), `isActive()`, `updatePickScore()` (the guarded `picks`
+  write) and `scoreDelta()`. Every score write goes through
+  `updatePickScore()`; log a score event only when it returns `ok`.
+- `breakdownRows.js`: `syncBreakdownRows()` for `sport_rounds` and
+  `event_majors`, locks included. College passes `orderFollowsWanted`; the pro
+  leagues and events add new rows last.
+- `postseason.js`: round matching and team schedules. A failed read is `null`.
+  update-sports.js must keep it apart from "no games", or it writes "missed
+  the playoffs".
+- `awardPages.js`, `fantasyYear.js`: Wikipedia pages. `pickMatch.js`: names to
+  ESPN teams and athletes. `dates.js`: date helpers. `supabase.js`: the
+  project URL.
+- Kept apart on purpose: each cron's round tables and points, how Oscar and
+  Grammy winners are read, and the pro and college team matchers.
+
 ## Activity feed (Scoreboard sidebar)
 
 - `score_events` (`supabase/phase7_score_events.sql` — numbered 7 because
@@ -292,8 +314,8 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   — logged, not pushed as a duplicate — instead of double-recording the
   change. `update-entertainment.js` folds this into its existing
   `writeFailed` flag (a lost race means the same thing as a failed write
-  for this purpose: nothing to diff from this invocation's perspective);
-  every other cron here uses the same shape inline.
+  for this purpose: nothing to diff from this invocation's perspective).
+  All of them do this through `updatePickScore()` in `api/_lib/scoring.js`.
   (`api/_lib/push.js`) to batch-insert the run's `scoreEvents` and send
   the resulting pushes — extracted there (originally inline, only in
   update-sports.js) specifically so this logic has one copy shared across
@@ -596,8 +618,12 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   `auto_date`. To set a date by hand, change `event_date` alone. To keep a
   film off the Calendar, delete it in Settings; a row deleted from the
   table comes back.
-- Not built yet: confirming sports dates from ESPN. Until then, sports rows
-  stay TBD unless edited.
+- Sports dates come from ESPN (`api/_lib/espnDates.js`, one entry per
+  `event_key`) once it lists the event, and are rechecked daily until they
+  pass. A date more than 14 days from the current one is held, same as above.
+  ESPN has nothing for the NFL Draft, CFP Selection Day, Grammy nominations,
+  Grammys or Oscar nominations; those stay TBD until set by hand (if the
+  estimate is already right, set `is_date_tbd` to false instead).
 
 ## Draft-time pick lookup (autocomplete / "did you mean")
 

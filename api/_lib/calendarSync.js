@@ -5,7 +5,8 @@
 //   1. adds the fixed event list (calendarTemplate.js) if the season has no
 //      events besides films yet;
 //   2. sets the Oscar date from Wikipedia, the source scoring already uses;
-//   3. matches film rows to film_entries, the films the scoreboard counts.
+//   3. matches film rows to film_entries, the films the scoreboard counts;
+//   4. sets sports dates from ESPN's schedules (espnDates.js) as they come out.
 //
 // It never touches a row a person entered or changed: it only manages rows
 // where auto_date is set and still equals event_date. It never deletes
@@ -13,11 +14,13 @@
 //
 // Lives under api/_lib/ so it doesn't count toward Vercel's 12-function cap.
 
-const { seasonTemplate, addDays } = require('./calendarTemplate');
+const { seasonTemplate } = require('./calendarTemplate');
+const { addDays, localDateString } = require('./dates');
+const { fetchEspnDates } = require('./espnDates');
 const { fetchWikipediaWikitext, resolveOscarNight } = require('./fantasyYear');
 
-// A confirmed Oscar date moving further than this is more likely a bad page
-// edit than a real change, so it's reported instead of applied.
+// A confirmed date, or any sports date, moving further than this is more likely
+// a bad page edit or a misread schedule, so it's reported instead of applied.
 const MAX_JUMP_DAYS = 14;
 // Many credits are documentaries and TV specials that never earn anything.
 // They're listed until this long after release, then dropped.
@@ -98,8 +101,8 @@ const check = (what, { data, error }) => {
   return data || [];
 };
 
-async function runCalendarSync(supabase, { now = new Date(), fetchWikitext = fetchWikipediaWikitext } = {}) {
-  const today = now.toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+async function runCalendarSync(supabase, { now = new Date(), fetchWikitext = fetchWikipediaWikitext, fetchSchedule } = {}) {
+  const today = localDateString(now);
   const { data: season, error: seasonErr } = await supabase.from('seasons').select('year, fy_start, fy_end').eq('status', 'active').maybeSingle();
   if (seasonErr) throw new Error('season lookup failed: ' + seasonErr.message);
   if (!season) return { skipped: 'no_active_season' };
@@ -108,8 +111,17 @@ async function runCalendarSync(supabase, { now = new Date(), fetchWikitext = fet
   const read = await supabase.from('calendar_events').select('id, title, subtitle, event_date, event_type, event_key, auto_date, is_date_tbd').eq('season_year', year);
   if (read.error && /event_key|auto_date|is_date_tbd/.test(read.error.message || '')) return { season: year, skipped: 'phase30_sql_not_run' };
   let rows = check('calendar read', read);
-  const counts = { events_added: 0, films_added: 0, films_updated: 0, films_removed: 0 };
+  const counts = { events_added: 0, films_added: 0, films_updated: 0, films_removed: 0, dates_set: 0 };
   const held = [];
+  const setDate = async (row, date, trusted) => {
+    if (row.event_date === date && !row.is_date_tbd) return;
+    if (!trusted && daysBetween(row.event_date, date) > MAX_JUMP_DAYS) {
+      held.push({ title: row.title, from: row.event_date, to: date });
+      return;
+    }
+    check(`${row.title} date update`, await guarded(supabase.from('calendar_events').update({ event_date: date, auto_date: date, is_date_tbd: false }), row));
+    counts.dates_set++;
+  };
 
   // 1. A new season: add the fixed list. One insert, so it's all or nothing.
   if (!rows.some((r) => r.event_type !== 'film_release')) {
@@ -127,14 +139,7 @@ async function runCalendarSync(supabase, { now = new Date(), fetchWikitext = fet
     const found = await resolveOscarNight(year, fetchWikitext);
     // The ceremony closing season Y is always early in Y+1.
     if (found && found >= `${year + 1}-01-15` && found <= `${year + 1}-05-31`) oscarNight = found;
-    for (const row of oscarNight ? oscarRows : []) {
-      if (row.event_date === oscarNight && !row.is_date_tbd) continue;
-      if (!row.is_date_tbd && daysBetween(row.event_date, oscarNight) > MAX_JUMP_DAYS) {
-        held.push({ title: row.title, from: row.event_date, to: oscarNight });
-        continue;
-      }
-      check('Oscar date update', await guarded(supabase.from('calendar_events').update({ event_date: oscarNight, auto_date: oscarNight, is_date_tbd: false }), row));
-    }
+    for (const row of oscarNight ? oscarRows : []) await setDate(row, oscarNight, row.is_date_tbd);
   }
 
   // 3. Films.
@@ -161,7 +166,13 @@ async function runCalendarSync(supabase, { now = new Date(), fetchWikitext = fet
     counts.films_removed = plan.deletes.length;
   }
 
-  return Object.assign({ season: year, held }, counts);
+  // 4. Sports. Last, so a slow ESPN can't hold up anything above. A confirmed
+  // date is rechecked until it passes, in case the event moves.
+  const sportsRows = rows.filter((r) => r.event_key && isManaged(r) && (r.is_date_tbd || r.event_date >= today));
+  const espn = await fetchEspnDates(year, sportsRows.map((r) => r.event_key), fetchSchedule);
+  for (const row of sportsRows) if (espn.dates[row.event_key]) await setDate(row, espn.dates[row.event_key], false);
+
+  return Object.assign({ season: year, held, espn_failed: espn.failed }, counts);
 }
 
 module.exports = { runCalendarSync, __testing: { buildFilmRows, planFilmChanges, filmDateIso, normTitle } };

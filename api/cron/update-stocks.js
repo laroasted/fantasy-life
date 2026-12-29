@@ -20,40 +20,9 @@
  * uses to avoid re-applying a split it already folded in.
  */
  
-const { createClient } = require('@supabase/supabase-js');
+const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
- 
-/**
- * Assigns base points with split/average tiebreaker logic.
- * Input array must already be sorted descending by pctChange before calling.
- *
- * Example — 2-way tie for 1st out of 12:
- *   (12+11) / 2 = 11.5 each
- */
-function assignBasePointsWithTiebreaker(results, totalMembers) {
-  var n = results.length;
-  var i = 0;
-  while (i < n) {
-    var j = i;
-    while (j < n && results[j].pctChange === results[i].pctChange) j++;
-    var pointSum = 0;
-    for (var p = i; p < j; p++) pointSum += (totalMembers - p);
-    var avgPoints = Math.round((pointSum / (j - i)) * 100) / 100;
-    for (var p = i; p < j; p++) {
-      results[p].newBase = avgPoints;
-      results[p].rank = i + 1;
-    }
-    i = j;
-  }
-  return results;
-}
- 
-function isFieldLocked(locks, category, ownerName, field) {
-  return locks ? !!locks[category + '|' + ownerName + '|' + field] : false;
-}
  
 /**
  * Fetches the current price, plus any stock splits between `sinceUnix`
@@ -113,11 +82,8 @@ function failRun(res, what, err) {
 }
 
 module.exports = async function handler(req, res) {
-  var authHeader = req.headers['authorization'], cronSecret = process.env.CRON_SECRET;
-  if (!cronSecret || authHeader !== 'Bearer ' + cronSecret) return res.status(401).json({ error: 'Unauthorized' });
-  if (!SUPABASE_SERVICE_KEY) return res.status(500).json({ error: 'Missing SUPABASE_SERVICE_KEY env var' });
- 
-  var supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+  var supabase = startCron(req, res);
+  if (!supabase) return undefined;
   console.log('📈 Fetching stock prices...\n');
  
   var { data: season } = await supabase.from('seasons').select('year, locks, draft_date').eq('status', 'active').single();
@@ -129,9 +95,7 @@ module.exports = async function handler(req, res) {
   // slightly-too-wide window of "did this split since draft" costs nothing.
   var draftDateUnix = season.draft_date ? Math.floor(new Date(season.draft_date).getTime() / 1000) : null;
  
-  var { data: membersArr } = await supabase.from('members').select('id, name');
-  var memberNameById = {};
-  (membersArr || []).forEach(function(m) { memberNameById[m.id] = m.name; });
+  var memberNameById = await loadMemberNames(supabase);
  
   var { data: picks, error: pickErr } = await supabase.from('picks').select('id, member_id, pick, base').eq('season_year', seasonYear).eq('category', 'Stock');
   // A read error is a failed run (non-200, so cron_runs logs ok=false,
@@ -216,7 +180,7 @@ module.exports = async function handler(req, res) {
  
   // Sort descending by pctChange, then apply tiebreaker
   priceResults.sort(function(a, b) { return b.pctChange - a.pctChange; });
-  priceResults = assignBasePointsWithTiebreaker(priceResults, picks.length);
+  priceResults = assignRankPoints(priceResults, picks.length, { metricKey: 'pctChange' });
  
   var updated = 0, rankings = [];
   // Collected across every stock pick, then batch-written once at the end
@@ -251,25 +215,9 @@ module.exports = async function handler(req, res) {
     if (closePriceLocked) skipped.push('closePrice');
     if (skipped.length > 0) console.log('  ' + ownerName + ': skipped locked: ' + skipped.join(', '));
  
-    // Optimistic concurrency on `base` (the only field this diffs into a
-    // score event — see the scoreEvents comment above) — same reasoning
-    // and same fix as update-sports.js's equivalent comment: without
-    // conditioning this UPDATE on the pre-update value just read
-    // (r.base), two near-simultaneous invocations of this cron (the
-    // scheduled run and a visitor's manual Refresh via
-    // api/refresh-all.js, or a retried Vercel cron trigger) both compute
-    // the same new base from the same fetched price and both push their
-    // own score_events row for the same real change. Whichever commits
-    // first changes `base` away from what this invocation read, so a
-    // second invocation's conditional UPDATE matches zero rows.
-    var pickUpdateQuery = supabase.from('picks').update(pickUpdate).eq('id', r.id);
-    if (!baseLocked) pickUpdateQuery = pickUpdateQuery.eq('base', r.base);
-    var { data: updatedPickRows, error: pickUpdateErr } = await pickUpdateQuery.select('id');
-    if (pickUpdateErr) { console.error('  Failed to update pick ' + r.member_id + ':', pickUpdateErr.message); continue; }
-    if (!updatedPickRows || updatedPickRows.length === 0) {
-      console.log('  ' + r.member_id + ': base changed under us (a concurrent run already applied this) — skipping duplicate score event');
-      continue;
-    }
+    var write = await updatePickScore(supabase, r.id, pickUpdate, baseLocked ? {} : { base: r.base });
+    if (write.error) { console.error('  Failed to update pick ' + r.member_id + ':', write.error.message); continue; }
+    if (!write.ok) { console.log('  ' + r.member_id + ': a concurrent run already applied this, skipping'); continue; }
 
     var stockUpdate = {};
     if (!closePriceLocked) stockUpdate.close_price = r.closePrice;
@@ -292,7 +240,7 @@ module.exports = async function handler(req, res) {
     // === r.base and delta is naturally 0, no special case needed to
     // skip locked no-ops.
     var newBaseVal = baseLocked ? (Number(r.base) || 0) : (Number(r.newBase) || 0);
-    var delta = Math.round((newBaseVal - (Number(r.base) || 0)) * 10) / 10;
+    var delta = scoreDelta({ base: r.base }, { base: newBaseVal });
     if (delta !== 0) {
       scoreEvents.push({
         season_year: seasonYear,

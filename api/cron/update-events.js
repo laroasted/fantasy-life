@@ -44,15 +44,14 @@
  *   source only lists semifinalists, so everyone else reads "Before SF".
  */
  
-const { createClient } = require('@supabase/supabase-js');
+const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, isActive, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
+const { syncBreakdownRows, EVENT_MAJORS } = require('../_lib/breakdownRows');
 const { findEspnPlayer } = require('../_lib/athleteSearch');
 // Athlete-name matching is shared with the game-day push (api/_lib/pickMatch.js).
 const { ATHLETE_NAME_ALIASES: NAME_ALIASES, normalizeStr, matchAthleteStrict } = require('../_lib/pickMatch');
 
-const SUPABASE_URL = process.env.SUPABASE_URL || 'https://cyojbvijcfbyprrlunyn.supabase.co';
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
  
 const EVENT_LEAGUES = {
   Tennis: { metricType: 'points', sortDirection: 'desc', activeStart: { month: 2, day: 1 }, freezeDate: { month: 1, day: 31 } },
@@ -65,29 +64,6 @@ const EVENT_LEAGUES = {
 
 // Name aliases, normalizeStr() and matchAthleteStrict() are in
 // api/_lib/pickMatch.js (required above).
-
-/**
- * Assigns base points with split/average tiebreaker logic.
- */
-function assignBasePointsWithTiebreaker(matched, totalMembers) {
-  var n = matched.length;
-  var i = 0;
-  while (i < n) {
-    var j = i;
-    while (j < n && matched[j].metric === matched[i].metric) j++;
-    var pointSum = 0;
-    for (var p = i; p < j; p++) pointSum += (totalMembers - p);
-    var avgPoints = Math.round((pointSum / (j - i)) * 100) / 100;
-    for (var p = i; p < j; p++) {
-      matched[p].newBase = avgPoints;
-      matched[p].rank = i + 1;
-    }
-    i = j;
-  }
-  return matched;
-}
- 
-function isFieldLocked(locks, category, ownerName, field) { return locks ? !!locks[category + '|' + ownerName + '|' + field] : false; }
 
 // ═══════════════════════════════════════════════════════════════════════
 // F1 FEATURED-GP BONUS — matched by RACE NAME, never by calendar date.
@@ -180,104 +156,15 @@ function finishText(f) {
   return { R: 'DNF', D: 'DSQ', W: 'DNS', N: 'NC', E: 'EX', F: 'DNQ' }[f.positionText] || f.positionText || null;
 }
 
-// Writes the per-event breakdown shown under an expanded Scoreboard row
-// (event_majors) for Tennis, Golf and F1. Before this, only
-// picks.bonus/bonus_note were automated, so a bonus total could move while
-// the breakdown table (hand-entered rows) never gained the new event.
-//
-// `events`: [{ label, rowMatch(lowerName) → bool, rowFor(pickName) →
-// { result, score, pts } }], one per bonus event that has finished. Every
-// pick gets a row per event ("Outside P3" / "Before SF" included), so the
-// table reads the same for everyone and its total matches the bonus.
-//
-// Guardrails, same as the bonus write: skips a pick whose bonus is locked
-// (the commissioner owns that pick's bonus, breakdown included) and any
-// single row locked in Settings (`<League>|<owner>|row<idx>`, idx =
-// position in event_order order, the index Scoreboard.jsx's rowLockIcon
-// and SeasonSettings.jsx use). Existing rows are matched by name and
-// updated in place, never duplicated; unchanged rows aren't rewritten.
-// The Scoreboard reader shows a null text column as "—", and Settings
-// writes "—" back as null, so treat the two as the same value here;
-// otherwise a Settings save and the next cron run would keep flipping a
-// row between them.
-function blankDash(v) { return v === null || v === undefined || v === '' || v === '\u2014' ? null : v; }
-
-// Two overlapping runs (the scheduled cron and a visitor's Refresh, which
-// runs this same handler in-process, or a retried trigger) can both see a
-// missing row and both insert it; there's no unique key on event_majors
-// to stop that. After inserting, keep only the lowest-id copy of each
-// row this run added. Both racing runs make the same choice, so they
-// converge on one row instead of fighting.
-async function dedupeInsertedRows(supabase, league, pickId, labels) {
-  var { data: rows, error } = await supabase.from('event_majors').select('id, event_name').eq('pick_id', pickId).in('event_name', labels);
-  if (error || !rows) return;
-  var keep = {}, extra = [];
-  rows.slice().sort(function (a, b) { return a.id < b.id ? -1 : 1; }).forEach(function (r) {
-    if (keep[r.event_name]) extra.push(r.id); else keep[r.event_name] = r.id;
+function syncEventRows(supabase, league, picks, events, locks, memberNameById) {
+  return syncBreakdownRows(supabase, {
+    ...EVENT_MAJORS, league, picks, locks, memberNameById,
+    wantedFor: (pick) => events.map((ev) => ({
+      name: ev.label,
+      matches: (stored) => ev.rowMatch((stored || '').toLowerCase()),
+      values: { note: null, ...ev.rowFor(pick.pick) },
+    })),
   });
-  if (extra.length === 0) return;
-  var { error: delErr } = await supabase.from('event_majors').delete().in('id', extra);
-  if (delErr) console.error('  ' + league + ': duplicate row cleanup failed for pick ' + pickId + ':', delErr.message);
-  else console.log('  ' + league + ': removed ' + extra.length + ' duplicate breakdown row(s) from a concurrent run');
-}
-
-async function syncEventRows(supabase, league, picks, events, locks, memberNameById) {
-  // Display-only: a failure here is logged and must never stop the
-  // base/bonus scoring that runs after it.
-  try { await syncEventRowsInner(supabase, league, picks, events, locks, memberNameById); }
-  catch (err) { console.error('  ' + league + ': breakdown row sync failed:', err.message); }
-}
-
-async function syncEventRowsInner(supabase, league, picks, events, locks, memberNameById) {
-  if (!events.length || !picks.length) return;
-  var pickIds = picks.map(function (p) { return p.id; });
-  var { data: existing, error: exErr } = await supabase.from('event_majors')
-    .select('id, pick_id, event_name, event_order, result, score, pts').in('pick_id', pickIds);
-  if (exErr) { console.error('  ' + league + ': event_majors read failed, skipping breakdown sync:', exErr.message); return; }
-  var byPick = {};
-  (existing || []).forEach(function (row) { (byPick[row.pick_id] = byPick[row.pick_id] || []).push(row); });
-
-  var inserted = 0, changed = 0;
-  for (var pick of picks) {
-    var ownerName = memberNameById[pick.member_id] || pick.member_id;
-    if (isFieldLocked(locks, league, ownerName, 'bonus')) continue;
-    var rows = (byPick[pick.id] || []).slice().sort(function (a, b) { return (Number(a.event_order) || 0) - (Number(b.event_order) || 0); });
-    var maxOrder = rows.reduce(function (m, r) { return Math.max(m, Number(r.event_order) || 0); }, 0);
-
-    // A row can belong to only one event: once claimed, no later event's
-    // matcher can grab it (belt and braces on top of the word-boundary
-    // matchers, so "AUS GP" can never be taken as the US GP row).
-    var claimed = {};
-    var insertedLabels = [];
-    for (var ev of events) {
-      var want = ev.rowFor(pick.pick);
-      var idx = rows.findIndex(function (r, i) { return !claimed[i] && ev.rowMatch((r.event_name || '').toLowerCase()); });
-      if (idx >= 0) {
-        claimed[idx] = true;
-        var row = rows[idx];
-        if (locks[league + '|' + ownerName + '|row' + idx]) continue;
-        // Field-level locks from Settings (`<League>|<owner>|d<idx>|<field>`)
-        // protect just that field; the rest of the row still updates.
-        var patch = {};
-        ['result', 'score', 'pts'].forEach(function (f) {
-          if (locks[league + '|' + ownerName + '|d' + idx + '|' + f]) return;
-          var same = f === 'pts' ? Number(row.pts) === want.pts : blankDash(row[f]) === blankDash(want[f]);
-          if (!same) patch[f] = want[f];
-        });
-        if (Object.keys(patch).length === 0) continue;
-        var { error: upErr } = await supabase.from('event_majors').update(patch).eq('id', row.id);
-        if (upErr) console.error('  ' + league + ': event_majors update failed for ' + ownerName + ' / ' + ev.label + ':', upErr.message);
-        else changed++;
-      } else {
-        maxOrder += 1;
-        var { error: insErr } = await supabase.from('event_majors').insert(Object.assign({ pick_id: pick.id, event_name: ev.label, event_order: maxOrder, note: null }, want));
-        if (insErr) console.error('  ' + league + ': event_majors insert failed for ' + ownerName + ' / ' + ev.label + ':', insErr.message);
-        else { inserted++; insertedLabels.push(ev.label); }
-      }
-    }
-    if (insertedLabels.length > 0) await dedupeInsertedRows(supabase, league, pick.id, insertedLabels);
-  }
-  console.log('  ' + league + ': breakdown rows — ' + inserted + ' added, ' + changed + ' updated');
 }
 
 function f1BreakdownEvents(races) {
@@ -592,12 +479,6 @@ function isGolfActive(seasonYear, majorWindow, now) {
   return today >= start && today <= seasonYear + '-08-31';
 }
 
-function isActive(config) {
-  var now = new Date(), month = now.getMonth() + 1, day = now.getDate(), today = month * 100 + day;
-  var start = config.activeStart.month * 100 + config.activeStart.day, freeze = config.freezeDate.month * 100 + config.freezeDate.day;
-  return start <= freeze ? (today >= start && today <= freeze) : (today >= start || today <= freeze);
-}
- 
 async function fetchTennisRankings() {
   try {
     var res = await fetch('https://site.api.espn.com/apis/site/v2/sports/tennis/atp/rankings', { headers: { 'User-Agent': 'Mozilla/5.0' } });
@@ -850,11 +731,8 @@ function isAutoMajorNote(note) {
 }
 
 module.exports = async function handler(req, res) {
-  var authHeader = req.headers['authorization'], cronSecret = process.env.CRON_SECRET;
-  if (!cronSecret || authHeader !== 'Bearer ' + cronSecret) return res.status(401).json({ error: 'Unauthorized' });
-  if (!SUPABASE_SERVICE_KEY) return res.status(500).json({ error: 'Missing SUPABASE_SERVICE_KEY env var' });
- 
-  var supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
+  var supabase = startCron(req, res);
+  if (!supabase) return undefined;
   console.log(' Fantasy Life — Updating Event Rankings...\n');
  
   var { data: season } = await supabase.from('seasons').select('year, locks, fy_start, fy_end').eq('status', 'active').single();
@@ -871,9 +749,7 @@ module.exports = async function handler(req, res) {
   }
  
   var seasonYear = season.year, locks = season.locks || {};
-  var { data: membersArr } = await supabase.from('members').select('id, name');
-  var memberNameById = {};
-  (membersArr || []).forEach(function(m) { memberNameById[m.id] = m.name; });
+  var memberNameById = await loadMemberNames(supabase);
  
   var results = {};
   // Collected across all three leagues, then batch-written once at the
@@ -984,7 +860,7 @@ module.exports = async function handler(req, res) {
     if (config.sortDirection === 'asc') matched.sort(function(a, b) { return a.metric - b.metric; });
     else matched.sort(function(a, b) { return b.metric - a.metric; });
 
-    matched = assignBasePointsWithTiebreaker(matched, picks.length);
+    matched = assignRankPoints(matched, picks.length, { metricKey: 'metric' });
 
     // ── Bonus resolution (F1 featured GPs / Tennis+Golf majors) ──
     // See FEATURED_GPS/MAJOR_NAMES + the 2026-11 changelog at the top of
@@ -1031,24 +907,12 @@ module.exports = async function handler(req, res) {
       if (bonusEntry && bonusLocked) skipped.push('bonus');
       if (skipped.length > 0) console.log('  ' + ownerName + ': skipped locked: ' + skipped.join(', '));
 
-      // Optimistic concurrency on whichever of base/bonus this cycle
-      // writes — same fix, same reasoning as update-sports.js's
-      // identical comment: without conditioning on the pre-update value
-      // just read (m.base/m.bonus), two near-simultaneous invocations of
-      // this cron (the scheduled run and a visitor's manual Refresh via
-      // api/refresh-all.js, or a retried Vercel cron trigger) both push
-      // their own score_events row for the same real change. Whichever
-      // commits first moves base/bonus away from what this one read, so
-      // a second invocation's conditional UPDATE matches zero rows.
-      var updateQuery = supabase.from('picks').update(updateObj).eq('id', m.id);
-      if (!baseLocked) updateQuery = updateQuery.eq('base', m.base);
-      if (bonusWritable) updateQuery = updateQuery.eq('bonus', m.bonus);
-      var { data: updatedRows, error: updateErr } = await updateQuery.select('id');
-      if (updateErr) { console.error(' Failed to update ' + m.member_id + ':', updateErr.message); continue; }
-      if (!updatedRows || updatedRows.length === 0) {
-        console.log('  ' + m.member_id + ': base/bonus changed under us (a concurrent run already applied this) — skipping duplicate score event');
-        continue;
-      }
+      var expected = {};
+      if (!baseLocked) expected.base = m.base;
+      if (bonusWritable) expected.bonus = m.bonus;
+      var write = await updatePickScore(supabase, m.id, updateObj, expected);
+      if (write.error) { console.error(' Failed to update ' + m.member_id + ':', write.error.message); continue; }
+      if (!write.ok) { console.log('  ' + m.member_id + ': a concurrent run already applied this, skipping'); continue; }
       updated++;
 
       // Diff against the pre-update row (m.base, m.bonus) to log what
@@ -1058,9 +922,7 @@ module.exports = async function handler(req, res) {
       // set, so it stays equal to the pre-update value and contributes 0
       // to delta — no special case needed to skip locked no-ops.
       var newBaseVal = baseLocked ? (Number(m.base) || 0) : (Number(m.newBase) || 0);
-      var oldTotal = (Number(m.base) || 0) + (Number(m.bonus) || 0);
-      var newTotal = newBaseVal + newBonusVal;
-      var delta = Math.round((newTotal - oldTotal) * 10) / 10;
+      var delta = scoreDelta(m, { base: newBaseVal, bonus: newBonusVal });
       if (delta !== 0) {
         var causeParts = [];
         if (!baseLocked) causeParts.push(m.espnName ? (m.espnName + ' (' + m.record + ')') : 'Not found');

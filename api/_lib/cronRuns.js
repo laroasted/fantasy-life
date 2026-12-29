@@ -24,8 +24,8 @@
 // SQL: select started_at from cron_runs where job = 'X' and ok
 // order by started_at desc limit 1.
 const { createClient } = require('@supabase/supabase-js');
+const { SUPABASE_URL } = require('./supabase');
 
-const SUPABASE_URL_DEFAULT = 'https://cyojbvijcfbyprrlunyn.supabase.co';
 const RETENTION_DAYS = 90;
 const LOG_BUDGET_MS = 8000;
 const UNMATCHED_ALERT_MS = 3 * 24 * 60 * 60 * 1000;
@@ -349,7 +349,7 @@ async function checkAlerts(supabase, job) {
 async function recordRun({ job, trigger, startedAt, finishedAt, status, body, thrown }) {
   const key = process.env.SUPABASE_SERVICE_KEY;
   if (!key) return;
-  const supabase = createClient(process.env.SUPABASE_URL || SUPABASE_URL_DEFAULT, key, {
+  const supabase = createClient(SUPABASE_URL, key, {
     auth: { persistSession: false },
   });
 

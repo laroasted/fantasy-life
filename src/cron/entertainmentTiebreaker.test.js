@@ -4,7 +4,8 @@
 // Tie-averaged base points for Actor/Actress (update-entertainment.js).
 // Pure function, no network or database.
 
-const { assignBasePointsWithTiebreaker } = require('../../api/cron/update-entertainment');
+const { assignRankPoints } = require('../../api/_lib/scoring');
+const assignBasePointsWithTiebreaker = (rows, n) => assignRankPoints(rows, n, { metricKey: 'totalScore', pointsKey: 'base' });
 
 describe('assignBasePointsWithTiebreaker (update-entertainment.js)', () => {
   test('no ties: 12 → 1 by rank', () => {
