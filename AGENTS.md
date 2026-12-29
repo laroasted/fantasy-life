@@ -561,7 +561,13 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
   Logged in `cron_runs` as job `game-day` (Health row "Game-day pushes",
   `CRON_JOBS` slot 15:00 UTC in summer, 16:00 in winter); test calls (`memberId`,
   `dryRun`) aren't logged. Manual test: POST with the `CRON_SECRET`
-  bearer and `{ "dryRun": true }`.
+  bearer and `{ "dryRun": true }`, or Settings → Push Test → "Game-day
+  test" (`?action=test-member` with `kind: "game-day"`, commissioner
+  session): a dry run for everyone, then that member's own push sent for
+  real, plus a summary of members reached and leagues that couldn't be
+  read. Like the real run, it sends nothing on a day none of the member's
+  picks play (no "no games" or "couldn't read" push); the Settings row says
+  why instead. Also not logged.
 - **Shared pick matching** (`api/_lib/pickMatch.js`): the team and athlete
   matchers used by `update-sports.js` (pro teams), `update-college.js`
   (college teams, exported as `matchCollegeTeam`/`COLLEGE_NAME_ALIASES`)
