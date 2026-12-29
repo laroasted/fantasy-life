@@ -22,9 +22,23 @@ function startCron(req, res) {
   return createClient(SUPABASE_URL, key);
 }
 
-/** { memberId: name } for every member. */
+/**
+ * The active season's row, or null when there isn't one. A failed read
+ * throws, so the run is logged as failed instead of "no active season".
+ */
+async function loadActiveSeason(supabase, columns) {
+  const { data, error } = await supabase.from('seasons').select(columns).eq('status', 'active').maybeSingle();
+  if (error) throw new Error('season read failed: ' + error.message);
+  return data || null;
+}
+
+/**
+ * { memberId: name } for every member. A failed read throws: locks are keyed
+ * by member name, so carrying on without names would overwrite locked scores.
+ */
 async function loadMemberNames(supabase) {
-  const { data } = await supabase.from('members').select('id, name');
+  const { data, error } = await supabase.from('members').select('id, name');
+  if (error) throw new Error('members read failed: ' + error.message);
   const names = {};
   (data || []).forEach((m) => { names[m.id] = m.name; });
   return names;
@@ -102,4 +116,19 @@ function scoreDelta(before, after) {
   return Math.round((total(after) - total(before)) * 10) / 10;
 }
 
-module.exports = { startCron, loadMemberNames, isFieldLocked, assignRankPoints, isActive, updatePickScore, scoreDelta };
+/** results[category] for a category whose picks couldn't be read. */
+const picksReadFailed = (error) => ({ status: 'error', reason: 'picks read failed: ' + error.message });
+
+/**
+ * Sends the final response. Any category with status 'error' makes the run a
+ * 500, so the run log and Settings → Health show it as failed.
+ */
+function finishRun(res, body) {
+  const failed = Object.keys(body.results).filter((k) => body.results[k] && body.results[k].status === 'error');
+  if (failed.length === 0) return res.status(200).json(body);
+  const error = failed.map((k) => k + ' ' + (body.results[k].reason || body.results[k].error)).join('; ');
+  console.error('Finished with errors: ' + error);
+  return res.status(500).json(Object.assign({}, body, { message: undefined, error }));
+}
+
+module.exports = { startCron, loadActiveSeason, loadMemberNames, picksReadFailed, finishRun, isFieldLocked, assignRankPoints, isActive, updatePickScore, scoreDelta };

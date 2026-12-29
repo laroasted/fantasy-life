@@ -44,7 +44,7 @@
  *   source only lists semifinalists, so everyone else reads "Before SF".
  */
  
-const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, isActive, updatePickScore, scoreDelta } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, picksReadFailed, finishRun, isFieldLocked, assignRankPoints, isActive, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
 const { syncBreakdownRows, EVENT_MAJORS } = require('../_lib/breakdownRows');
@@ -735,7 +735,7 @@ module.exports = async function handler(req, res) {
   if (!supabase) return undefined;
   console.log(' Fantasy Life — Updating Event Rankings...\n');
  
-  var { data: season } = await supabase.from('seasons').select('year, locks, fy_start, fy_end').eq('status', 'active').single();
+  var season = await loadActiveSeason(supabase, 'year, locks, fy_start, fy_end');
   if (!season) return res.status(200).json({ message: 'No active season found, skipping' });
 
   // Draft → Oscar night window for Tennis/Golf majors (see windowYears).
@@ -769,7 +769,8 @@ module.exports = async function handler(req, res) {
       // from the same data that set the (now frozen) bonus. Without this,
       // a league that froze before this sync existed (Golf, Aug 31) would
       // never get rows for the majors it already scored.
-      var { data: frozenPicks } = await supabase.from('picks').select('id, member_id, pick').eq('season_year', seasonYear).eq('category', league);
+      var { data: frozenPicks, error: frozenErr } = await supabase.from('picks').select('id, member_id, pick').eq('season_year', seasonYear).eq('category', league);
+      if (frozenErr) { results[league] = picksReadFailed(frozenErr); continue; }
       if (frozenPicks && frozenPicks.length > 0) {
         var frozenBonus = await fetchBonusData(league, seasonYear, majorWindow);
         await syncEventRows(supabase, league, frozenPicks, frozenBonus.events, locks, memberNameById);
@@ -779,7 +780,8 @@ module.exports = async function handler(req, res) {
     }
  
     var { data: picks, error: pickErr } = await supabase.from('picks').select('id, member_id, pick, base, bonus, bonus_note').eq('season_year', seasonYear).eq('category', league);
-    if (pickErr || !picks || picks.length === 0) { results[league] = { status: 'skipped', reason: 'no picks' }; continue; }
+    if (pickErr) { results[league] = picksReadFailed(pickErr); continue; }
+    if (!picks || picks.length === 0) { results[league] = { status: 'skipped', reason: 'no picks' }; continue; }
  
     var espnData = null;
     if (league === 'Tennis') espnData = await fetchTennisRankings();
@@ -948,7 +950,7 @@ module.exports = async function handler(req, res) {
   await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);
 
   console.log('\n Done!');
-  return res.status(200).json({ message: 'Event rankings update complete', season: seasonYear, timestamp: new Date().toISOString(), results: results });
+  return finishRun(res, { message: 'Event rankings update complete', season: seasonYear, timestamp: new Date().toISOString(), results: results });
 };
 
 // For src/cron/majorReads.test.js.

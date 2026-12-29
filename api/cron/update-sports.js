@@ -69,7 +69,7 @@
  *      commissioner entry) is left untouched.
  */
 
-const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, picksReadFailed, finishRun, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { syncBreakdownRows, roundsWanted, SPORT_ROUNDS } = require('../_lib/breakdownRows');
 const { classifyRound, fetchTeamScheduleEvents, parseScheduleGame } = require('../_lib/postseason');
@@ -684,8 +684,7 @@ module.exports = async function handler(req, res) {
   if (!supabase) return undefined;
   console.log('Fantasy Life — Updating Sports Standings...\n');
  
-  const { data: season } = await supabase
-    .from('seasons').select('id, year, locks, auto_lock_fired').eq('status', 'active').single();
+  const season = await loadActiveSeason(supabase, 'id, year, locks, auto_lock_fired');
   if (!season) return res.status(200).json({ message: 'No active season found, skipping' });
 
   const seasonYear = season.year;
@@ -757,7 +756,8 @@ module.exports = async function handler(req, res) {
       (q) => q.eq('season_year', seasonYear).eq('category', league),
     );
 
-    if (pickErr || !picks || picks.length === 0) {
+    if (pickErr) { results[league] = picksReadFailed(pickErr); continue; }
+    if (!picks || picks.length === 0) {
       results[league] = { status: 'skipped', reason: 'no picks' };
       continue;
     }
@@ -979,7 +979,7 @@ module.exports = async function handler(req, res) {
   await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);
 
   console.log('\nDone!');
-  return res.status(200).json({
+  return finishRun(res, {
     message: 'Sports standings update complete',
     season: seasonYear,
     timestamp: new Date().toISOString(),

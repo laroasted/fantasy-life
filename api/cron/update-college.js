@@ -86,7 +86,7 @@
 *   game, never a best-of-N series).
 */
 
-const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, isActive, updatePickScore, scoreDelta } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, picksReadFailed, finishRun, isFieldLocked, assignRankPoints, isActive, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { syncBreakdownRows, roundsWanted, SPORT_ROUNDS } = require('../_lib/breakdownRows');
 const { classifyRound, fetchTeamScheduleEvents, parseScheduleGame } = require('../_lib/postseason');
@@ -412,7 +412,7 @@ module.exports = async function handler(req, res) {
  if (!supabase) return undefined;
  console.log(' Fantasy Life — Updating College AP Rankings...\n');
 
- var { data: season } = await supabase.from('seasons').select('year, locks').eq('status', 'active').single();
+ var season = await loadActiveSeason(supabase, 'year, locks');
  if (!season) return res.status(200).json({ message: 'No active season found, skipping' });
 
  var seasonYear = season.year, locks = season.locks || {};
@@ -444,7 +444,8 @@ module.exports = async function handler(req, res) {
 
   var pickRead = await selectPicks(supabase, 'id, member_id, pick, base, bonus', function (q) { return q.eq('season_year', seasonYear).eq('category', league); });
   var picks = pickRead.data, pickErr = pickRead.error;
-  if (pickErr || !picks || picks.length === 0) { results[league] = { status: 'skipped', reason: 'no picks' }; continue; }
+  if (pickErr) { results[league] = picksReadFailed(pickErr); continue; }
+  if (!picks || picks.length === 0) { results[league] = { status: 'skipped', reason: 'no picks' }; continue; }
 
   // Independent of bonus resolution below — the AP poll can have no data
   // yet (preseason) without that blocking bowl/tournament bonus.
@@ -601,7 +602,7 @@ module.exports = async function handler(req, res) {
  await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);
 
  console.log('\n Done!');
- return res.status(200).json({ message: 'College AP rankings update complete', season: seasonYear, timestamp: new Date().toISOString(), results: results });
+ return finishRun(res, { message: 'College AP rankings update complete', season: seasonYear, timestamp: new Date().toISOString(), results: results });
 };
 
 // Attached to the handler export so api/draft-lookup.js can require() this

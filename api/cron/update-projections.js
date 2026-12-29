@@ -37,7 +37,7 @@
  * entered the real outcome) is used as-is, never simulated over.
  */
 
-const { startCron, loadMemberNames, isFieldLocked } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, finishRun, isFieldLocked } = require('../_lib/scoring');
 const { mlsSeason } = require('../_lib/mlsSeason');
 const { stripPickPrefix } = require('../_lib/pickMatch');
 const { seasonTemplate } = require('../_lib/calendarTemplate');
@@ -1600,7 +1600,7 @@ module.exports = async function handler(req, res) {
   if (!supabase) return undefined;
   console.log('Fantasy Life — Computing Season Projections...\n');
 
-  const { data: season } = await supabase.from('seasons').select('year, locks, fy_start, fy_end').eq('status', 'active').single();
+  const season = await loadActiveSeason(supabase, 'year, locks, fy_start, fy_end');
   if (!season) return res.status(200).json({ message: 'No active season found, skipping' });
 
   const seasonYear = season.year;
@@ -1613,7 +1613,8 @@ module.exports = async function handler(req, res) {
   const { data: allPicks, error: picksErr } = await supabase
     .from('picks').select('id, member_id, category, pick, base, bonus, bonus_note, total, metric, record')
     .eq('season_year', seasonYear);
-  if (picksErr || !allPicks || allPicks.length === 0) {
+  if (picksErr) return res.status(500).json({ error: 'picks read failed', detail: picksErr.message });
+  if (!allPicks || allPicks.length === 0) {
     return res.status(200).json({ message: 'No picks found for season ' + seasonYear });
   }
 
@@ -2004,7 +2005,7 @@ module.exports = async function handler(req, res) {
   await runCategory('Stock', 'desc', (picks) => buildStockVolatilityModel(picks, fyEnd, ownerNameById), null);
 
   console.log('\nDone!');
-  return res.status(200).json({
+  return finishRun(res, {
     message: 'Projections computed',
     season: seasonYear,
     timestamp: new Date().toISOString(),

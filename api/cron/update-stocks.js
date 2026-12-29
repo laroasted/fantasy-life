@@ -20,7 +20,7 @@
  * uses to avoid re-applying a split it already folded in.
  */
  
-const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 
  
@@ -86,7 +86,7 @@ module.exports = async function handler(req, res) {
   if (!supabase) return undefined;
   console.log('📈 Fetching stock prices...\n');
  
-  var { data: season } = await supabase.from('seasons').select('year, locks, draft_date').eq('status', 'active').single();
+  var season = await loadActiveSeason(supabase, 'year, locks, draft_date');
   if (!season) return res.status(200).json({ message: 'No active season found, skipping' });
 
   var seasonYear = season.year, locks = season.locks || {};

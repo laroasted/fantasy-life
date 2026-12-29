@@ -19,7 +19,7 @@ function createFakeDb(tables) {
       select() { return q; },
       eq(col, val) { filters.push((r) => r[col] === val); return q; },
       in(col, vals) { filters.push((r) => vals.includes(r[col])); return q; },
-      single() { single = true; return q; },
+      maybeSingle() { single = true; return q; },
       update(obj) { op = 'update'; payload = obj; return q; },
       insert(rows) { op = 'insert'; payload = rows; return q; },
       delete() { op = 'delete'; return q; },

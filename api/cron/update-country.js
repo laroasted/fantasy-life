@@ -37,7 +37,7 @@
  * points they collectively occupy.
  */
  
-const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { COUNTRY_ISO3, OLYMPIC_BONUS, olympicMedalNote } = require('../../src/constants/countries');
 
@@ -207,11 +207,7 @@ module.exports = async function handler(req, res) {
   console.log('═══ Fantasy Life — Country GDP + Olympics Update ═══');
 
   // ── Load active season (including cached gdp_forecasts as fallback) ──
-  var { data: season } = await supabase
-    .from('seasons')
-    .select('year, locks, gdp_forecasts')
-    .eq('status', 'active')
-    .single();
+  var season = await loadActiveSeason(supabase, 'year, locks, gdp_forecasts');
   if (!season) return res.status(200).json({ message: 'No active season found' });
 
   var fantasyYear = season.year;
@@ -267,11 +263,12 @@ module.exports = async function handler(req, res) {
   var memberNameById = await loadMemberNames(supabase);
  
   // ── Load Country picks ──
-  var { data: picks } = await supabase
+  var { data: picks, error: pickErr } = await supabase
     .from('picks')
     .select('id, member_id, pick, base, bonus, metric')
     .eq('season_year', fantasyYear)
     .eq('category', 'Country');
+  if (pickErr) return res.status(500).json({ error: 'picks read failed', detail: pickErr.message });
   if (!picks || picks.length === 0) {
     return res.status(200).json({ message: 'No Country picks found' });
   }
