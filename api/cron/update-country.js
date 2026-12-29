@@ -166,9 +166,9 @@ async function fetchIMFGdpData(year) {
   }
 }
 
-async function fetchOlympicMedals() {
+async function fetchOlympicMedals(games, year) {
   try {
-    var res = await fetch('https://www.espn.com/olympics/winter/2026/medals', {
+    var res = await fetch('https://www.espn.com/olympics/' + games + '/' + year + '/medals', {
       headers: { 'User-Agent': 'Mozilla/5.0' }
     });
     if (!res.ok) return null;
@@ -437,7 +437,7 @@ module.exports = async function handler(req, res) {
  
   if (isOlympicWindow) {
     console.log('\n── Olympics Update ──');
-    var medalData = await fetchOlympicMedals();
+    var medalData = await fetchOlympicMedals(isWinterOlympicYear ? 'winter' : 'summer', calYear);
  
     if (medalData) {
       console.log('Found medal data for ' + medalData.length + ' countries');

@@ -114,6 +114,29 @@ test('a 2027 "missed the playoffs" row is still there in the fall', async () => 
   expect(rows).toHaveLength(1);
 });
 
+// In March ESPN still shows the playoffs that ended just before the draft.
+test.each([
+  ['the last Super Bowl', '2027-02-14T23:30Z', '2027-03-16T06:00:00Z', 0, []],
+  ["this season's Super Bowl", '2028-02-13T23:30Z', '2028-02-15T06:00:00Z', 10, ['NFL|base', 'NFL|bonus']],
+])('NFL picks and %s', async (_, date, now, bonus, locked) => {
+  setNow(now);
+  const superBowl = { date, name: 'Super Bowl', season: { type: 3 }, competitions: [{ status: { type: { completed: true } }, notes: [{ headline: 'Super Bowl' }],
+    competitors: [{ team: { id: '1' }, winner: true }, { team: { id: '2', displayName: 'Other' }, winner: false }] }] };
+  const tables = {
+    seasons: [{ id: 1, year: 2027, status: 'active', locks: {}, auto_lock_fired: {}, fy_start: '2027-03-14' }],
+    members: [{ id: 'a', name: 'A' }],
+    picks: [{ id: 1, season_year: 2027, category: 'NFL', member_id: 'a', pick: 'Bears', base: 0, bonus: 0 }],
+  };
+  global.__client = fakeDb(tables);
+  global.fetch = async (url) => ({ ok: true, status: 200, text: async () => '', json: async () => (
+    url.includes('/standings') ? { standings: { entries: [team('1', 'Chicago Bears', 0)] } } : { events: [superBowl] }) });
+  const res = { status() { return res; }, json(b) { res.body = b; return res; } };
+  await cron({ headers: { authorization: 'Bearer test-secret' } }, res);
+  expect(res.body.results.NFL).toMatchObject({ updated: 1 });
+  expect(tables.picks[0].bonus).toBe(bonus);
+  expect(Object.keys(tables.seasons[0].auto_lock_fired).sort()).toEqual(locked);
+});
+
 describe('playoff rounds', () => {
   const g = (text, won) => ({ completed: true, won, text, dateMs: 1, opponent: 'X' });
   test('2027: one loss in Round One is out, one win moves on', () => {

@@ -671,13 +671,14 @@ try {
 /**
 * The current live draft session, or null if none is in progress.
 */
+// null means there's no live draft; undefined means the read failed.
 export async function fetchDraftSession() {
 try {
  const { data, error } = await supabasePublic
  .from('draft_sessions').select('*').eq('id', 1).maybeSingle();
  if (error) {
  console.warn('fetchDraftSession failed:', error.message);
- return null;
+ return undefined;
  }
  return data || null;
 } catch (err) {

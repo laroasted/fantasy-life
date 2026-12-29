@@ -262,6 +262,13 @@ must fit under the 12-function cap (see item 3).
   Health shows it. Before, it logged a success, and a failed members read
   also ignored every lock for that run.
 - ✅ A run with any failed score or breakdown write now fails too (500).
+- ✅ Full rehearsal of the 2027 draft on a local copy of the database (180
+  picks on four devices, finalize with failures, scoring jobs through Feb
+  2028). Fixed: 20-second sign-in stalls, finalize leaving zero or two active
+  seasons, a dropped request hiding a live draft, open pages staying on the
+  old season, and last season's Super Bowl scoring for new NFL picks. Not
+  covered: Golf, F1, Billboard, film, GDP and stock-price sources, which that
+  environment couldn't reach.
 - Trim change-history prose from code comments (`App.jsx` is 1,674 lines);
   keep the "why", move PR history to commit messages.
 - Plan for the Vercel 12-function cap: consolidate further or upgrade.

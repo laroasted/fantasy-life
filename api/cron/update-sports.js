@@ -209,6 +209,12 @@ const PLAYOFF_ROUNDS = {
 // Scoreboard never has to infer a league-wide state from sibling picks.
 const MISSED_PLAYOFFS_ROUND_NAME = '__MISSED_PLAYOFFS__';
 
+// ESPN keeps showing the last postseason until the next season gets going:
+// in March that's the Super Bowl just played, which belongs to the previous
+// fantasy year. Every pro postseason a season scores is played after its
+// draft, so anything dated before draft day (`since`, ms) is left out.
+const playedSince = (event, since) => !since || !event?.date || Date.parse(event.date) >= since;
+
 // Gate for the expensive per-team schedule calls below. No `season` param
 // on purpose — see docs/bonus-automation.md: this app's internal
 // seasonYear is already known (FIX 4 above) to NOT line up with every
@@ -238,13 +244,13 @@ const MISSED_PLAYOFFS_ROUND_NAME = '__MISSED_PLAYOFFS__';
 // state (see FIX 14's clearStaleMissedPlayoffsSentinels) need to tell a
 // confirmed "no bracket" apart from "couldn't check this run"; a transient
 // ESPN outage must never read as the former.
-async function fetchPostseasonExists(sport, league) {
+async function fetchPostseasonExists(sport, league, since) {
   try {
     const url = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/scoreboard?seasontype=3`;
     const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
     if (!res.ok) return null;
     const data = await res.json();
-    const events = data?.events || [];
+    const events = (data?.events || []).filter((e) => playedSince(e, since));
     // FIX 10 (2026-12) — soccer's `season.type` is NOT the pre/regular/post
     // 1/2/3 enum the other four leagues use: live-verified against MLS
     // mid-playoffs, every event (including real Round One/Semifinal games)
@@ -283,7 +289,7 @@ async function fetchPostseasonExists(sport, league) {
 // right here, which is exactly the signal that distinguishes "alive,
 // hasn't started" from "actually missed the playoffs" (see that
 // function's own comment).
-async function fetchTeamPostseasonGames(sport, league, teamId) {
+async function fetchTeamPostseasonGames(sport, league, teamId, since) {
   // FIX 10 (2026-12) — `?seasontype=3` on THIS endpoint (team schedule,
   // as opposed to the scoreboard one above) is live-verified broken for
   // soccer: it returns an empty `events` array even for a team with
@@ -303,7 +309,7 @@ async function fetchTeamPostseasonGames(sport, league, teamId) {
   // team that may well be alive. The caller skips the pick on null.
   if (!events) return null;
   return events
-    .filter((e) => !isSoccer || String(e?.seasonType?.id) !== '1')
+    .filter((e) => playedSince(e, since) && (!isSoccer || String(e?.seasonType?.id) !== '1'))
     .map((e) => parseScheduleGame(e, teamId, [e?.seasonType?.name]))
     .sort((a, b) => a.dateMs - b.dateMs);
 }
@@ -555,13 +561,13 @@ const AUTO_LOCK_RULES = {
 // round-name text matches the FINAL round's keywords and is completed.
 // League-wide (not per-picked-team), so it doesn't depend on any of this
 // league's 12 teams having actually made the championship game.
-async function isChampionshipDecided(sport, league, rounds) {
+async function isChampionshipDecided(sport, league, rounds, since) {
   try {
     const url = `https://site.api.espn.com/apis/site/v2/sports/${sport}/${league}/scoreboard?seasontype=3`;
     const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
     if (!res.ok) return false;
     const data = await res.json();
-    const events = data?.events || [];
+    const events = (data?.events || []).filter((e) => playedSince(e, since));
     const finalRound = rounds[rounds.length - 1];
     const isSoccer = sport === 'soccer';
     // FIX 9 — same `season.type === 3` requirement as fetchPostseasonExists,
@@ -686,7 +692,7 @@ module.exports = async function handler(req, res) {
   if (!supabase) return undefined;
   console.log('Fantasy Life — Updating Sports Standings...\n');
  
-  const season = await loadActiveSeason(supabase, 'id, year, locks, auto_lock_fired');
+  const season = await loadActiveSeason(supabase, 'id, year, locks, auto_lock_fired, fy_start');
   if (!season) return res.status(200).json({ message: 'No active season found, skipping' });
 
   const seasonYear = season.year;
@@ -738,6 +744,7 @@ module.exports = async function handler(req, res) {
     }
   }
  
+  const draftDay = season.fy_start ? Date.parse(season.fy_start) : null;
   for (const [league, leagueConfig] of Object.entries(ESPN_LEAGUES)) {
     console.log(`Processing ${league}...`);
     const config = league === 'MLS' ? { ...leagueConfig, ...mlsSeason(seasonYear) } : leagueConfig;
@@ -807,11 +814,11 @@ module.exports = async function handler(req, res) {
     const roundRowsByPickId = {};
     let hasPostseason = false;
     if (rounds) {
-      hasPostseason = await fetchPostseasonExists(config.sport, config.league);
+      hasPostseason = await fetchPostseasonExists(config.sport, config.league, draftDay);
       if (hasPostseason) {
         for (const m of ranked) {
           if (!m.espnTeamId) continue;
-          const allGames = await fetchTeamPostseasonGames(config.sport, config.league, m.espnTeamId);
+          const allGames = await fetchTeamPostseasonGames(config.sport, config.league, m.espnTeamId, draftDay);
           // Failed read: leave this pick's bonus and breakdown rows exactly
           // as stored this run (no tier, no rows, no sentinel).
           if (allGames === null) {
@@ -943,7 +950,7 @@ module.exports = async function handler(req, res) {
         for (const f of (rule.onRegularSeasonEnd || [])) fieldsToLock.add(f);
       }
       if (hasPostseason && rounds) {
-        const champDecided = await isChampionshipDecided(config.sport, config.league, rounds);
+        const champDecided = await isChampionshipDecided(config.sport, config.league, rounds, draftDay);
         if (champDecided) for (const f of (rule.onFinal || [])) fieldsToLock.add(f);
       }
       const newlyFired = [];

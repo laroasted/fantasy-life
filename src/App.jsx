@@ -647,7 +647,21 @@ export default function App() {
     // to be skipped here to avoid double-querying profiles alongside
     // loadAuth's own now-removed role fetch — see that function's comment
     // for the gap that shortcut left.)
-    const { data: listener } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    //
+    // The SDK holds its session lock until this callback returns, and every
+    // query on the signed-in client needs that lock. So the callback must
+    // not wait for one: when it did, the two waited on each other until the
+    // timeouts below gave up, 20 seconds later, and anything else needing
+    // the account (a draft pick) hung too. Queue the work instead. One at a
+    // time, so events still apply in order.
+    let authEvents = Promise.resolve();
+    const { data: listener } = supabase.auth.onAuthStateChange((event, eventSession) => {
+      authEvents = authEvents
+        .then(() => handleAuthEvent(event, eventSession))
+        .catch((e) => console.error("Auth event failed:", e));
+    });
+
+    async function handleAuthEvent(_event, session) {
       if (!isMounted) return;
 
       if (!session && _event === "INITIAL_SESSION") {
@@ -797,7 +811,7 @@ export default function App() {
       }
       setAuthReady(true);
       setAuthConfirmed(true);
-    });
+    }
  
     return () => {
       isMounted = false;
@@ -1227,6 +1241,23 @@ export default function App() {
     window.history.replaceState(null, "", newUrl);
   }, [selectedYear, activeSeason]);
 
+  // A new season went live since this page (or its saved copy of the
+  // scores) loaded: move along with it, unless an older season was picked.
+  // Anyone who was watching the draft goes to the new scoreboard.
+  const activeYearNow = activeSeason ? activeSeason.year : null;
+  const prevActiveYearRef = useRef(activeYearNow);
+  const sawLiveSeasonRef = useRef(false);
+  useEffect(() => {
+    const prev = prevActiveYearRef.current;
+    const wasLive = sawLiveSeasonRef.current;
+    prevActiveYearRef.current = activeYearNow;
+    if (dataSource === "supabase") sawLiveSeasonRef.current = true;
+    if (prev === null || activeYearNow === null || prev >= activeYearNow) return;
+    setArchivedYears((years) => mergeArchivedYears(years, [prev]));
+    setSelectedYear((year) => (year === prev ? activeYearNow : year));
+    if (wasLive) setActiveTab((tab) => (tab === "draft" ? "scoreboard" : tab));
+  }, [activeYearNow, dataSource]);
+
   const availableSeasons = useMemo(
     () => buildAvailableSeasons(activeSeason ? activeSeason.year : null, archivedYears),
     [activeSeason, archivedYears]
@@ -1492,6 +1523,10 @@ export default function App() {
         () => scheduleReload("realtime"))
       .on("postgres_changes",
         { event: "INSERT", schema: "public", table: "score_events", filter: "season_year=eq." + activeYear },
+        () => scheduleReload("realtime"))
+      // The live draft is deleted right after a new season goes active.
+      .on("postgres_changes",
+        { event: "DELETE", schema: "public", table: "draft_sessions" },
         () => scheduleReload("realtime"))
       .subscribe((status) => {
         if (cancelled) return;

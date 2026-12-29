@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, memo } from "react";
+import { useState, useEffect, useRef, useCallback, memo } from "react";
 import { AlertTriangle, Target, Users, Shuffle, Trophy, Pencil, Rocket, History as HistoryIcon, PartyPopper, Download, BarChart3, Eye, XCircle } from "lucide-react";
 import { DRAFT_MEMBERS, MEMBER_COLORS, NEW_MEMBER_COLORS } from "../constants/members";
 import { DRAFT_CATEGORIES, CATEGORY_ORDER, CATEGORY_KEY_TO_ID } from "../constants/categories";
@@ -20,8 +20,8 @@ import { notifyTurn, syncCalendar } from "../utils/push";
 import { track, timeEvent, EVENTS } from "../utils/analytics";
 import { Avatar, Skeleton } from "./Badges";
 import StatusCard from "./StatusCard";
-import { newSeasonWindow } from "../utils/seasonDates";
-import { externalRefFromCandidate, buildPickRows, insertPickRowsWithFallback } from "../utils/draftPicks";
+import { saveFinalizedDraft } from "../utils/finalizeDraft";
+import { externalRefFromCandidate, buildPickRows } from "../utils/draftPicks";
 
 const TIMER_DURATION = 120;
 
@@ -60,19 +60,6 @@ function computeLiveRemaining(session, nowMs) {
   if (!session.timer_active || !session.timer_started_at) return session.timer_remaining;
   const elapsed = Math.floor((nowMs - new Date(session.timer_started_at).getTime()) / 1000);
   return Math.max(0, session.timer_remaining - elapsed);
-}
-
-// Every live write below applies its patch to local state optimistically
-// before the Supabase round-trip even starts. If that write then fails
-// (network blip, RLS hiccup), the optimistic guess is left standing with
-// nothing to ever correct it — no successful write means no Realtime
-// notification triggers the usual re-fetch. Worst case for a timer patch
-// specifically: a clock shown as running but frozen at its starting
-// value forever. Called after any failed saveDraftSession() to discard
-// the bad guess and resync to whatever the server actually has.
-async function reconcileAfterFailedSave(setLiveSession) {
-  const real = await fetchDraftSession();
-  setLiveSession(real);
 }
 
 // The "On The Clock" card, isolated into its own component specifically
@@ -189,6 +176,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
   const [cancelling, setCancelling] = useState(false);
   const [submittingPick, setSubmittingPick] = useState(false);
   const [startingDraft, setStartingDraft] = useState(false);
+  const [startError, setStartError] = useState("");
   const [undoing, setUndoing] = useState(false);
 
   // Mobile: toggle panels instead of always showing
@@ -245,6 +233,15 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
   // exists — subscribes and renders from this same row.
   // ═══════════════════════════════════════════════════════════════
   const [liveSession, setLiveSession] = useState(undefined);
+  // Re-reads the shared draft. A failed read (undefined) keeps what's on
+  // screen: treating it as "no draft" would swap a running draft for the
+  // setup screen on one dropped request. Also called after a failed timer
+  // save, to undo the change already shown.
+  const refreshSession = useCallback(async () => {
+    const row = await fetchDraftSession();
+    if (row !== undefined) setLiveSession(row);
+    return row;
+  }, []);
   // This device's clock minus the database server's, in ms. A ref, not
   // state: updating it should never itself trigger a render, only feed
   // into the next tick's computeLiveRemaining() call.
@@ -274,7 +271,15 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
   useEffect(() => {
     let cancelled = false;
     let unsubscribe = null;
-    const refresh = () => fetchDraftSession().then((row) => { if (!cancelled) setLiveSession(row); });
+    const refresh = async () => {
+      let row = await fetchDraftSession();
+      // Nothing on screen yet to fall back on, so keep trying.
+      while (row === undefined && !cancelled) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        if (!cancelled) row = await fetchDraftSession();
+      }
+      if (!cancelled) setLiveSession(row);
+    };
     refresh().then(() => {
       if (cancelled) return;
       // onReconnect: postgres_changes does NOT replay events missed while
@@ -282,7 +287,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
       // — force a fresh read the instant the channel comes back, instead
       // of hoping some other event eventually arrives to self-correct.
       unsubscribe = subscribeDraftSession(
-        (next) => { if (!cancelled) setLiveSession(next); },
+        (next) => { if (!cancelled && next !== undefined) setLiveSession(next); },
         refresh
       );
     });
@@ -297,7 +302,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
   // reconnect signal. Cheap at this scale (~12 people, one query each).
   useEffect(() => {
     let cancelled = false;
-    const refresh = () => fetchDraftSession().then((row) => { if (!cancelled) setLiveSession(row); });
+    const refresh = () => fetchDraftSession().then((row) => { if (!cancelled && row !== undefined) setLiveSession(row); });
     const onVisible = () => { if (document.visibilityState === "visible") refresh(); };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("online", refresh);
@@ -408,12 +413,11 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
   // upsert (see its own comment in storage.js) — if one already exists
   // this fails with a conflict rather than silently overwriting it, so
   // re-fetch and resume the REAL session instead of assuming the write
-  // simply failed. Only once that re-fetch also comes back empty is it
-  // safe to fall through to the local-only mock draft — a confirmed
-  // absence, not just "this one request didn't work."
+  // simply failed. If there's no session either way, say so and stay put.
   const startDraft = async () => {
     if (draftOrder.length < 2 || startingDraft) return;
     setStartingDraft(true);
+    setStartError("");
     try {
       const so = generateSnakeOrder(draftOrder, DRAFT_CATEGORIES.length);
       track(EVENTS.DRAFT_STARTED, {
@@ -435,8 +439,11 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
           notifyTurn();
           return;
         }
-        const existing = await fetchDraftSession();
-        if (existing) { setLiveSession(existing); return; }
+        if (await refreshSession()) return;
+        // Never fall through to the practice draft below: it looks the
+        // same, but nobody else can see it and none of it is saved.
+        setStartError("Couldn't start the live draft. Check your connection and try again.");
+        return;
       }
       setSnakeOrder(so);
       setPhase("draft");
@@ -597,20 +604,19 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
         } else if (code === "stale_pick") {
           // The ordinary result of losing a race, or this client's view
           // just lagging one Realtime tick behind — not an error.
-          setLiveSession(await fetchDraftSession());
+          await refreshSession();
         } else if (code === "network_error") {
           // The request itself never got a response — can't tell "lost
           // a race" apart from "that was actually MY successful write"
           // from the failure alone. Check ground truth: if pick_history
           // at this pick's index matches what was just attempted, it was
           // the latter — treat it as success, not an error.
-          const real = await fetchDraftSession();
-          setLiveSession(real);
+          const real = await refreshSession();
           const landed = real && real.pick_history && real.pick_history[expectedPick];
           const isMine = landed && landed.categoryId === catId && landed.selection === selection;
           if (!isMine) setPickError("Couldn't confirm your pick went through — please try again.");
         } else {
-          setLiveSession(await fetchDraftSession());
+          await refreshSession();
           setPickError(
             code === "not_your_turn" ? "It's not your turn anymore." :
             code === "claim_not_verified" ? "Your account isn't verified to pick for yourself yet — ask your commissioner to make this pick for you." :
@@ -650,7 +656,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
       // commissioner's last render and their Undo click. See
       // undo_last_draft_pick's own comment (phase19_draft_pick_rpcs.sql).
       const { row } = await undoLastDraftPick(liveSession.current_pick);
-      setLiveSession(row || await fetchDraftSession());
+      if (row) setLiveSession(row); else await refreshSession();
       // Undo reassigns current_pick back to whoever it was before —
       // that member is newly on the clock again and deserves the same
       // push a fresh pick's turn transition gets (Codex-caught: this
@@ -678,7 +684,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
       // comment on this same pattern in makePick() above.
       const patch = { timer_active: true, timer_started_at: null, timer_remaining: remaining };
       setLiveSession((s) => (s ? { ...s, ...patch } : s));
-      if (!(await saveDraftSession(patch))) await reconcileAfterFailedSave(setLiveSession);
+      if (!(await saveDraftSession(patch))) await refreshSession();
     } else {
       setTimerActive(true);
     }
@@ -689,7 +695,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
       const remaining = computeLiveRemaining(liveSession, Date.now() + clockOffsetRef.current);
       const patch = { timer_active: false, timer_started_at: null, timer_remaining: remaining };
       setLiveSession((s) => (s ? { ...s, ...patch } : s));
-      if (!(await saveDraftSession(patch))) await reconcileAfterFailedSave(setLiveSession);
+      if (!(await saveDraftSession(patch))) await refreshSession();
     } else {
       setTimerActive(false);
     }
@@ -702,7 +708,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
       // timer_started_at left null for the same no-glitch reason too.
       const patch = { timer_active: true, timer_started_at: null, timer_remaining: TIMER_DURATION };
       setLiveSession((s) => (s ? { ...s, ...patch } : s));
-      if (!(await saveDraftSession(patch))) await reconcileAfterFailedSave(setLiveSession);
+      if (!(await saveDraftSession(patch))) await refreshSession();
     } else {
       setTimer(TIMER_DURATION); setTimerActive(true);
     }
@@ -730,22 +736,6 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
     const yearNum = parseInt(seasonName) || new Date().getFullYear();
 
     try {
-      // ── 0. Pre-flight: check if picks already exist for this year ──
-      const { count, error: checkErr } = await supabase
-        .from("picks")
-        .select("id", { count: "exact", head: true })
-        .eq("season_year", yearNum);
-
-      if (checkErr) {
-        console.warn("Could not check existing picks:", checkErr.message);
-      } else if (count && count > 0) {
-        throw new Error(
-          `Season ${yearNum} already has ${count} picks in the database. ` +
-          `If you need to re-draft, delete the existing picks in Supabase first, ` +
-          `or change the season year to ${yearNum + 1}.`
-        );
-      }
-
       // ── 1. Build the draft board JSONB ──
       // For each member, record which Supabase category key they picked in each round.
       // pickHistory is in global chronological order. snakeOrder tells us which member
@@ -766,9 +756,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
         board: memberRoundCats,
       };
 
-      // ── 2. Ensure all draft members exist in the members table ──
-      // This handles new members added during draft setup (e.g. Scott in 2026).
-      // Uses upsert so existing members are untouched.
+      // ── 2. Members, including anyone added during setup ──
       const memberRows = effective.draftOrder.map((m) => ({
         id: m.id,
         name: m.name,
@@ -776,60 +764,9 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
         color: MEMBER_COLORS[m.id] || "#64748b",
       }));
 
-      const { error: memberErr } = await supabase
-        .from("members")
-        .upsert(memberRows, { onConflict: "id" });
-
-      if (memberErr) {
-        console.warn("Failed to upsert members:", memberErr.message);
-        // Non-fatal — existing members will still work, only new members might fail on pick insert
-      }
-
-      // ── 3. Archive the current active season ──
-      const { error: archiveErr } = await supabase
-        .from("seasons")
-        .update({ status: "archived" })
-        .eq("status", "active");
-
-      if (archiveErr) {
-        console.warn("Failed to archive current season:", archiveErr.message);
-        // Non-fatal — continue even if there's no active season to archive
-      }
-
-      // ── 4. Create (or update) the new season row ──
-      // Use upsert so it works whether the row already exists or not.
-      // We do NOT overwrite locks — if the row already exists with locks, keep them.
-      const { data: existingSeason } = await supabase
-        .from("seasons")
-        .select("locks, fy_start, fy_end")
-        .eq("year", yearNum)
-        .maybeSingle();
-
-      // Season window: starts on draft day, falls back to March 31 next
-      // year for the end (the crons use the live Oscar date). Dates already
-      // on an existing row are kept. See src/utils/seasonDates.js.
-      const draftedAt = new Date();
-      const seasonWindow = newSeasonWindow(yearNum, draftedAt, existingSeason);
-
-      const { error: seasonErr } = await supabase
-        .from("seasons")
-        .upsert({
-          year: yearNum,
-          name: "Fantasy Life " + yearNum,
-          status: "active",
-          draft_date: draftedAt.toISOString(),
-          fy_start: seasonWindow.fy_start,
-          fy_end: seasonWindow.fy_end,
-          draft_board: draftBoardData,
-          locks: existingSeason?.locks || {},
-        }, { onConflict: "year" });
-
-      if (seasonErr) throw new Error("Failed to create season: " + seasonErr.message);
-
-      // ── 5. Insert all picks (one row per member per category) ──
+      // ── 3. Picks (one row per member per category) ──
       // external_id/external_source come from pick_history (null unless
-      // the pick was a confirmed lookup suggestion). If phase26 hasn't
-      // added those columns yet, the insert is retried without them.
+      // the pick was a confirmed lookup suggestion).
       const pickRows = buildPickRows({
         yearNum,
         draftOrder: effective.draftOrder,
@@ -839,12 +776,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
         categoryKeyToId: CATEGORY_KEY_TO_ID,
       });
 
-      const { error: pickErr } = await insertPickRowsWithFallback(
-        (rows) => supabase.from("picks").insert(rows),
-        pickRows
-      );
-
-      if (pickErr) throw new Error("Failed to insert picks: " + pickErr.message);
+      const { locks } = await saveFinalizedDraft(supabase, { year: yearNum, memberRows, draftBoard: draftBoardData, pickRows });
 
       console.log(`✅ Season ${yearNum} saved to Supabase: ${pickRows.length} picks + draft board`);
       track(EVENTS.DRAFT_FINALIZED, { season_year: yearNum, member_count: effective.draftOrder.length, total_picks: pickRows.length });
@@ -859,7 +791,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
         await deleteDraftSession();
       }
 
-      // ── 6. Build local season object and call onFinalize ──
+      // ── 4. Build local season object and call onFinalize ──
       // This updates App.jsx state so Scoreboard shows the new season immediately.
       // On next refresh, App.jsx will re-fetch from Supabase anyway.
       const categories = {};
@@ -882,7 +814,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
         members: effective.draftOrder.map((m) => ({ id: m.id, name: m.name, full: m.full })),
         categories,
         detailedData: {},
-        locks: existingSeason?.locks || {},
+        locks,
         status: "active",
       });
 
@@ -1051,6 +983,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
                 <Rocket size={16} /> {startingDraft ? "Starting…" : "Start Draft!"}
               </button>
             </div>
+            {startError && <div role="alert" style={{ color: theme.red, fontSize: type.base, marginTop: space.sm }}>{startError}</div>}
           </div>
         )}
       </div>

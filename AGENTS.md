@@ -113,6 +113,11 @@ the long-form version; this file is the in-repo quick reference.
   that branch's comment). Any new effect that isn't idempotent should gate
   on `authConfirmed`, the same way; anything that is (like `identifyPerson()`)
   doesn't need to.
+- **Never await a Supabase call inside the `onAuthStateChange` callback.**
+  The SDK holds its session lock until the callback returns, and every
+  signed-in query needs that lock, so it stalls for 20 seconds (sign-in, and
+  any draft pick made meanwhile). The callback only queues
+  `handleAuthEvent()`.
 - **Known limitation, not yet fixed**: a few foundational events
   (`app_loaded` in particular) can fire before the async auth check
   resolves and `identifyPerson()` has run, landing under the anonymous
@@ -630,6 +635,19 @@ Change these once instead of editing each cron. They don't count toward the
   Grammys or Oscar nominations; those stay TBD until set by hand (if the
   estimate is already right, set `is_date_tbd` to false instead).
 
+## Finalizing a draft
+
+- `saveFinalizedDraft()` (`src/utils/finalizeDraft.js`): the current season
+  stays active until the new season row (`status: "pending"`) and picks are
+  saved; then one upsert archives it and activates the new one. Keep that
+  order and that single request, so a failure never leaves zero or two active
+  seasons. Finalize can always be pressed again, including when a save worked
+  but its reply was lost.
+- Open pages follow the switch: `App.jsx` reloads when the `draft_sessions`
+  row is deleted, and moves `selectedYear` along when the active year changes.
+- `fetchDraftSession()` returns `null` for "no live draft" and `undefined` for
+  a failed read. Never treat `undefined` as "no draft".
+
 ## Draft-time pick lookup (autocomplete / "did you mean")
 
 - Fixes a real gap: the categories with no closed option list (Actor,
@@ -866,6 +884,9 @@ Change these once instead of editing each cron. They don't count toward the
   fallback; the crons use the live Oscar date). Dates already on the row
   are kept. 2026 is the one exception, with a deliberate `fy_start` of
   2026-02-13 entered by hand.
+- **Pro playoff bonuses only count games on or after `fy_start`**
+  (`playedSince()` in `update-sports.js`). In March ESPN still shows the last
+  Super Bowl, which belongs to the previous season.
 - **The active season switches only at the next draft**, which can be on
   Oscar day itself. `update-entertainment.js` therefore also settles the
   prior season's Oscars for 30 days after that ceremony.
