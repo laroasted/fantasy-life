@@ -612,8 +612,12 @@ Change these once instead of editing each cron. They don't count toward the
   `auto_date`. To set a date by hand, change `event_date` alone. To keep a
   film off the Calendar, delete it in Settings; a row deleted from the
   table comes back.
-- Not built yet: confirming sports dates from ESPN. Until then, sports rows
-  stay TBD unless edited.
+- Sports dates come from ESPN (`api/_lib/espnDates.js`, one entry per
+  `event_key`) once it lists the event, and are rechecked daily until they
+  pass. A date more than 14 days from the current one is held, same as above.
+  ESPN has nothing for the NFL Draft, CFP Selection Day, Grammy nominations,
+  Grammys or Oscar nominations; those stay TBD until set by hand (if the
+  estimate is already right, set `is_date_tbd` to false instead).
 
 ## Draft-time pick lookup (autocomplete / "did you mean")
 

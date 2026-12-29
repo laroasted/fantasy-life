@@ -330,7 +330,8 @@ async function handleCalendarSync(req, res, supabase) {
       console.log(`calendar-sync: skipped (${result.skipped})`);
       return res.status(200).json(Object.assign(result, { message: `Skipped: ${result.skipped}` }));
     }
-    result.message = `Added ${result.events_added} events; films: ${result.films_added} added, ${result.films_updated} updated, ${result.films_removed} removed`
+    result.message = `Added ${result.events_added} events; films: ${result.films_added} added, ${result.films_updated} updated, ${result.films_removed} removed; dates set: ${result.dates_set}`
+      + (result.espn_failed.length > 0 ? `; ESPN read failed: ${result.espn_failed.join(', ')}` : '')
       + result.held.map((h) => `; held ${h.title} (${h.from} to ${h.to})`).join('');
     // A held date stays held until someone fixes it, so remind weekly, not daily.
     if (result.held.length > 0 && new Date().getUTCDay() === 1) {

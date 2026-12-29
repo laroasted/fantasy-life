@@ -6,7 +6,11 @@
 
 const { runCalendarSync, __testing } = require("../../api/_lib/calendarSync");
 const { seasonTemplate } = require("../../api/_lib/calendarTemplate");
+const { fetchEspnDates, sourcesFor } = require("../../api/_lib/espnDates");
 const { filmDateIso } = __testing;
+
+beforeEach(() => jest.spyOn(console, "error").mockImplementation(() => {}));
+afterEach(() => jest.restoreAllMocks());
 
 // Real 2026 dates (the audited live calendar).
 const REAL_2026 = {
@@ -83,7 +87,8 @@ const base = (over = {}) => ({
   film_entries: [], calendar_events: [], ...over,
 });
 const wiki = (date) => async () => (date ? `{{Infobox film awards\n| date = ${date}\n}}` : null);
-const run = (db, { date = null, now = "2027-06-01T12:00:00Z" } = {}) => runCalendarSync(db, { now: new Date(now), fetchWikitext: wiki(date) });
+const noSchedule = async () => ({ events: [] });
+const run = (db, { date = null, now = "2027-06-01T12:00:00Z", fetchSchedule = noSchedule } = {}) => runCalendarSync(db, { now: new Date(now), fetchWikitext: wiki(date), fetchSchedule });
 const row = (db, title) => db.tables.calendar_events.find((r) => r.title === title);
 
 describe("runCalendarSync", () => {
@@ -162,6 +167,73 @@ describe("runCalendarSync", () => {
     const missing = { code: "42703", message: "column calendar_events.event_key does not exist" };
     expect(await run(fakeDb(base(), { errors: { calendar_events: missing } }))).toMatchObject({ skipped: "phase30_sql_not_run" });
     expect(await run(fakeDb(base({ seasons: [] })))).toEqual({ skipped: "no_active_season" });
+  });
+});
+
+// Shapes copied from ESPN's real responses.
+const game = (date, type, headline, over = {}) => ({ date, season: { type }, competitions: [{ notes: headline ? [{ headline }] : [] }], ...over });
+const golfEvent = (name, date) => ({ name, date });
+const espn = (byPath) => async (path) => ({ events: (Object.entries(byPath).find(([p]) => path.startsWith(p)) || [, []])[1] });
+
+describe("sports dates from ESPN", () => {
+  test("confirms or corrects estimates, follows a later change, and leaves hand edits", async () => {
+    const db = fakeDb(base());
+    const golf = (pga) => ({ fetchSchedule: espn({ "golf/pga": [golfEvent("Masters Tournament", "2027-04-08T04:00Z"), golfEvent("PGA Championship", pga), golfEvent("RBC Canadian Open", "2027-06-10T04:00Z"), golfEvent("U.S. Open", "2027-06-17T04:00Z")] }), now: "2027-04-01T12:00:00Z" });
+    await run(db);
+    row(db, "US Open (Golf)").event_date = "2027-06-20";
+    expect(await run(db, golf("2027-05-20T04:00Z"))).toMatchObject({ dates_set: 2, held: [] });
+    expect(row(db, "The Masters")).toMatchObject({ event_date: "2027-04-08", is_date_tbd: false });
+    expect(row(db, "PGA Championship")).toMatchObject({ event_date: "2027-05-20", auto_date: "2027-05-20", is_date_tbd: false });
+    expect(row(db, "US Open (Golf)")).toMatchObject({ event_date: "2027-06-20", is_date_tbd: true });
+    expect(await run(db, golf("2027-05-20T04:00Z"))).toMatchObject({ dates_set: 0 });
+    await run(db, golf("2027-05-27T04:00Z"));
+    expect(row(db, "PGA Championship").event_date).toBe("2027-05-27");
+  });
+
+  test("a date more than two weeks off is held, not applied", async () => {
+    const db = fakeDb(base());
+    await run(db);
+    const res = await run(db, { fetchSchedule: espn({ "golf/pga": [golfEvent("The Open", "2027-09-15T04:00Z")] }) });
+    expect(res.held).toEqual([{ title: "The Open Championship", from: "2027-07-15", to: "2027-09-15" }]);
+    expect(row(db, "The Open Championship").is_date_tbd).toBe(true);
+  });
+
+  test("ESPN being down changes nothing and is reported; films still sync", async () => {
+    const db = fakeDb(base({ film_entries: [film(1, "Solo", "08-01-27")] }));
+    const res = await run(db, { fetchSchedule: async () => { throw new Error("HTTP 503"); } });
+    expect(res).toMatchObject({ films_added: 1, dates_set: 0 });
+    expect(res.espn_failed).toContain("golf/pga");
+  });
+
+  test("reads each kind of schedule in Eastern time", async () => {
+    const full = (date, type) => Array.from({ length: 12 }, () => game(date, type));
+    const { dates } = await fetchEspnDates(2026, Object.keys(sourcesFor(2026)), espn({
+      "football/nfl/scoreboard?dates=202702": [game("2027-02-14T23:30Z", 3, "Super Bowl LXI")],
+      "football/college-football/scoreboard?dates=2026&seasontype=3": [game("2026-12-19T01:00Z", 3, "College Football Playoff First Round Game"), game("2027-01-26T00:30Z", 3, "College Football Playoff National Championship Presented by AT&T")],
+      "basketball/nba/scoreboard?dates=202604": [game("2026-04-14T23:30Z", 5, "NBA Play-In - East"), game("2026-04-18T17:00Z", 3, "East 1st Round - Game 1")],
+      "basketball/nba/scoreboard?dates=202702": [game("2027-02-21T22:00Z", 2, "NBA All-Star - Round Robin")],
+      "basketball/mens-college-basketball": [game("2026-03-17T22:40Z", 3, "NCAA Men's Basketball Championship - Midwest Region - First Four")],
+      "baseball/mlb/scoreboard?dates=202609": [...full("2026-09-27T19:05Z", 2), game("2026-09-28T19:05Z", 2, "Rain", { status: { type: { name: "STATUS_POSTPONED" } } }), game("2026-09-29T18:00Z", 3, "NLWC - Game 1")],
+      "racing/f1": [{ name: "Heineken Las Vegas Grand Prix", date: "2026-11-20T00:30Z", competitions: [{ type: { abbreviation: "FP1" }, date: "2026-11-20T00:30Z" }, { type: { abbreviation: "Race" }, date: "2026-11-22T04:00Z" }] }],
+      "tennis/atp/scoreboard?dates=20260705": [{ name: "Wimbledon", date: "2026-06-22T04:00Z", endDate: "2026-07-13T03:59Z" }],
+      "soccer/usa.1/scoreboard?dates=202605": [game("2026-05-31T02:00Z", 1, "", { season: { type: 1, slug: "mls-cup" } })],
+    }));
+    expect(dates).toEqual({
+      nfl_super_bowl: "2027-02-14", cfp_first_round: "2026-12-18", cfp_title: "2027-01-25", nba_playoffs: "2026-04-18", nba_all_star: "2027-02-19",
+      ncaab_selection: "2026-03-15", mlb_season_end: "2026-09-27", mlb_playoffs: "2026-09-29", f1_las_vegas: "2026-11-21", tennis_wimbledon: "2026-06-29", mls_cup: "2026-05-30",
+    });
+  });
+
+  test("a few early-announced games, or half a schedule, don't set a season's first day", async () => {
+    const early = espn({ "football/nfl": [game("2026-09-11T00:35Z", 2, "NFL Melbourne Game")] });
+    expect((await fetchEspnDates(2026, ["nfl_open"], early)).dates).toEqual({});
+    const half = async (path) => { if (path.includes("202609")) throw new Error("timeout"); return { events: Array.from({ length: 12 }, () => game("2026-10-01T23:00Z", 2)) }; };
+    expect(await fetchEspnDates(2026, ["nhl_open"], half)).toEqual({ dates: {}, failed: ["hockey/nhl"] });
+  });
+
+  test("every key it knows is in the template", () => {
+    const keys = [2027, 2028].flatMap((y) => seasonTemplate(y, y + "-03-01").map((r) => r.event_key));
+    expect(Object.keys(sourcesFor(2027)).filter((k) => !keys.includes(k))).toEqual([]);
   });
 });
 

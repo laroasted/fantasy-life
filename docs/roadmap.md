@@ -273,9 +273,7 @@ must fit under the 12-function cap (see item 3).
   archived seasons.
 - ✅ "What do I need?" view (Path to 1st): see `docs/projections-feature-plan.md`.
 - ✅ New seasons get a Calendar at the draft, and film dates stay current
-  (`api/_lib/calendarSync.js`).
-- Confirm sports dates from ESPN, which would replace the "TBD" rows. Check
-  first how far ahead ESPN lists each event.
+  (`api/_lib/calendarSync.js`). Sports dates are confirmed from ESPN.
 - ✅ MLS scoring follows the league's 2027 calendar change
   (`api/_lib/mlsSeason.js`).
 - Before the May 2028 MLS playoffs: the first two rounds become two-game,

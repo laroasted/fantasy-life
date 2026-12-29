@@ -5,7 +5,8 @@
 // matching them (src/utils/pathToFirst.js). Dates are worked out from how
 // each event usually falls ("second Sunday of April") and are checked against
 // the real 2026 dates in src/cron/calendarSync.test.js. Everything except the
-// draft and the market close is marked TBD until a real date replaces it.
+// draft and the market close is marked TBD until calendarSync.js finds the
+// real date (Wikipedia for the Oscars, espnDates.js for sports).
 
 const { addDays, ordinal } = require('./dates');
 
