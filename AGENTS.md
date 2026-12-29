@@ -261,9 +261,11 @@ Change these once instead of editing each cron. They don't count toward the
 12-function cap.
 
 - `scoring.js`: `startCron()` (secret and service-key checks, client),
-  `loadMemberNames()`, `isFieldLocked()`, `assignRankPoints()` (tie-averaged
+  `loadActiveSeason()` and `loadMemberNames()` (both throw on a failed read),
+  `isFieldLocked()`, `assignRankPoints()` (tie-averaged
   ranking points), `isActive()`, `updatePickScore()` (the guarded `picks`
-  write) and `scoreDelta()`. Every score write goes through
+  write), `scoreDelta()` and `finishRun()` (500 if any category has status
+  `'error'`, e.g. `picksReadFailed()`). Every score write goes through
   `updatePickScore()`; log a score event only when it returns `ok`.
 - `breakdownRows.js`: `syncBreakdownRows()` for `sport_rounds` and
   `event_majors`, locks included. College passes `orderFollowsWanted`; the pro

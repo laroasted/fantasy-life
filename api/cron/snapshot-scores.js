@@ -11,14 +11,14 @@
  * duplicate run for the same day just overwrites that day's snapshot.
  */
 
-const { startCron } = require('../_lib/scoring');
+const { startCron, loadActiveSeason } = require('../_lib/scoring');
 
 module.exports = async function handler(req, res) {
   var supabase = startCron(req, res);
   if (!supabase) return undefined;
   console.log('📸 Snapshotting scores...\n');
 
-  var { data: season } = await supabase.from('seasons').select('year').eq('status', 'active').single();
+  var season = await loadActiveSeason(supabase, 'year');
   if (!season) return res.status(200).json({ message: 'No active season found, skipping' });
 
   var seasonYear = season.year;

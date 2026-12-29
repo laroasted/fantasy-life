@@ -103,7 +103,7 @@
  *   and never re-imported (excludedFilmTitles).
  */
 
-const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, picksReadFailed, finishRun, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, parseInfoboxDate, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
 const { extractCategoryBlock } = require('../_lib/awardPages');
@@ -445,14 +445,16 @@ async function settlePriorSeasonOscars(supabase, activeYear, memberNameById, sco
   var ageDays = ceremony ? (Date.now() - ceremony.getTime()) / 864e5 : Infinity;
   if (!(ageDays >= -1 && ageDays <= 30)) return { status: 'skipped', reason: 'outside 30-day carry-over window' };
 
-  var { data: prevSeason } = await supabase.from('seasons').select('year, locks').eq('year', prevYear).maybeSingle();
+  var { data: prevSeason, error: prevSeasonErr } = await supabase.from('seasons').select('year, locks').eq('year', prevYear).maybeSingle();
+  if (prevSeasonErr) return { status: 'error', reason: prevYear + ' season read failed: ' + prevSeasonErr.message };
   if (!prevSeason) return { status: 'skipped', reason: 'no ' + prevYear + ' season row' };
   var prevLocks = prevSeason.locks || {};
   var updated = 0;
 
   for (var category of ['Actor', 'Actress']) {
     var catResults = computeOscarCategoryResults(wikitext, OSCAR_CATEGORIES[category], oscars.allowWinner);
-    var { data: prevPicks } = await supabase.from('picks').select('id, member_id, pick, bonus, bonus_note').eq('season_year', prevYear).eq('category', category);
+    var { data: prevPicks, error: prevPicksErr } = await supabase.from('picks').select('id, member_id, pick, bonus, bonus_note').eq('season_year', prevYear).eq('category', category);
+    if (prevPicksErr) return picksReadFailed(prevPicksErr);
     for (var pp of (prevPicks || [])) {
       var entry = resolveOscarBonusForPick(pp.pick, catResults, pp.bonus_note);
       if (!entry) continue;
@@ -801,7 +803,7 @@ async function handler(req, res) {
   if (!OMDB_API_KEY) return res.status(500).json({ error: 'Missing OMDB_API_KEY' });
   console.log('  Fantasy Life — Updating Actor/Actress Box Office...\n');
  
-  var { data: season } = await supabase.from('seasons').select('year, locks, fy_start, fy_end').eq('status', 'active').single();
+  var season = await loadActiveSeason(supabase, 'year, locks, fy_start, fy_end');
   if (!season) return res.status(200).json({ message: 'No active season found' });
   if (!season.fy_start || !season.fy_end) return res.status(500).json({ error: 'Active season is missing fy_start or fy_end — please set these in the seasons table' });
  
@@ -830,7 +832,8 @@ async function handler(req, res) {
 
     var pickRead = await selectPicks(supabase, 'id, member_id, pick, base, bonus, bonus_note', function(q) { return q.eq('season_year', seasonYear).eq('category', category); });
     var picks = pickRead.data, pickErr = pickRead.error;
-    if (pickErr || !picks || picks.length === 0) { results[category] = { status: 'skipped', reason: 'no picks' }; continue; }
+    if (pickErr) { results[category] = picksReadFailed(pickErr); continue; }
+    if (!picks || picks.length === 0) { results[category] = { status: 'skipped', reason: 'no picks' }; continue; }
     // Records an exact, unambiguous name match's TMDB id on a pick that has
     // none (api/_lib/externalIds.js). Sequential, in the per-pick loop below.
     var backfiller = createBackfiller(supabase, { enabled: pickRead.hasExternalColumns, job: 'update-entertainment' });
@@ -1250,7 +1253,7 @@ async function handler(req, res) {
   await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);
 
   console.log('  Done!');
-  return res.status(200).json({ message: 'Actor/Actress box office update complete', season: seasonYear, fantasyYear: { start: FY_START, end: FY_END }, timestamp: new Date().toISOString(), results: results });
+  return finishRun(res, { message: 'Actor/Actress box office update complete', season: seasonYear, fantasyYear: { start: FY_START, end: FY_END }, timestamp: new Date().toISOString(), results: results });
 };
 
 module.exports = handler;

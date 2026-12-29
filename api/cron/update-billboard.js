@@ -64,7 +64,7 @@
  *        this build's network-restricted sandbox.
  */
  
-const { startCron, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
 const { extractCategoryBlock } = require('../_lib/awardPages');
@@ -714,7 +714,7 @@ module.exports = async function handler(req, res) {
   console.log('Run time: ' + new Date().toISOString());
  
   // Pull active season
-  var { data: season } = await supabase.from('seasons').select('year, locks, fy_start, fy_end').eq('status', 'active').single();
+  var season = await loadActiveSeason(supabase, 'year, locks, fy_start, fy_end');
   if (!season) return res.status(200).json({ message: 'No active season found' });
   if (!season.fy_start || !season.fy_end) return res.status(500).json({ error: 'Active season missing fy_start or fy_end' });
  
@@ -804,7 +804,8 @@ module.exports = async function handler(req, res) {
  
   // ━━━ Recalculate scores ━━━
  
-  var { data: picks } = await supabase.from('picks').select('id, member_id, pick, base, bonus').eq('season_year', season.year).eq('category', 'Musician');
+  var { data: picks, error: pickErr } = await supabase.from('picks').select('id, member_id, pick, base, bonus').eq('season_year', season.year).eq('category', 'Musician');
+  if (pickErr) return res.status(500).json({ error: 'picks read failed', detail: pickErr.message });
   if (!picks || picks.length === 0) return res.status(200).json({ message: 'No Musician picks found' });
 
   // Grammy bonus (see GRAMMY_CATEGORIES/computeGrammyCategoryResults
