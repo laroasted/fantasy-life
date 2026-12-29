@@ -101,7 +101,9 @@ export async function notifyTurn() {
 * that from them the way a background push-infra failure elsewhere
 * should stay invisible to an ordinary visitor.
 */
-export async function sendTestPush(memberId) {
+// kind "game-day" sends the member today's game-day push (or a note that
+// none of their picks play) and adds a gameDay summary of today's run.
+export async function sendTestPush(memberId, kind) {
   try {
     const { data: { session } } = await supabase.auth.getSession();
     if (!session) return { ok: false, reason: "not_signed_in" };
@@ -111,15 +113,15 @@ export async function sendTestPush(memberId) {
         "Content-Type": "application/json",
         Authorization: `Bearer ${session.access_token}`,
       },
-      body: JSON.stringify({ memberId }),
+      body: JSON.stringify(kind ? { memberId, kind } : { memberId }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) return { ok: false, reason: data.error || "server_error" };
+    if (!res.ok) return { ok: false, reason: data.detail ? `${data.error}: ${data.detail}` : (data.error || "server_error") };
     // data.reason (not_configured / lookup_failed / no_subscriptions) is
     // only ever set when sent === 0 && failed === 0 — see sendPush()'s
     // own comment (api/_lib/push.js) for why that one shape otherwise
     // can't be told apart from a genuine "no subscription".
-    return { ok: true, sent: data.sent || 0, failed: data.failed || 0, reason: data.reason };
+    return { ok: true, sent: data.sent || 0, failed: data.failed || 0, reason: data.reason, gameDay: data.gameDay || null };
   } catch (e) {
     console.warn("Push: test-member failed.", e);
     return { ok: false, reason: "network_error" };

@@ -168,12 +168,54 @@ async function handleTestMember(req, res, supabase) {
     return res.status(400).json({ error: 'Missing memberId' });
   }
 
+  if ((req.body || {}).kind === 'game-day') return handleTestMemberGameDay(req, res, supabase, memberId);
+
   const result = await sendPushToMember(supabase, memberId, {
     title: 'Test notification',
     body: `Sent from Settings at ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`,
     url: '/',
   });
   return res.status(200).json(result);
+}
+
+// The Push Test tab's "Game-day test": builds today's game-day pushes for
+// everyone without sending them (the same reads the 11am run makes), then
+// sends this member their own push for real, so the commissioner sees the
+// exact lines on the device. When none of the member's picks play today it
+// sends a short note instead, since the real run would send them nothing.
+// The reply's gameDay summary says how many members today's run would
+// reach and which leagues couldn't be read. Not logged in cron_runs.
+const GAME_DAY_SKIP_TEXT = {
+  no_active_season: 'there is no active season',
+  offseason: 'the season is between fantasy years',
+  no_subscription: 'nobody has push turned on',
+  no_games_today: 'no one\'s picks play today',
+};
+
+async function handleTestMemberGameDay(req, res, supabase, memberId) {
+  let preview;
+  try {
+    preview = await runGameDay(supabase, { dryRun: true });
+  } catch (err) {
+    console.error('game-day test failed:', err.message);
+    return res.status(500).json({ error: 'Game-day test failed', detail: err.message });
+  }
+  const mine = (preview.pushes || []).find((p) => p.memberId === memberId) || null;
+  const reason = preview.skipped ? GAME_DAY_SKIP_TEXT[preview.skipped] || preview.skipped : 'none of your picks play today';
+  const payload = mine
+    ? { title: mine.title, body: mine.body, url: mine.url }
+    : { title: 'Game-day test', body: `No game-day push for you today: ${reason}.`, url: '/?tab=scoreboard' };
+  const result = await sendPushToMember(supabase, memberId, payload);
+  return res.status(200).json(Object.assign({}, result, {
+    gameDay: {
+      title: payload.title,
+      body: payload.body,
+      hasGames: !!mine,
+      members: (preview.pushes || []).length,
+      failedReads: preview.failedReads || [],
+      skipped: preview.skipped || null,
+    },
+  }));
 }
 
 // True when the caller's own session belongs to a commissioner. Otherwise
