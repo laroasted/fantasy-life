@@ -56,6 +56,8 @@ beforeEach(() => {
   runGameDay.mockClear();
   runGameDay.mockImplementation(async () => { throw new Error("runGameDay not set up"); });
   sendPushToMember.mockClear();
+  // CRA's jest config resets mock implementations before each test.
+  sendPushToMember.mockImplementation(async () => ({ sent: 1, failed: 0 }));
 });
 
 test("sends the member their real game-day lines from a dry run of everyone", async () => {
