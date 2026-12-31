@@ -13,6 +13,8 @@ the long-form version; this file is the in-repo quick reference.
   not user-facing, and are not instrumented).
 - All calls go through **`src/utils/analytics.js`** — components never
   import `mixpanel-browser` directly.
+- Imports the core build (`loader-module-core`), which has no session recorder.
+  Switch back to `mixpanel-browser` if session replay is ever wanted.
 - Token: `REACT_APP_MIXPANEL_TOKEN` env var (set in Vercel project settings;
   `.env.example` documents the var name, `.env` is gitignored).
 - Init happens once, in `src/index.js`, before the app renders.
@@ -111,6 +113,11 @@ the long-form version; this file is the in-repo quick reference.
   that branch's comment). Any new effect that isn't idempotent should gate
   on `authConfirmed`, the same way; anything that is (like `identifyPerson()`)
   doesn't need to.
+- **Never await a Supabase call inside the `onAuthStateChange` callback.**
+  The SDK holds its session lock until the callback returns, and every
+  signed-in query needs that lock, so it stalls for 20 seconds (sign-in, and
+  any draft pick made meanwhile). The callback only queues
+  `handleAuthEvent()`.
 - **Known limitation, not yet fixed**: a few foundational events
   (`app_loaded` in particular) can fire before the async auth check
   resolves and `identifyPerson()` has run, landing under the anonymous
@@ -265,7 +272,8 @@ Change these once instead of editing each cron. They don't count toward the
   `isFieldLocked()`, `assignRankPoints()` (tie-averaged
   ranking points), `isActive()`, `updatePickScore()` (the guarded `picks`
   write), `scoreDelta()` and `finishRun()` (500 if any category has status
-  `'error'`, e.g. `picksReadFailed()`). Every score write goes through
+  `'error'`, e.g. `picksReadFailed()`, or any write failed). Pass every other
+  write's error to `noteWriteError()`. Every score write goes through
   `updatePickScore()`; log a score event only when it returns `ok`.
 - `breakdownRows.js`: `syncBreakdownRows()` for `sport_rounds` and
   `event_majors`, locks included. College passes `orderFollowsWanted`; the pro
@@ -627,6 +635,19 @@ Change these once instead of editing each cron. They don't count toward the
   Grammys or Oscar nominations; those stay TBD until set by hand (if the
   estimate is already right, set `is_date_tbd` to false instead).
 
+## Finalizing a draft
+
+- `saveFinalizedDraft()` (`src/utils/finalizeDraft.js`): the current season
+  stays active until the new season row (`status: "pending"`) and picks are
+  saved; then one upsert archives it and activates the new one. Keep that
+  order and that single request, so a failure never leaves zero or two active
+  seasons. Finalize can always be pressed again, including when a save worked
+  but its reply was lost.
+- Open pages follow the switch: `App.jsx` reloads when the `draft_sessions`
+  row is deleted, and moves `selectedYear` along when the active year changes.
+- `fetchDraftSession()` returns `null` for "no live draft" and `undefined` for
+  a failed read. Never treat `undefined` as "no draft".
+
 ## Draft-time pick lookup (autocomplete / "did you mean")
 
 - Fixes a real gap: the categories with no closed option list (Actor,
@@ -863,6 +884,9 @@ Change these once instead of editing each cron. They don't count toward the
   fallback; the crons use the live Oscar date). Dates already on the row
   are kept. 2026 is the one exception, with a deliberate `fy_start` of
   2026-02-13 entered by hand.
+- **Pro playoff bonuses only count games on or after `fy_start`**
+  (`playedSince()` in `update-sports.js`). In March ESPN still shows the last
+  Super Bowl, which belongs to the previous season.
 - **The active season switches only at the next draft**, which can be on
   Oscar day itself. `update-entertainment.js` therefore also settles the
   prior season's Oscars for 30 days after that ceremony.
@@ -913,6 +937,11 @@ Change these once instead of editing each cron. They don't count toward the
   plain blocking `<script>` tag in `index.html`'s `<head>` (before the app
   bundle, which is injected at the end of `<body>`), so the global is
   guaranteed to exist by the time `App.jsx`'s first render reads it.
+- The same file also starts the live-scores request
+  (`window.__EARLY_SEASON_FETCH__`), so it runs while the app's code is still
+  downloading. `fetchSeasonViaRpc()` uses it for the first load only and makes
+  its own request if it failed. This, not frequent redeploys, is what keeps
+  the snapshot from showing for long.
 - `readPreloadedSeason()` (`storage.js`) reads it back.`App.jsx`'s four
   first-paint state initializers (`activeSeason`, `loaded`, `lastUpdated`,
   `dataSource`) and `loadSeason()`'s own supabase→local→hardcoded fallback

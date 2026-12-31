@@ -10,7 +10,7 @@
 // happens — tracking must never be able to break the app.
 //
 // mixpanel-browser is dynamic-imported below (not a static top-level
-// import) so its ~30-40KB isn't sitting in the main bundle's critical
+// import) so its ~30KB isn't sitting in the main bundle's critical
 // path — it has zero visual payoff on first paint, so it shouldn't
 // compete with real UI code for parse/eval time before the app can
 // render. A call made before that import resolves (app_loaded and
@@ -39,7 +39,9 @@ export function initAnalytics() {
     return;
   }
   loading = true;
-  import("mixpanel-browser")
+  // The core build: no session recorder, which this app doesn't use and which
+  // is about three quarters of the default build's size.
+  import("mixpanel-browser/src/loaders/loader-module-core")
     .then((mod) => {
       const mp = mod.default;
       mp.init(TOKEN, {

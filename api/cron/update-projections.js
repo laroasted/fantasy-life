@@ -37,7 +37,7 @@
  * entered the real outcome) is used as-is, never simulated over.
  */
 
-const { startCron, loadActiveSeason, loadMemberNames, finishRun, isFieldLocked } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, noteWriteError, finishRun, isFieldLocked } = require('../_lib/scoring');
 const { mlsSeason } = require('../_lib/mlsSeason');
 const { stripPickPrefix } = require('../_lib/pickMatch');
 const { seasonTemplate } = require('../_lib/calendarTemplate');
@@ -1580,6 +1580,7 @@ async function upsertProjections(supabase, seasonYear, category, rows) {
     computed_at: new Date().toISOString(),
   }));
   const { error } = await supabase.from('projections').upsert(payload, { onConflict: 'season_year,pick_id' });
+  noteWriteError(supabase, 'projections ' + category, error);
   if (error) { console.error('  projections upsert error:', error.message); return 0; }
   return payload.length;
 }
@@ -2005,7 +2006,7 @@ module.exports = async function handler(req, res) {
   await runCategory('Stock', 'desc', (picks) => buildStockVolatilityModel(picks, fyEnd, ownerNameById), null);
 
   console.log('\nDone!');
-  return finishRun(res, {
+  return finishRun(res, supabase, {
     message: 'Projections computed',
     season: seasonYear,
     timestamp: new Date().toISOString(),

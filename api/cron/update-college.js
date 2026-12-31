@@ -602,7 +602,7 @@ module.exports = async function handler(req, res) {
  await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);
 
  console.log('\n Done!');
- return finishRun(res, { message: 'College AP rankings update complete', season: seasonYear, timestamp: new Date().toISOString(), results: results });
+ return finishRun(res, supabase, { message: 'College AP rankings update complete', season: seasonYear, timestamp: new Date().toISOString(), results: results });
 };
 
 // Attached to the handler export so api/draft-lookup.js can require() this

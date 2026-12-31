@@ -64,7 +64,7 @@
  *        this build's network-restricted sandbox.
  */
  
-const { startCron, loadActiveSeason, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, noteWriteError, finishRun, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
 const { extractCategoryBlock } = require('../_lib/awardPages');
@@ -786,6 +786,7 @@ module.exports = async function handler(req, res) {
     });
  
     var { error: insertErr } = await supabase.from('billboard_weeks').upsert(rows, { onConflict: 'chart_date,rank' });
+    noteWriteError(supabase, 'billboard_weeks ' + dateStr, insertErr);
     if (insertErr) {
       console.error('✗ Supabase insert error for ' + dateStr + ':', insertErr.message);
       failedDates.push(dateStr);
@@ -982,20 +983,25 @@ module.exports = async function handler(req, res) {
     if (bonusWritable) {
       for (var gu of bonusEntry.updates) {
         var { error: guErr } = await supabase.from('music_grammys').update(gu.patch).eq('id', gu.id);
+        noteWriteError(supabase, 'music_grammys ' + r.member_id, guErr);
         if (guErr) console.error('✗ Grammy row update error for ' + r.member_id + ':', guErr.message);
       }
       if (bonusEntry.inserts.length > 0) {
         var { error: giErr } = await supabase.from('music_grammys').insert(bonusEntry.inserts.map(function(g) { return Object.assign({ pick_id: r.id }, g); }));
+        noteWriteError(supabase, 'music_grammys ' + r.member_id, giErr);
         if (giErr) console.error('✗ Grammy rows insert error for ' + r.member_id + ':', giErr.message);
       }
     }
 
-    await supabase.from('music_songs').delete().eq('pick_id', r.id);
-    if (r.songRows.length > 0) {
+    // Adding the new rows after a failed delete would list every song twice.
+    var { error: songDelErr } = await supabase.from('music_songs').delete().eq('pick_id', r.id);
+    noteWriteError(supabase, 'music_songs ' + r.member_id, songDelErr);
+    if (!songDelErr && r.songRows.length > 0) {
       var songRows = r.songRows.map(function(s) {
         return { pick_id: r.id, title: s.title, weeks: s.weeks, num_one_weeks: s.num_one_weeks, note: s.note };
       });
       var { error: songErr } = await supabase.from('music_songs').insert(songRows);
+      noteWriteError(supabase, 'music_songs ' + r.member_id, songErr);
       if (songErr) console.error('✗ Songs insert error for ' + r.member_id + ':', songErr.message);
     }
  
@@ -1060,7 +1066,7 @@ module.exports = async function handler(req, res) {
   console.log('Scanned ' + allEntries.length + ' entries across ' + (cachedDatesSet.size + fetchedCount) + ' weeks');
   if (sourceLog.length > 0) console.log('Sources: ' + sourceLog.join(', '));
   if (failedDates.length > 0) console.log('⚠ Failed: ' + failedDates.join(', '));
-  return res.status(200).json(summary);
+  return finishRun(res, supabase, summary);
 };
 
 module.exports.__testing = { computeGrammyCategoryResults, resolveGrammyRowsForPick, planGrammyRows };

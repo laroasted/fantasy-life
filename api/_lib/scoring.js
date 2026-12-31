@@ -83,6 +83,17 @@ function isActive(config, now = new Date()) {
   return start <= freeze ? (today >= start && today <= freeze) : (today >= start || today <= freeze);
 }
 
+// Failed writes per run. Keyed by the client because startCron() makes a new
+// one each run, so runs sharing a warm function never see each other's.
+const writeErrors = new WeakMap();
+
+/** Records a failed write so finishRun() reports the run as failed. No error: does nothing. */
+function noteWriteError(supabase, what, error) {
+  if (!error) return;
+  if (!writeErrors.has(supabase)) writeErrors.set(supabase, []);
+  writeErrors.get(supabase).push(what + ': ' + error.message);
+}
+
 /**
  * Updates one pick, but only if the scores in `expected` ({ base, bonus },
  * whichever this run is changing) still hold the values this run read.
@@ -105,6 +116,7 @@ async function updatePickScore(supabase, pickId, patch, expected) {
     query = value === null || value === undefined ? query.is(column, null) : query.eq(column, value);
   }
   const { data, error } = await query.select('id');
+  noteWriteError(supabase, 'picks ' + pickId, error);
   if (error) return { ok: false, raced: false, error };
   if (!data || data.length === 0) return { ok: false, raced: true, error: null };
   return { ok: true, raced: false, error: null };
@@ -120,15 +132,20 @@ function scoreDelta(before, after) {
 const picksReadFailed = (error) => ({ status: 'error', reason: 'picks read failed: ' + error.message });
 
 /**
- * Sends the final response. Any category with status 'error' makes the run a
- * 500, so the run log and Settings → Health show it as failed.
+ * Sends the final response. Any category with status 'error', or any write
+ * recorded by noteWriteError(), makes the run a 500, so the run log and
+ * Settings → Health show it as failed.
  */
-function finishRun(res, body) {
-  const failed = Object.keys(body.results).filter((k) => body.results[k] && body.results[k].status === 'error');
-  if (failed.length === 0) return res.status(200).json(body);
-  const error = failed.map((k) => k + ' ' + (body.results[k].reason || body.results[k].error)).join('; ');
+function finishRun(res, supabase, body) {
+  const results = body.results || {};
+  const problems = Object.keys(results).filter((k) => results[k] && results[k].status === 'error')
+    .map((k) => k + ' ' + (results[k].reason || results[k].error));
+  const failedWrites = writeErrors.get(supabase) || [];
+  if (failedWrites.length > 0) problems.push(failedWrites.length + ' failed write(s), first: ' + failedWrites[0]);
+  if (problems.length === 0) return res.status(200).json(body);
+  const error = problems.join('; ');
   console.error('Finished with errors: ' + error);
   return res.status(500).json(Object.assign({}, body, { message: undefined, error }));
 }
 
-module.exports = { startCron, loadActiveSeason, loadMemberNames, picksReadFailed, finishRun, isFieldLocked, assignRankPoints, isActive, updatePickScore, scoreDelta };
+module.exports = { startCron, loadActiveSeason, loadMemberNames, picksReadFailed, noteWriteError, finishRun, isFieldLocked, assignRankPoints, isActive, updatePickScore, scoreDelta };

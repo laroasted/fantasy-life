@@ -19,6 +19,8 @@ function mlsSeason(seasonYear) {
   if (seasonYear === 2027) {
     return {
       games: 14,
+      // Named, not ESPN's default table, which is 2026's until it switches.
+      url: 'https://site.api.espn.com/apis/v2/sports/soccer/usa.1/standings?season=2027',
       activeMonths: [3, 4, 5],
       // The 2027 fantasy year is still active in early March 2028, when ESPN's
       // table is the 2027-28 season.

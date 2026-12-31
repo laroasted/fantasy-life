@@ -37,7 +37,7 @@
  * points they collectively occupy.
  */
  
-const { startCron, loadActiveSeason, loadMemberNames, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, noteWriteError, finishRun, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { COUNTRY_ISO3, OLYMPIC_BONUS, olympicMedalNote } = require('../../src/constants/countries');
 
@@ -166,9 +166,9 @@ async function fetchIMFGdpData(year) {
   }
 }
 
-async function fetchOlympicMedals() {
+async function fetchOlympicMedals(games, year) {
   try {
-    var res = await fetch('https://www.espn.com/olympics/winter/2026/medals', {
+    var res = await fetch('https://www.espn.com/olympics/' + games + '/' + year + '/medals', {
       headers: { 'User-Agent': 'Mozilla/5.0' }
     });
     if (!res.ok) return null;
@@ -240,6 +240,7 @@ module.exports = async function handler(req, res) {
         }
       })
       .eq('year', fantasyYear);
+    noteWriteError(supabase, 'gdp_forecasts cache', cacheErr);
     if (cacheErr) {
       console.error('  Failed to cache fresh IMF data to gdp_forecasts:', cacheErr.message);
     }
@@ -436,7 +437,7 @@ module.exports = async function handler(req, res) {
  
   if (isOlympicWindow) {
     console.log('\n── Olympics Update ──');
-    var medalData = await fetchOlympicMedals();
+    var medalData = await fetchOlympicMedals(isWinterOlympicYear ? 'winter' : 'summer', calYear);
  
     if (medalData) {
       console.log('Found medal data for ' + medalData.length + ' countries');
@@ -471,6 +472,7 @@ module.exports = async function handler(req, res) {
               pts: bonusPts,
               note: medalNote
             }, { onConflict: 'pick_id' });
+          noteWriteError(supabase, 'country_olympics ' + pick.member_id, olyErr);
 
           var picksWriteOk = true;
           if (!olyErr && !bonusLocked) {
@@ -536,7 +538,7 @@ module.exports = async function handler(req, res) {
   await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);
 
   console.log('\n═══ Done! ═══');
-  return res.status(200).json({
+  return finishRun(res, supabase, {
     message: 'Country update complete',
     season: fantasyYear,
     gdpSource: gdpSource,

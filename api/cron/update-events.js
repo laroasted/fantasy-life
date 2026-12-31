@@ -950,7 +950,7 @@ module.exports = async function handler(req, res) {
   await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);
 
   console.log('\n Done!');
-  return finishRun(res, { message: 'Event rankings update complete', season: seasonYear, timestamp: new Date().toISOString(), results: results });
+  return finishRun(res, supabase, { message: 'Event rankings update complete', season: seasonYear, timestamp: new Date().toISOString(), results: results });
 };
 
 // For src/cron/majorReads.test.js.

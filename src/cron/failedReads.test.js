@@ -77,7 +77,7 @@ test.each(JOBS)("%s still skips quietly when there is no active season", async (
 test("one unreadable category fails the run but keeps the others' results", () => {
   const { finishRun, picksReadFailed } = require("../../api/_lib/scoring");
   const res = { status: (c) => { res.code = c; return res; }, json: (b) => { res.body = b; return res; } };
-  finishRun(res, { message: "done", results: { NFL: { status: "updated" }, NBA: picksReadFailed({ message: "timeout" }), MLB: { status: "error", error: "bad data" } } });
+  finishRun(res, {}, { message: "done", results: { NFL: { status: "updated" }, NBA: picksReadFailed({ message: "timeout" }), MLB: { status: "error", error: "bad data" } } });
   expect(res.code).toBe(500);
   expect(res.body).toMatchObject({ error: "NBA picks read failed: timeout; MLB bad data", results: { NFL: { status: "updated" } } });
 });

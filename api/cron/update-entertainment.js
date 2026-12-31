@@ -103,7 +103,7 @@
  *   and never re-imported (excludedFilmTitles).
  */
 
-const { startCron, loadActiveSeason, loadMemberNames, picksReadFailed, finishRun, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
+const { startCron, loadActiveSeason, loadMemberNames, noteWriteError, picksReadFailed, finishRun, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, parseInfoboxDate, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
 const { extractCategoryBlock } = require('../_lib/awardPages');
@@ -1094,14 +1094,17 @@ async function handler(req, res) {
         });
         var allFilms = filmRows.map(function(f) { return { title: f.title, releaseDate: f.release_date, bo: f.box_office, rt: f.rotten_tom, score: f.score, note: f.note }; });
 
-        await supabase.from('film_entries').delete().eq('pick_id', pick.id);
-        var { error: filmErr } = await supabase.from('film_entries').insert(filmRows);
+        // Adding the new rows after a failed delete would list every film twice.
+        var { error: filmErr } = await supabase.from('film_entries').delete().eq('pick_id', pick.id);
+        if (!filmErr) ({ error: filmErr } = await supabase.from('film_entries').insert(filmRows));
+        noteWriteError(supabase, 'film_entries ' + pick.member_id, filmErr);
         if (filmErr) console.error('    Failed to update films for ' + actorName + ':', filmErr.message);
  
         totalScore = allFilms.reduce(function(sum, f) { return sum + f.score; }, 0);
  
         if (!isFieldLocked(locks, category, ownerName, 'metric')) {
-          await supabase.from('picks').update({ metric: Math.round(totalScore * 100) / 100, updated_at: new Date().toISOString() }).eq('id', pick.id);
+          var { error: metricErr } = await supabase.from('picks').update({ metric: Math.round(totalScore * 100) / 100, updated_at: new Date().toISOString() }).eq('id', pick.id);
+          noteWriteError(supabase, 'picks metric ' + pick.member_id, metricErr);
         } else { console.log('    ' + ownerName + ': metric is locked, skipping'); }
  
         rankings.push({ member: pick.member_id, pick: actorName, totalScore: Math.round(totalScore * 100) / 100, filmCount: allFilms.length, films: allFilms.map(function(f) { return f.title + ' (' + f.bo + 'M × ' + f.rt + '% = ' + f.score + ')'; }) });
@@ -1137,9 +1140,11 @@ async function handler(req, res) {
             console.log('    ' + ownerName + ': removing ' + staleNoiseRows.length + ' stale noise film row(s) now filtered (' + staleNoiseRows.map(function(f) { return f.title; }).join(', ') + ')');
             var keptRows = (currentFilmsEmpty || []).filter(function(f) { return staleNoiseRows.indexOf(f) === -1; })
               .map(function(f) { return { pick_id: pick.id, title: f.title, release_date: f.release_date, box_office: f.box_office, rotten_tom: f.rotten_tom, score: f.score, note: f.note }; });
-            await supabase.from('film_entries').delete().eq('pick_id', pick.id);
-            if (keptRows.length > 0) {
+            var { error: staleDelErr } = await supabase.from('film_entries').delete().eq('pick_id', pick.id);
+            noteWriteError(supabase, 'film_entries ' + pick.member_id, staleDelErr);
+            if (!staleDelErr && keptRows.length > 0) {
               var { error: reinsertErr } = await supabase.from('film_entries').insert(keptRows);
+              noteWriteError(supabase, 'film_entries ' + pick.member_id, reinsertErr);
               if (reinsertErr) console.error('    Failed to rewrite films for ' + actorName + ' after removing stale noise rows:', reinsertErr.message);
             }
           }
@@ -1253,7 +1258,7 @@ async function handler(req, res) {
   await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);
 
   console.log('  Done!');
-  return finishRun(res, { message: 'Actor/Actress box office update complete', season: seasonYear, fantasyYear: { start: FY_START, end: FY_END }, timestamp: new Date().toISOString(), results: results });
+  return finishRun(res, supabase, { message: 'Actor/Actress box office update complete', season: seasonYear, fantasyYear: { start: FY_START, end: FY_END }, timestamp: new Date().toISOString(), results: results });
 };
 
 module.exports = handler;

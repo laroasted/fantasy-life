@@ -4,6 +4,7 @@
 // turning api/** into routes, so this stays an internal module, not an
 // endpoint.
 const webpush = require('web-push');
+const { noteWriteError } = require('./scoring');
 
 // Known Web Push service hosts (Chrome/Edge/Samsung via FCM, Firefox,
 // Safari, legacy Edge/WNS). api/push/subscribe.js is unauthenticated by
@@ -230,6 +231,8 @@ async function writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById) 
   if (!scoreEvents || scoreEvents.length === 0) return;
 
   const { error: eventsErr } = await supabase.from('score_events').insert(scoreEvents);
+  // Never retried: the next run sees no score change, so the feed loses it.
+  noteWriteError(supabase, 'score_events', eventsErr);
   if (eventsErr) console.error(`Failed to write score_events: ${eventsErr.message}`);
   else console.log(`Wrote ${scoreEvents.length} score_events rows`);
 

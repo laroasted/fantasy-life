@@ -102,6 +102,24 @@ test("RPC path: one call, no table queries, shaped output", async () => {
   expect(out).toEqual(expected());
 });
 
+test("uses the request the page head started, once, for the active season only", async () => {
+  mockDb.rpcImpl = () => ({ data: rpcPayload(), error: null });
+  window.__EARLY_SEASON_FETCH__ = Promise.resolve(rpcPayload());
+  await fetchSeasonFromSupabase(2025);
+  expect(mockDb.rpcCalls).toHaveLength(1); // an archived year never uses it
+  expect(await fetchSeasonFromSupabase()).toEqual(expected());
+  expect(mockDb.rpcCalls).toHaveLength(1);
+  await fetchSeasonFromSupabase();
+  expect(mockDb.rpcCalls).toHaveLength(2); // a reload asks again
+});
+
+test("a failed early request falls back to the normal one", async () => {
+  mockDb.rpcImpl = () => ({ data: rpcPayload(), error: null });
+  window.__EARLY_SEASON_FETCH__ = Promise.resolve(undefined);
+  expect(await fetchSeasonFromSupabase()).toEqual(expected());
+  expect(mockDb.rpcCalls).toHaveLength(1);
+});
+
 test("passes the year through to the RPC", async () => {
   mockDb.rpcImpl = () => ({ data: rpcPayload(), error: null });
   await fetchSeasonFromSupabase(2026);

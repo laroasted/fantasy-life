@@ -161,6 +161,13 @@ function tabFromUrl() {
 
 // "Sun" for an event landing this week, "Nov 15" for anything further out —
 // same <=6-day "this week" window Calendar.jsx uses for its "now" status.
+// Time only for today; older scores (a cached or deploy-time copy) get the date.
+function updatedLabel(d) {
+  const time = d.toLocaleTimeString();
+  if (d.toDateString() === new Date().toDateString()) return time;
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + ", " + time;
+}
+
 function fmtEventWhen(dateStr) {
   var parts = dateStr.split("-").map(Number);
   var date = new Date(parts[0], parts[1] - 1, parts[2]);
@@ -640,7 +647,21 @@ export default function App() {
     // to be skipped here to avoid double-querying profiles alongside
     // loadAuth's own now-removed role fetch — see that function's comment
     // for the gap that shortcut left.)
-    const { data: listener } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    //
+    // The SDK holds its session lock until this callback returns, and every
+    // query on the signed-in client needs that lock. So the callback must
+    // not wait for one: when it did, the two waited on each other until the
+    // timeouts below gave up, 20 seconds later, and anything else needing
+    // the account (a draft pick) hung too. Queue the work instead. One at a
+    // time, so events still apply in order.
+    let authEvents = Promise.resolve();
+    const { data: listener } = supabase.auth.onAuthStateChange((event, eventSession) => {
+      authEvents = authEvents
+        .then(() => handleAuthEvent(event, eventSession))
+        .catch((e) => console.error("Auth event failed:", e));
+    });
+
+    async function handleAuthEvent(_event, session) {
       if (!isMounted) return;
 
       if (!session && _event === "INITIAL_SESSION") {
@@ -790,7 +811,7 @@ export default function App() {
       }
       setAuthReady(true);
       setAuthConfirmed(true);
-    });
+    }
  
     return () => {
       isMounted = false;
@@ -1220,6 +1241,23 @@ export default function App() {
     window.history.replaceState(null, "", newUrl);
   }, [selectedYear, activeSeason]);
 
+  // A new season went live since this page (or its saved copy of the
+  // scores) loaded: move along with it, unless an older season was picked.
+  // Anyone who was watching the draft goes to the new scoreboard.
+  const activeYearNow = activeSeason ? activeSeason.year : null;
+  const prevActiveYearRef = useRef(activeYearNow);
+  const sawLiveSeasonRef = useRef(false);
+  useEffect(() => {
+    const prev = prevActiveYearRef.current;
+    const wasLive = sawLiveSeasonRef.current;
+    prevActiveYearRef.current = activeYearNow;
+    if (dataSource === "supabase") sawLiveSeasonRef.current = true;
+    if (prev === null || activeYearNow === null || prev >= activeYearNow) return;
+    setArchivedYears((years) => mergeArchivedYears(years, [prev]));
+    setSelectedYear((year) => (year === prev ? activeYearNow : year));
+    if (wasLive) setActiveTab((tab) => (tab === "draft" ? "scoreboard" : tab));
+  }, [activeYearNow, dataSource]);
+
   const availableSeasons = useMemo(
     () => buildAvailableSeasons(activeSeason ? activeSeason.year : null, archivedYears),
     [activeSeason, archivedYears]
@@ -1486,6 +1524,10 @@ export default function App() {
       .on("postgres_changes",
         { event: "INSERT", schema: "public", table: "score_events", filter: "season_year=eq." + activeYear },
         () => scheduleReload("realtime"))
+      // The live draft is deleted right after a new season goes active.
+      .on("postgres_changes",
+        { event: "DELETE", schema: "public", table: "draft_sessions" },
+        () => scheduleReload("realtime"))
       .subscribe((status) => {
         if (cancelled) return;
         setRealtimeLive(status === "SUBSCRIBED");
@@ -1653,7 +1695,7 @@ export default function App() {
                         <circle cx="12" cy="12" r="9" stroke={theme.bdr} strokeWidth="3" />
                         <path d="M21 12a9 9 0 0 0-9-9" stroke={theme.acc} strokeWidth="3" strokeLinecap="round" />
                       </svg>
-                      Showing last-known scores from {lastUpdated.toLocaleTimeString()} — updating…
+                      Showing last-known scores from {updatedLabel(lastUpdated)} — updating…
                     </span>
                   ) : (
                     <span style={{ fontSize: 10, color: theme.dim, opacity: 0.6,
@@ -1666,7 +1708,7 @@ export default function App() {
                         : dataSource === "local" ? "Cached"
                         : dataSource === "prebuilt" ? "Preview"
                         : "Offline"}
-                      {" "}· {justSynced ? "Updated just now" : "Updated " + lastUpdated.toLocaleTimeString()}
+                      {" "}· {justSynced ? "Updated just now" : "Updated " + updatedLabel(lastUpdated)}
                     </span>
                   )}
                   {/* Refresh lives here on desktop now, next to the status it

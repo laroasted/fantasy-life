@@ -10,7 +10,7 @@
 //   Settings and the Scoreboard use.
 // - Display only: a failure is logged and never stops the scoring around it.
 
-const { isFieldLocked } = require('./scoring');
+const { isFieldLocked, noteWriteError } = require('./scoring');
 
 // Settings shows an empty text field as "—" and may save it that way, so the
 // two count as equal. Otherwise a Settings save and the next cron run would
@@ -28,6 +28,7 @@ async function dedupeInsertedRows(supabase, { table, nameColumn, league }, pickI
   });
   if (extra.length === 0) return;
   const { error: delErr } = await supabase.from(table).delete().in('id', extra);
+  noteWriteError(supabase, table + ' ' + league, delErr);
   if (delErr) console.error(`  ${league}: duplicate row cleanup failed for pick ${pickId}:`, delErr.message);
   else console.log(`  ${league}: removed ${extra.length} duplicate breakdown row(s) from a concurrent run`);
 }
@@ -39,6 +40,7 @@ async function sync(supabase, opts) {
 
   const { data: existing, error: readErr } = await supabase.from(table)
     .select(['id', 'pick_id', nameColumn, orderColumn, ...textFields, 'pts'].join(', ')).in('pick_id', jobs.map((j) => j.pick.id));
+  noteWriteError(supabase, table + ' ' + league + ' read', readErr);
   if (readErr) { console.error(`  ${league}: ${table} read failed, skipping breakdown sync:`, readErr.message); return; }
   const byPick = {};
   (existing || []).forEach((row) => { (byPick[row.pick_id] = byPick[row.pick_id] || []).push(row); });
@@ -68,12 +70,14 @@ async function sync(supabase, opts) {
         if (orderFollowsWanted && Number(row[orderColumn]) !== w + 1) patch[orderColumn] = w + 1;
         if (Object.keys(patch).length === 0) continue;
         const { error } = await supabase.from(table).update(patch).eq('id', row.id);
+        noteWriteError(supabase, `${table} ${league} ${ownerName}`, error);
         if (error) console.error(`  ${league}: ${table} update failed for ${ownerName} / ${name}:`, error.message);
         else changed++;
       } else {
         lastOrder += 1;
         const order = orderFollowsWanted ? w + 1 : lastOrder;
         const { error } = await supabase.from(table).insert({ pick_id: pick.id, [nameColumn]: name, [orderColumn]: order, ...values });
+        noteWriteError(supabase, `${table} ${league} ${ownerName}`, error);
         if (error) console.error(`  ${league}: ${table} insert failed for ${ownerName} / ${name}:`, error.message);
         else { inserted++; insertedNames.push(name); }
       }
