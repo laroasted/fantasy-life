@@ -79,7 +79,7 @@ function seasonTemplate(y, draftDate) {
     ['cfp_selection', nth(y, 12, SUN, 1), 'NCAAF', 'season_end', false, 'CFP Selection Day', 'Day after conference title games · NCAAF AP baseline freezes'],
     ['f1_finale', nth(y, 12, SUN, 1), 'F1', 'other', false, 'F1 Season Finale — Abu Dhabi GP', 'Yas Marina Circuit — F1 driver ranking freezes'],
     ['cfp_first_round', nth(y, 12, FRI, 3), 'NCAAF', 'playoffs_start', true, 'College Football Playoff — First Round', 'CFP bracket begins'],
-    ['stock_close', lastWeekdayOfYear(y), 'Stock', 'other', false, 'Stock Market Year-End Close', `Final ${y} trading day · stock price baseline`],
+    ['stock_close', lastWeekdayOfYear(y), 'Stock', 'other', false, 'Stock Market Year-End Close', `Final ${y} trading day · Stock keeps scoring until Oscar night`],
     ['cfp_quarterfinals', y + '-12-31', 'NCAAF', 'championship', true, 'CFP Quarterfinals (NY6)', 'College Football Playoff Quarterfinals'],
     ['nfl_season_end', addDays(labor, 125), 'NFL', 'season_end', false, 'NFL Regular Season Ends', 'Week 18 — final regular season games'],
     ['cfp_semifinals', nth(next, 1, THU, 2), 'NCAAF', 'championship', true, 'CFP Semifinals', 'College Football Playoff Semifinals'],

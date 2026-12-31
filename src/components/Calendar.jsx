@@ -99,7 +99,7 @@ const FALLBACK_EVENTS = [
   { date:"2026-12-16", title:"Dune: Part Three", subtitle:"Timothée Chalamet (Alan), Jason Momoa (Jack), Robert Pattinson (Scott) & Rebecca Ferguson (Jordan), Zendaya (Evan), Anya Taylor-Joy (Marsh), Florence Pugh (Jack)", category:"Film", type:"film_release" },
   { date:"2026-12-18", title:"College Football Playoff — First Round", subtitle:"CFP 12-team bracket begins", category:"NCAAF", type:"playoffs_start", bonus:true },
   { date:"2026-12-23", title:"Jumanji 3", subtitle:"Jack Black (Jordan · Actor)", category:"Film", type:"film_release" },
-  { date:"2026-12-31", title:"Stock Market Year-End Close", subtitle:"Final 2026 trading day · stock price baseline", category:"Stock", type:"other" },
+  { date:"2026-12-31", title:"Stock Market Year-End Close", subtitle:"Final 2026 trading day · Stock keeps scoring until Oscar night", category:"Stock", type:"other" },
   { date:"2026-12-30", title:"CFP Quarterfinals (NY6)", subtitle:"Fiesta Dec 30 · Cotton, Peach & Rose Jan 1", category:"NCAAF", type:"championship", bonus:true },
   { date:"2027-01-10", title:"NFL Regular Season Ends", subtitle:"Week 18 — final regular season games", category:"NFL", type:"season_end" },
   { date:"2027-01-17", title:"Australian Open", subtitle:"Melbourne Park, Melbourne, Australia · main draw (qualifying from Jan 11)", category:"Tennis", type:"major", bonus:true },
