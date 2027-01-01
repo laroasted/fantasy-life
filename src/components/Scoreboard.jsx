@@ -1,7 +1,7 @@
 import { useState, useMemo, useEffect, useRef, memo } from "react";
 import { Lock, ArrowUpRight, ChevronDown, ChevronRight, TrendingUp, TrendingDown, Trophy } from "lucide-react";
 import { CATEGORY_ORDER, CATEGORY_LABELS, CATEGORY_BONUS_RULES, SPORT_CATEGORIES } from "../constants/categories";
-import { stockReturn } from "../constants/stock";
+import { countsDividends, stockReturn } from "../constants/stock";
 import { MEMBER_COLORS } from "../constants/members";
 import { theme, cardStyle, shadow, font, space, type } from "../constants/theme";
 import { rowBackground, rowBorder, expandedWrapperStyle, expandedHeaderStyle, expandedFooterStyle, hasAnyLock, isPaywalled, getPaywallMessage } from "../utils/helpers";
@@ -1117,7 +1117,7 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
       background: "rgba(255,255,255,0.06)", border: `1px solid ${theme.bdr}` }}>
       <div style={{ fontSize: 11, color: "#94a3b8" }}>
        <b style={{ color: "#f1f5f9" }}>Bonus Rules: </b>
-       {CATEGORY_BONUS_RULES[selCat]}
+       {CATEGORY_BONUS_RULES[selCat]}{selCat === "Stock" && countsDividends(seasonData.year) && " plus dividends"}
       </div>
      </div>
     </div>

@@ -70,7 +70,7 @@ export const CATEGORY_METRICS = {
   Actress: "BO($M) × RT%",
   Musician: "Billboard Hot 100 Weeks",
   Country: "GDP Growth %",
-  Stock: "% Change (price only; dividends reinvested from 2027)",
+  Stock: "% Change",
 };
 
 // Bonus rules displayed below category scoreboard
@@ -91,7 +91,7 @@ export const CATEGORY_BONUS_RULES = {
   Actress: "10:Win Best Actress | 7:Win Supporting | 3:Nom Best Actress | 2:Nom Supporting",
   Musician: "7:Best Song/Album Win | 3:Pop/Rock/Rap/New Artist Win | 1:Nomination w/o Win",
   Country: "Olympic Year: 10:Most Medals | 7:2nd | 5:3rd | 3:4th | 2:5th",
-  Stock: "No bonus points | Ranked by % price change (from 2027, dividends count too)",
+  Stock: "No bonus points | Ranked by % price change",
 };
 
 // Which categories are "sports" (have playoff rounds)
