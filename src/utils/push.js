@@ -129,6 +129,25 @@ export async function sendTestPush(memberId, kind) {
 }
 
 /**
+* Commissioner-only: who can sign in, pick and get turn alerts on draft day.
+* Returns { members: { [id]: { onEmailList, claim, devices } } } or { error }.
+*/
+export async function fetchDraftReadiness() {
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) return { error: "not signed in" };
+    const res = await fetch("/api/push?action=draft-readiness", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${session.access_token}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    return res.ok && data.members ? { members: data.members } : { error: data.error || "server error" };
+  } catch (e) {
+    return { error: "no connection" };
+  }
+}
+
+/**
 * Commissioner-only: fills in the new season's Calendar right after a draft
 * is finalized. Best effort; the daily calendar-sync run does the same thing.
 */

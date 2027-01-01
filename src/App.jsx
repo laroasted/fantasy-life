@@ -55,11 +55,13 @@ import StatusCard from "./components/StatusCard";
 // visitor anything the moment they actually click that tab. These six
 // cover every non-Scoreboard destination in App.jsx's TABS array plus
 // Settings/Privacy, which aren't in TABS but are still reachable.
+const loadLiveDraftBar = () => import("./components/LiveDraftBar");
 const loadDraftTool = () => import("./components/DraftTool");
 const loadSeasonSettings = () => import("./components/SeasonSettings");
 const loadCalendar = () => import("./components/Calendar");
 const loadDraftRecap = () => import("./components/DraftRecap");
 const loadTrends = () => import("./components/Trends");
+const LiveDraftBar = lazy(loadLiveDraftBar);
 const DraftTool = lazy(loadDraftTool);
 const SeasonSettings = lazy(loadSeasonSettings);
 const Calendar = lazy(loadCalendar);
@@ -143,6 +145,7 @@ class TabErrorBoundary extends Component {
     console.error("Tab failed to load:", error);
   }
   render() {
+    if (this.state.failed && this.props.silent) return null;
     if (this.state.failed) {
       return (
         <StatusCard icon={AlertTriangle} iconColor={theme.red} title="This tab couldn't load — probably a network blip."
@@ -1623,6 +1626,11 @@ export default function App() {
         refreshing={refreshing}
       >
       {/* ── Tab Content ── */}
+      {activeTab !== "draft" && (
+        <TabErrorBoundary silent>
+          <Suspense fallback={null}><LiveDraftBar memberId={memberId} onOpen={() => setActiveTab("draft")} /></Suspense>
+        </TabErrorBoundary>
+      )}
       <div key={activeTab} style={{ animation: "fadeSlideIn 0.2s ease" }}>
         {["scoreboard", "trends", "calendar", "recap"].includes(activeTab) && availableSeasons.length > 1 && (
           <div style={{ maxWidth: 760, margin: isMobile ? "0 auto 14px" : "0 0 14px", display: "flex", alignItems: "center",
@@ -1775,7 +1783,7 @@ export default function App() {
         {activeTab === "recap" && (
           <TabErrorBoundary>
             <Suspense fallback={<TabFallback />}>
-              <DraftRecap seasonYear={viewingYear} />
+              <DraftRecap seasonYear={viewingYear} isCommissioner={isCommissioner} />
             </Suspense>
           </TabErrorBoundary>
         )}
@@ -1789,6 +1797,12 @@ export default function App() {
                 memberId={memberId}
                 currentSeasonYear={activeSeason?.year}
                 currentSeasonMembers={activeSeason?.members}
+                signedIn={!!commissionerSession}
+                onSignIn={handleGoogleSignIn}
+                pushSupported={pushSupported}
+                pushEnabled={pushEnabled}
+                onEnablePush={handlePushToggle}
+                pushBusy={pushToggling}
               />
             </Suspense>
           </TabErrorBoundary>

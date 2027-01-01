@@ -8,13 +8,14 @@
 // code change for a new season to work.
 
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import { ClipboardList, AlertTriangle, ScrollText, IdCard, BarChart3, Gem, ChevronDown, ChevronRight } from "lucide-react";
+import { Download, ClipboardList, AlertTriangle, ScrollText, IdCard, BarChart3, Gem, ChevronDown, ChevronRight } from "lucide-react";
 import { Badge, Skeleton } from "./Badges";
 import StatusCard from "./StatusCard";
 import { supabasePublic, storageGet, storageSet, STORAGE_KEYS } from "../utils/storage";
 import { theme, cardStyle, space, type } from "../constants/theme";
 import { MEMBER_COLORS } from "../constants/members";
 import { track, EVENTS } from "../utils/analytics";
+import { buildDraftCsv, saveFile } from "../utils/draftExport";
 
 // ═══════════════════════════════════════════════════════════════════
 // HARDCODED FALLBACK — only used if seasons.draft_board is null AND the
@@ -103,7 +104,7 @@ const ROUND_COLORS = [
 // COMPONENT
 // ═══════════════════════════════════════════════════════════════════
  
-export default function DraftRecap({ seasonYear = new Date().getFullYear() }) {
+export default function DraftRecap({ seasonYear = new Date().getFullYear(), isCommissioner }) {
   const [view, setView] = useState("draft");
   const [selMember, setSelMember] = useState(null);
   const [selCat, setSelCat] = useState("NFL");
@@ -156,10 +157,11 @@ export default function DraftRecap({ seasonYear = new Date().getFullYear() }) {
         } catch (e) { console.error("DraftRecap: failed to read cache:", e); }
         track(EVENTS.DATA_FALLBACK_USED, {
           surface: "recap",
-          fallback_level: (cached && board) ? "local" : "none",
+          fallback_level: (cached && (board || cached.board)) ? "local" : "none",
           reason: "supabase_fetch_failed",
         });
         if (!stillCurrent()) return;
+        const savedBoard = board || (cached && cached.board);
         // A board with no cached picks/members to pair it with would render
         // every cell as "no pick made" — indistinguishable from a season
         // that genuinely has no picks yet, when the real problem is just
@@ -167,7 +169,7 @@ export default function DraftRecap({ seasonYear = new Date().getFullYear() }) {
         // than the no-board case below: at least that one is honest about
         // having nothing to show. Only take the stale-cache path when
         // there's an actual snapshot to show instead of live data.
-        if (!board || !cached) {
+        if (!savedBoard || !cached) {
           // No live data and nothing usable to fall back to — a real,
           // actionable failure ("couldn't load, try again"), not "no draft
           // has been finalized yet". Those used to look identical, which
@@ -179,7 +181,7 @@ export default function DraftRecap({ seasonYear = new Date().getFullYear() }) {
         }
         setPicks(cached.picks || []);
         setMembers(cached.members || []);
-        setDraftBoard(board);
+        setDraftBoard(savedBoard);
         setIsStale(true);
         setLoading(false);
         return;
@@ -190,7 +192,7 @@ export default function DraftRecap({ seasonYear = new Date().getFullYear() }) {
       setMembers(memberData || []);
       setDraftBoard(board);
       setIsStale(false);
-      storageSet(cacheKey, JSON.stringify({ picks: pickData || [], members: memberData || [] })).catch(() => {});
+      storageSet(cacheKey, JSON.stringify({ picks: pickData || [], members: memberData || [], board })).catch(() => {});
       setLoading(false);
     } catch (e) {
       // Only reaches here for something outside the normal {data,error}
@@ -202,7 +204,7 @@ export default function DraftRecap({ seasonYear = new Date().getFullYear() }) {
         if (r && r.value) cached = JSON.parse(r.value);
       } catch (e2) {}
       if (!stillCurrent()) return;
-      const fallbackBoard = FALLBACK_BOARDS[seasonYear] || null;
+      const fallbackBoard = (cached && cached.board) || FALLBACK_BOARDS[seasonYear] || null;
       if (cached && fallbackBoard) {
         setPicks(cached.picks || []);
         setMembers(cached.members || []);
@@ -436,6 +438,14 @@ export default function DraftRecap({ seasonYear = new Date().getFullYear() }) {
   const numMembers = draftBoard.memberOrder.length;
   const numRounds = draftBoard.board[draftBoard.memberOrder[0]].length;
   const totalPicks = numMembers * numRounds;
+  const exportDraft = () => {
+    track(EVENTS.DRAFT_CSV_EXPORTED, { member_count: numMembers });
+    const csv = buildDraftCsv({
+      seasonName: seasonYear, picks: enrichedSnake,
+      members: draftBoard.memberOrder.map((id) => ({ id, name: memberNameMap[id] || id })),
+    });
+    saveFile(`draft_${seasonYear}.csv`, csv, "text/csv");
+  };
  
   return (
     <div style={{ maxWidth: 860, margin: "0 auto" }}>
@@ -447,6 +457,11 @@ export default function DraftRecap({ seasonYear = new Date().getFullYear() }) {
         <p style={{ fontSize: 12, color: theme.dim, margin: `${space.xs}px 0 0` }}>
           {numMembers} members · {numRounds} rounds · {totalPicks} picks · snake format
         </p>
+        {isCommissioner && (
+          <button onClick={exportDraft} style={{ ...pill(false), display: "inline-flex", alignItems: "center", gap: space.xs, marginTop: space.sm }}>
+            <Download size={13} /> Export teams and draft order
+          </button>
+        )}
       </div>
 
       {isStale && (

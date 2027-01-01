@@ -683,7 +683,7 @@ try {
  return data || null;
 } catch (err) {
  console.warn('fetchDraftSession error:', err);
- return null;
+ return undefined;
 }
 }
 
@@ -773,10 +773,12 @@ try {
 * eventually self-correct too, since onChange always re-fetches the
 * full row — but that's not a guarantee worth relying on).
 */
+let draftChannelCount = 0;
 export function subscribeDraftSession(onChange, onReconnect) {
  let hasDropped = false;
  const channel = supabasePublic
- .channel('draft-session-live')
+ // A new name each time: the last one may still be closing.
+ .channel('draft-session-live-' + (++draftChannelCount))
  .on('postgres_changes',
  { event: '*', schema: 'public', table: 'draft_sessions', filter: 'id=eq.1' },
  (payload) => {
@@ -825,7 +827,8 @@ export async function submitDraftPick(expectedPick, categoryId, selection, isCus
  (name, args) => supabase.rpc(name, args),
  { expectedPick, categoryId, selection, isCustom, externalRef }
  );
- if (error) return { row: null, code: error.message };
+ // A request that never got a reply comes back as an error with no code.
+ if (error) return { row: null, code: error.code ? error.message : 'network_error' };
  return { row: data, code: null };
  } catch (err) {
  console.warn('submitDraftPick error:', err);
@@ -904,6 +907,23 @@ try {
 } catch (err) {
  console.error('startDraftSession error:', err);
  return null;
+}
+}
+
+/**
+* Puts a saved draft (cleanDraft() in draftBackup.js) back as the live one,
+* clock paused. An insert, so it can never replace a draft that's running.
+*/
+export async function restoreDraftSession(draft) {
+try {
+ const { data, error } = await supabase
+ .from('draft_sessions')
+ .insert({ id: 1, ...draft, timer_active: false, timer_remaining: draft.timer_duration })
+ .select()
+ .single();
+ return { row: data || null, error: error ? error.message : null };
+} catch (err) {
+ return { row: null, error: err.message };
 }
 }
 
@@ -987,3 +1007,10 @@ export async function fetchCronHealth(jobs) {
   return { error: e.message || 'Could not read cron_runs' };
  }
 }
+
+// ── Draft-order guessing (supabase/phase31_draft_guesses.sql) ──
+// Each resolves to { data, error }; guessErrorText() turns the error into words.
+export const fetchDraftGuessing = () => supabase.rpc('get_draft_guessing');
+export const openDraftGuessing = (seasonName, phrase, data) => supabase.rpc('open_draft_guessing', { p_season_name: seasonName, p_phrase: phrase, p_data: data });
+export const updateDraftGuessing = (status, data) => supabase.rpc('update_draft_guessing', { p_status: status, p_data: data });
+export const submitDraftGuess = (guess, memberId = null) => supabase.rpc('submit_draft_guess', { p_guess: guess, p_member_id: memberId });
