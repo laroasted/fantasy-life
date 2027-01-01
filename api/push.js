@@ -400,8 +400,8 @@ async function handleCalendarSync(req, res, supabase) {
 async function handleDraftReadiness(req, res, supabase) {
   if (!(await requireCommissioner(req, res))) return undefined;
   const [map, profiles, subs] = await Promise.all([
-    supabase.from('email_member_map').select('member_id'),
-    supabase.from('profiles').select('member_id, claim_method').not('member_id', 'is', null),
+    supabase.from('email_member_map').select('member_id, email'),
+    supabase.from('profiles').select('member_id, claim_method, email').not('member_id', 'is', null),
     supabase.from('push_subscriptions').select('member_id').not('member_id', 'is', null),
   ]);
   const failed = map.error || profiles.error || subs.error;
@@ -410,9 +410,14 @@ async function handleDraftReadiness(req, res, supabase) {
     return res.status(500).json({ error: 'Could not read member accounts' });
   }
   const members = {};
-  const entry = (id) => (members[id] = members[id] || { onEmailList: false, claim: null, devices: 0 });
+  const entry = (id) => (members[id] = members[id] || { onEmailList: false, claim: null, emailMatches: false, devices: 0 });
   map.data.forEach((r) => { entry(r.member_id).onEmailList = true; });
-  profiles.data.forEach((r) => { entry(r.member_id).claim = r.claim_method || 'manual'; });
+  const listed = new Set(map.data.map((r) => `${r.member_id}|${String(r.email).toLowerCase()}`));
+  profiles.data.forEach((r) => {
+    const e = entry(r.member_id);
+    e.claim = r.claim_method || 'unchecked'; // claimed before claim_method existed
+    e.emailMatches = listed.has(`${r.member_id}|${String(r.email).toLowerCase()}`);
+  });
   subs.data.forEach((r) => { entry(r.member_id).devices += 1; });
   return res.status(200).json({ members });
 }

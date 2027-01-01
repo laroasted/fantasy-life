@@ -3,8 +3,8 @@
  *
  * Triggered by the Refresh button in the header. Runs every data-updating
  * cron job (sports, college, stocks, entertainment, billboard, events,
- * country) concurrently, then snapshot-scores, so a visitor can force a
- * live update instead of waiting for the next scheduled run.
+ * country) concurrently, so a visitor can force a live update
+ * instead of waiting for the next scheduled run.
  *
  * update-projections is DELIBERATELY NOT chained in here. It was, briefly
  * (see PR #16 history) — caught via a live timeout against a real deploy:
@@ -24,15 +24,8 @@
  * No auth on this endpoint itself: regular visitors are expected to use
  * it, same as the cron jobs it wraps are expected to run on a schedule.
  *
- * Each job is awaited to GENUINE completion before snapshot-scores runs —
- * an earlier version raced each job against a per-job timeout and moved on
- * regardless, but that let a timed-out job's write (billboard scraping has
- * retries/backoff and can run long) land after snapshot-scores had already
- * read the picks table, recording a stale pre-update total as that day's
- * trend point. Vercel's own function maxDuration (see vercel.json) is the
- * only timeout that applies here now; if something genuinely hangs, the
- * whole function is killed rather than silently snapshotting half-updated
- * data.
+ * snapshot-scores is not run here either: each Trends point is the score at
+ * the daily scheduled snapshot, not whenever someone last pressed Refresh.
  *
  * maxDuration is 120s (vercel.json), not Vercel's old 60s-ish ceiling —
  * confirmed live (PR #16): this file's own dynamic-require() bug (fixed
@@ -61,11 +54,6 @@
  * left out of this Refresh and listed in jobs[] with skipped: true, its
  * reason and next_eligible_at. If the log can't be read (no phase28 table,
  * an error, a slow read), every job runs as before.
- *
- * snapshot-scores has no interval of its own: it runs whenever at least
- * one data job ran (it must follow any score change, see below), and is
- * skipped when none did, since this Refresh changed nothing for it to
- * record; the daily scheduled snapshot still runs regardless.
  */
 
 const { createClient } = require('@supabase/supabase-js');
@@ -86,7 +74,6 @@ const updateEntertainment = require('./cron/update-entertainment');
 const updateBillboard = require('./cron/update-billboard');
 const updateEvents = require('./cron/update-events');
 const updateCountry = require('./cron/update-country');
-const snapshotScores = require('./cron/snapshot-scores');
 const { checkJobCooldowns } = require('./_lib/refreshCooldowns');
 
 const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_KEY;
@@ -181,32 +168,22 @@ module.exports = async function handler(req, res) {
     });
   }
 
-  // These seven are independent of each other and are the bulk of the
-  // external-API wait time, so they run concurrently. snapshot-scores is
-  // run separately, after they've all settled: it records the picks
-  // table's state at the moment it runs, so it has to come strictly after
-  // a score update, or it risks snapshotting stale pre-update numbers (see
-  // that file's own header comment).
+  // Independent of each other, and mostly waiting on external APIs, so they
+  // run concurrently.
   var decisions = await checkJobCooldowns(supabase, DATA_JOBS.map(function (job) { return job[1]; }));
-  var dataResults = await Promise.all(
+  var jobs = await Promise.all(
     DATA_JOBS.map(function (job) {
       var decision = decisions[job[1]] || { run: true };
       return decision.run ? runJob(job[0], job[2]) : Promise.resolve(skippedJob(job[0], decision));
     })
   );
-  var ranAny = dataResults.some(function (j) { return !j.skipped; });
-  var snapshotResult = ranAny
-    ? await runJob('snapshot-scores', snapshotScores)
-    : skippedJob('snapshot-scores', { reason: 'no_data_jobs_ran' });
-
-  var jobs = dataResults.concat([snapshotResult]);
   var allOk = jobs.every(function (j) { return j.ok; });
   var skippedCount = jobs.filter(function (j) { return j.skipped; }).length;
   var message = !allOk
     ? 'Some jobs failed — see jobs[] for details'
     : skippedCount === 0
       ? 'All jobs completed'
-      : ranAny
+      : skippedCount < jobs.length
         ? 'Jobs completed; ' + skippedCount + ' skipped (ran recently)'
         : 'Every job ran recently — nothing to refresh yet';
 

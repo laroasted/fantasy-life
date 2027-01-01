@@ -11,8 +11,11 @@ export function readinessOf(r) {
   if (r.claim === "auto") {
     return r.devices > 0 ? { ok: true, text: "Ready" } : { ok: true, warn: true, text: "Can draft, but turn alerts are off" };
   }
-  if (r.claim === "manual") return { ok: false, text: r.onEmailList ? "Needs to sign out and back in" : "Email isn't on the member list" };
-  return { ok: false, text: r.onEmailList ? "Hasn't signed in yet" : "Email isn't on the member list" };
+  if (!r.onEmailList) return { ok: false, text: "Email isn't on the member list" };
+  if (!r.claim) return { ok: false, text: "Hasn't signed in yet" };
+  if (!r.emailMatches) return { ok: false, text: "Signed in with a different Google account than the one on the list" };
+  // Opening the app verifies an old claim, but not one made by picking a name.
+  return { ok: false, text: r.claim === "unchecked" ? "Needs to open the app once" : "Right account, but not verified yet" };
 }
 
 export function LeagueReadiness({ members }) {

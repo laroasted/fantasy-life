@@ -26,8 +26,8 @@ async function call(headers = { authorization: "Bearer t" }) {
 beforeEach(() => {
   mockIsCommissioner = true;
   mockTables = {
-    email_member_map: { data: [{ member_id: "a" }, { member_id: "b" }], error: null },
-    profiles: { data: [{ member_id: "a", claim_method: "auto" }, { member_id: "c", claim_method: null }], error: null },
+    email_member_map: { data: [{ member_id: "a", email: "A@x.com" }, { member_id: "b", email: "b@x.com" }], error: null },
+    profiles: { data: [{ member_id: "a", claim_method: "auto", email: "a@x.com" }, { member_id: "c", claim_method: null, email: "b@x.com" }], error: null },
     push_subscriptions: { data: [{ member_id: "a" }, { member_id: "a" }], error: null },
   };
 });
@@ -36,10 +36,11 @@ it("reports each member's sign-in and alerts", async () => {
   const res = await call();
   expect(res.code).toBe(200);
   expect(res.body.members).toEqual({
-    a: { onEmailList: true, claim: "auto", devices: 2 },
-    b: { onEmailList: true, claim: null, devices: 0 },
-    c: { onEmailList: false, claim: "manual", devices: 0 },
+    a: { onEmailList: true, claim: "auto", emailMatches: true, devices: 2 },
+    b: { onEmailList: true, claim: null, emailMatches: false, devices: 0 },
+    c: { onEmailList: false, claim: "unchecked", emailMatches: false, devices: 0 },
   });
+  expect(JSON.stringify(res.body)).not.toContain("@");
 });
 
 it("refuses anyone but the commissioner", async () => {
