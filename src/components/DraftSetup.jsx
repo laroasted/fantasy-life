@@ -332,8 +332,11 @@ export default function DraftSetup({ isCommissioner, memberId, signedIn, seasonN
         <>
           <Roster members={members} setMembers={setMembers} />
           <LeagueReadiness members={members} />
-          <CommissionerGuessing round={round} members={members} actualText={actualText} setActualText={setActualText}
-            onOpen={openRound} onStatus={setStatus} onCalculate={calculate} reload={load} />
+          {/* Not until we know whether a round exists: opening one clears its guesses. */}
+          {round !== undefined && (
+            <CommissionerGuessing round={round} members={members} actualText={actualText} setActualText={setActualText}
+              onOpen={openRound} onStatus={setStatus} onCalculate={calculate} reload={load} />
+          )}
           <button onClick={randomize} style={{ ...quiet, width: "100%", color: theme.dim, marginBottom: space.md,
             display: "flex", alignItems: "center", justifyContent: "center", gap: space.sm }}>
             <Shuffle size={14} /> Or randomize the order
