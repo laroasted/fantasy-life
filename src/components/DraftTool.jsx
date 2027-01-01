@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, memo } from "react";
-import { AlertTriangle, Target, Users, Shuffle, Trophy, Pencil, Rocket, History as HistoryIcon, PartyPopper, Download, BarChart3, Eye, XCircle } from "lucide-react";
-import { DRAFT_MEMBERS, MEMBER_COLORS, NEW_MEMBER_COLORS } from "../constants/members";
+import { AlertTriangle, Target, Users, Trophy, History as HistoryIcon, PartyPopper, Download, BarChart3, Eye, XCircle } from "lucide-react";
+import { DRAFT_MEMBERS, MEMBER_COLORS } from "../constants/members";
 import { DRAFT_CATEGORIES, CATEGORY_ORDER, CATEGORY_KEY_TO_ID } from "../constants/categories";
 import { PICK_OPTIONS } from "../constants/pickOptions";
 import { theme, cardStyle, inputStyle, buttonStyle, space, type } from "../constants/theme";
@@ -10,6 +10,7 @@ import {
   fetchDraftSession,
   subscribeDraftSession,
   startDraftSession,
+  restoreDraftSession,
   saveDraftSession,
   deleteDraftSession,
   fetchServerClockOffset,
@@ -19,9 +20,14 @@ import {
 import { notifyTurn, syncCalendar } from "../utils/push";
 import { track, timeEvent, EVENTS } from "../utils/analytics";
 import { Avatar, Skeleton } from "./Badges";
-import StatusCard from "./StatusCard";
 import { saveFinalizedDraft } from "../utils/finalizeDraft";
 import { externalRefFromCandidate, buildPickRows } from "../utils/draftPicks";
+import { buildDraftCsv, picksFromHistory, saveFile } from "../utils/draftExport";
+import { saveDraftBackup, cleanDraft } from "../utils/draftBackup";
+import { picksUntilTurn, useTurnAlert } from "../utils/draftTurn";
+import { MyReadiness } from "./DraftReadiness";
+import { downloadBackup } from "./SavedDrafts";
+import DraftSetup from "./DraftSetup";
 
 const TIMER_DURATION = 120;
 
@@ -59,7 +65,8 @@ function computeLiveRemaining(session, nowMs) {
   if (!session) return 0;
   if (!session.timer_active || !session.timer_started_at) return session.timer_remaining;
   const elapsed = Math.floor((nowMs - new Date(session.timer_started_at).getTime()) / 1000);
-  return Math.max(0, session.timer_remaining - elapsed);
+  // A device clock slightly behind the server's must not add time.
+  return Math.max(0, session.timer_remaining - Math.max(0, elapsed));
 }
 
 // The "On The Clock" card, isolated into its own component specifically
@@ -71,20 +78,20 @@ function computeLiveRemaining(session, nowMs) {
 // genuinely needs to update every second.
 const DraftCountdown = memo(function DraftCountdown({
   liveSession, clockOffsetRef, member, isMobile, canControlTimer, currentPick,
-  pickCount, timer, timerActive, onPause, onStart, onReset, onUndo, undoing,
+  pickCount, onPause, onStart, onReset, onUndo, undoing,
 }) {
   // Local-only tick for a live session's countdown display — only runs
   // while a live timer is actually active, and never writes anything;
   // see computeLiveRemaining() above.
   const [liveNow, setLiveNow] = useState(() => Date.now());
   useEffect(() => {
-    if (!liveSession || !liveSession.timer_active) return;
+    if (!liveSession.timer_active) return;
     const id = setInterval(() => setLiveNow(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [liveSession && liveSession.timer_active, liveSession && liveSession.timer_started_at]);
+  }, [liveSession.timer_active, liveSession.timer_started_at]);
 
-  const displayTimerActive = liveSession ? !!liveSession.timer_active : timerActive;
-  const displayTimer = liveSession ? computeLiveRemaining(liveSession, liveNow + clockOffsetRef.current) : timer;
+  const displayTimerActive = !!liveSession.timer_active;
+  const displayTimer = computeLiveRemaining(liveSession, liveNow + clockOffsetRef.current);
 
   return (
     <div style={{ ...cardStyle, marginBottom: space.md, textAlign: "center",
@@ -125,36 +132,16 @@ const DraftCountdown = memo(function DraftCountdown({
   );
 });
 
-export default function DraftTool({ onFinalize, isCommissioner, commissionerEmail, memberId, currentSeasonYear, currentSeasonMembers }) {
-  const [phase, setPhase] = useState("setup");
-  const [draftOrder, setDraftOrder] = useState([]);
-  const [searchPhrase, setSearchPhrase] = useState("");
-  const [actualResults, setActualResults] = useState("");
-  const [guesses, setGuesses] = useState({});
-  // Start from status quo — whoever's actually in the current season,
-  // not a hardcoded list that goes stale the moment the league's roster
-  // changes (a new member drafts in, someone sits a year out). Add/Remove
-  // below still works exactly the same; this only changes the starting
-  // point. DRAFT_MEMBERS is only a fallback for a brand-new league with
-  // no season to read from yet. This naturally makes each finalized
-  // draft's own roster the next year's starting point too, with no
-  // separate "save as new default" step — next year's setup just reads
-  // whatever season is active then, which by then is this one.
-  const [activeMembers, setActiveMembers] = useState(() =>
+export default function DraftTool({ onFinalize, isCommissioner, commissionerEmail, memberId, currentSeasonYear, currentSeasonMembers,
+  signedIn, onSignIn, pushSupported, pushEnabled, onEnablePush, pushBusy }) {
+  // Setup starts from whoever is in the current season, so each finalized
+  // draft's roster is next year's starting point. DRAFT_MEMBERS is only for a
+  // league with no season yet.
+  const [startingMembers] = useState(() =>
     currentSeasonMembers && currentSeasonMembers.length
       ? currentSeasonMembers.map((m) => ({ id: m.id, name: m.name, full: m.full || m.name }))
       : [...DRAFT_MEMBERS]
   );
-  const [showMemberMgmt, setShowMemberMgmt] = useState(false);
-  const [newMemberName, setNewMemberName] = useState("");
-  const [newMemberFull, setNewMemberFull] = useState("");
-  const [manualOrder, setManualOrder] = useState(null);
-
-  const [picks, setPicks] = useState({});
-  const [currentPick, setCurrentPick] = useState(0);
-  const [snakeOrder, setSnakeOrder] = useState([]);
-  const [timer, setTimer] = useState(0);
-  const [timerActive, setTimerActive] = useState(false);
   const [searchFilter, setSearchFilter] = useState("");
   const [selectedCategory, setSelectedCategory] = useState(null);
   const [showHistory, setShowHistory] = useState(false);
@@ -162,7 +149,6 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
   const [customInput, setCustomInput] = useState("");
   const [customSuggestions, setCustomSuggestions] = useState([]);
   const [customLookupLoading, setCustomLookupLoading] = useState(false);
-  const [pickHistory, setPickHistory] = useState([]);
   // Defaults to NEXT season (current season's year + 1), not literally
   // today's calendar year — a draft started partway through, say, 2026
   // is drafting the 2027 season, not re-drafting the one already running.
@@ -175,15 +161,11 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
   const [showCancelModal, setShowCancelModal] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [submittingPick, setSubmittingPick] = useState(false);
-  const [startingDraft, setStartingDraft] = useState(false);
-  const [startError, setStartError] = useState("");
   const [undoing, setUndoing] = useState(false);
 
   // Mobile: toggle panels instead of always showing
   const [mobilePanel, setMobilePanel] = useState("draft"); // "draft" | "rosters" | "history"
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
-
-  const timerRef = useRef(null);
 
   // Live "did you mean" lookup for the Custom field, against
   // api/draft-lookup.js — see DRAFT_LOOKUP_CONFIG above and that file's
@@ -226,8 +208,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
   // and supabase/phase14_live_draft.sql). A real, in-progress draft is
   // now one shared row in Supabase rather than private component state:
   // `liveSession` is `undefined` while that's still being checked,
-  // `null` once confirmed there's no live draft (local setup/mock-draft
-  // flow below applies, same as before this existed), or the session row
+  // `null` once confirmed there's no live draft (DraftSetup shows), or the session row
   // once one exists. Every viewer — including the commissioner's own
   // browser, which no longer keeps a separate local copy once a session
   // exists — subscribes and renders from this same row.
@@ -315,6 +296,9 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
     };
   }, []);
 
+  // Every device watching keeps its own copy, in case the shared one is lost.
+  useEffect(() => { if (liveSession) saveDraftBackup(liveSession); }, [liveSession]);
+
   // The 1Hz tick for a live session's countdown display now lives inside
   // DraftCountdown itself (below), not here — see that component's own
   // comment for why.
@@ -331,82 +315,11 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
     if (liveSession && liveSession.season_name) setSeasonName(liveSession.season_name);
   }, [liveSession && liveSession.created_at]);
 
-  // Anyone can run through setup and a full mock draft — only finalize is
-  // gated — but until now nothing told a non-commissioner visitor that
-  // none of it would be saved until the very last click. Only applies
-  // when there's no real draft to watch instead — see spectatorBanner.
-  const nonCommissionerBanner = !isCommissioner && !liveSession && (
-    <div style={{ ...cardStyle, marginBottom: space.md, border: "1px solid " + theme.yel,
-      display: "flex", alignItems: "flex-start", gap: space.sm }}>
-      <AlertTriangle size={16} color={theme.yel} style={{ flexShrink: 0, marginTop: 1 }} />
-      <div style={{ fontSize: type.base, color: theme.dim, lineHeight: 1.5 }}>
-        <b style={{ color: theme.yel }}>You're not signed in as commissioner.</b> You can run
-        through this whole draft, but none of it will be saved — sign in with Google from the
-        header to make it official.
-      </div>
-    </div>
-  );
-
   useEffect(() => {
     const onResize = () => setIsMobile(window.innerWidth < 768);
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
-
-  // Local mock-draft timer only — a live session's countdown is derived
-  // inside DraftCountdown itself (computeLiveRemaining/liveNow there),
-  // never ticked via setState in this component.
-  useEffect(() => {
-    if (liveSession) return;
-    if (timerActive && timer > 0) {
-      timerRef.current = setTimeout(() => setTimer((t) => t - 1), 1000);
-    } else { setTimerActive(false); }
-    return () => clearTimeout(timerRef.current);
-  }, [timerActive, timer, liveSession]);
-
-  const addMember = () => {
-    if (!newMemberName.trim()) return;
-    const id = newMemberName.trim().toLowerCase().replace(/\s+/g, "_");
-    if (activeMembers.find((m) => m.id === id)) return;
-    if (!MEMBER_COLORS[id]) MEMBER_COLORS[id] = NEW_MEMBER_COLORS[activeMembers.length % NEW_MEMBER_COLORS.length];
-    setActiveMembers((prev) => {
-      const next = [...prev, { id, name: newMemberName.trim(), full: newMemberFull.trim() || newMemberName.trim() }];
-      track(EVENTS.DRAFT_MEMBER_ADDED, { member_count_after: next.length });
-      return next;
-    });
-    setNewMemberName(""); setNewMemberFull("");
-  };
-
-  const removeMember = (memberId) => {
-    if (activeMembers.length <= 2) return;
-    setActiveMembers((prev) => {
-      const next = prev.filter((m) => m.id !== memberId);
-      track(EVENTS.DRAFT_MEMBER_REMOVED, { member_count_after: next.length });
-      return next;
-    });
-    setGuesses((g) => { const n = { ...g }; delete n[memberId]; return n; });
-    setDraftOrder((prev) => prev.filter((m) => m.id !== memberId));
-    if (manualOrder) setManualOrder((prev) => prev.filter((m) => m.id !== memberId));
-  };
-
-  const calculateOrder = () => {
-    const actual = parseInt(actualResults);
-    if (isNaN(actual)) return;
-    const sorted = activeMembers
-      .map((m) => ({ ...m, guess: parseInt(guesses[m.id]) || 0 }))
-      .map((m) => ({ ...m, diff: Math.abs(m.guess - actual) }))
-      .sort((a, b) => a.diff - b.diff);
-    setDraftOrder(sorted);
-    track(EVENTS.DRAFT_ORDER_GENERATED, { method: "guess", member_count: sorted.length });
-  };
-
-  const randomizeOrder = () => {
-    const shuffled = [...activeMembers]
-      .map((m) => ({ ...m, guess: null, diff: null }))
-      .sort(() => Math.random() - 0.5);
-    setDraftOrder(shuffled);
-    track(EVENTS.DRAFT_ORDER_GENERATED, { method: "random", member_count: shuffled.length });
-  };
 
   // Commissioner: creates the shared live session so everyone else's
   // Draft tab picks it up. startDraftSession() is a plain insert, not an
@@ -414,73 +327,30 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
   // this fails with a conflict rather than silently overwriting it, so
   // re-fetch and resume the REAL session instead of assuming the write
   // simply failed. If there's no session either way, say so and stay put.
-  const startDraft = async () => {
-    if (draftOrder.length < 2 || startingDraft) return;
-    setStartingDraft(true);
-    setStartError("");
-    try {
-      const so = generateSnakeOrder(draftOrder, DRAFT_CATEGORIES.length);
-      track(EVENTS.DRAFT_STARTED, {
-        member_count: draftOrder.length,
-        round_count: DRAFT_CATEGORIES.length,
-        total_picks: draftOrder.length * DRAFT_CATEGORIES.length,
-      });
+  // Returns a message to show if it couldn't start.
+  const startDraft = async (order) => {
+    // The draft row is public, so the guesses stay out of it.
+    const draftOrder = order.map(({ id, name, full }) => ({ id, name, full }));
+    const so = generateSnakeOrder(draftOrder, DRAFT_CATEGORIES.length);
+    const row = await startDraftSession({ seasonName, draftOrder, snakeOrder: so, timerDuration: TIMER_DURATION });
+    if (row) {
+      track(EVENTS.DRAFT_STARTED, { member_count: draftOrder.length, round_count: DRAFT_CATEGORIES.length, total_picks: so.length });
       timeEvent(EVENTS.DRAFT_FINALIZED);
-      if (isCommissioner) {
-        const row = await startDraftSession({ seasonName, draftOrder, snakeOrder: so, timerDuration: TIMER_DURATION });
-        if (row) {
-          setLiveSession(row);
-          // The only turn assignment that doesn't flow through a
-          // submit_draft_pick success (see makePick's own notifyTurn()
-          // call) — the first pick of the draft needs the same push.
-          // The "existing" resume path just below is deliberately NOT
-          // included: resuming an already-live draft isn't a new turn
-          // transition, the on-clock member was already on the clock.
-          notifyTurn();
-          return;
-        }
-        if (await refreshSession()) return;
-        // Never fall through to the practice draft below: it looks the
-        // same, but nobody else can see it and none of it is saved.
-        setStartError("Couldn't start the live draft. Check your connection and try again.");
-        return;
-      }
-      setSnakeOrder(so);
-      setPhase("draft");
-      setCurrentPick(0);
-      setTimer(TIMER_DURATION);
-    } finally {
-      setStartingDraft(false);
+      setLiveSession(row);
+      // The first pick is a new turn too. Resuming one below isn't.
+      notifyTurn();
+      return null;
     }
+    if (await refreshSession()) return null;
+    return "Couldn't start the live draft. Check your connection and try again.";
   };
 
-  // ── Unified state: whichever source applies right now ──
-  // Everything below (rosters, history, the draft board, the on-the-clock
-  // card) reads from `effective` rather than caring whether it came from
-  // the live session or the local mock — see this file's "LIVE DRAFT"
-  // comment above. Neither canControlTimer nor canPick (below) is just
-  // `isCommissioner`: a non-commissioner still has full control of their
-  // own private mock draft (unchanged, existing behavior), and once a
-  // real draft is live, canPick further opens up to whoever's actually
-  // on the clock (self-service picking) while canControlTimer stays
-  // commissioner-only either way.
-  const effective = liveSession
-    ? {
-        draftOrder: liveSession.draft_order,
-        snakeOrder: liveSession.snake_order,
-        picks: liveSession.picks,
-        pickHistory: liveSession.pick_history,
-        currentPick: liveSession.current_pick,
-      }
-    : { draftOrder, snakeOrder, picks, pickHistory, currentPick };
-  // canControlTimer: unchanged — timer start/pause/reset and undo stay
-  // commissioner-only even with self-service picking live (see
-  // docs/live-draft-phase2.md's self-service section for why: those
-  // writes still only ever come from one role, so there's no concurrency
-  // to guard there, and giving every member clock control would just
-  // invite collisions over who's allowed to pause whose turn).
-  const canControlTimer = !liveSession || isCommissioner;
-  const headerSeasonLabel = liveSession ? liveSession.season_name : seasonName;
+  // Empty until there's a live draft; nothing below renders before then.
+  const live = liveSession || { draft_order: [], snake_order: [], picks: {}, pick_history: [], current_pick: 0 };
+  const effective = {
+    draftOrder: live.draft_order, snakeOrder: live.snake_order, picks: live.picks,
+    pickHistory: live.pick_history, currentPick: live.current_pick,
+  };
 
   const isComplete = effective.snakeOrder.length > 0 && effective.currentPick >= effective.snakeOrder.length;
   const slot = !isComplete && effective.snakeOrder[effective.currentPick];
@@ -491,7 +361,9 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
   // (phase19_draft_pick_rpcs.sql). This just decides whether to even show
   // the pick UI to this browser.
   const isMyTurn = !!liveSession && !!memberId && !!slot && slot.memberId === memberId;
-  const canPick = !liveSession || isCommissioner || isMyTurn;
+  const canPick = isCommissioner || isMyTurn;
+  const turnsAway = picksUntilTurn(liveSession, memberId);
+  useTurnAlert(isMyTurn && !isComplete);
 
   const getRoster = (mid) =>
     effective.pickHistory.filter((h) => h.memberId === mid).map((h) => ({
@@ -513,15 +385,15 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
   // isn't. canPick (not isCommissioner alone) is what's actually watching
   // this here, now that self-service picking means a non-commissioner can
   // act too, just not at every moment.
-  const spectatorBanner = !isCommissioner && liveSession && !canPick && (
+  const spectatorBanner = !isCommissioner && !isComplete && !canPick && (
     <div style={{ ...cardStyle, marginBottom: space.md, border: "1px solid " + theme.acc,
       display: "flex", alignItems: "flex-start", gap: space.sm }}>
       <Eye size={16} color={theme.acc} style={{ flexShrink: 0, marginTop: 1 }} />
       <div style={{ fontSize: type.base, color: theme.dim, lineHeight: 1.5 }}>
         <b style={{ color: theme.acc }}>You're watching the live draft.</b>{" "}
         {member ? `${member.name} is on the clock` : "Waiting for the next pick"} — picks appear
-        here the moment they're made. Pick buttons will show up right on this screen once it's
-        your turn.
+        here the moment they're made.{" "}
+        {turnsAway ? <b style={{ color: theme.txt }}>You're up in {turnsAway} {turnsAway === 1 ? "pick" : "picks"}.</b> : null}
       </div>
     </div>
   );
@@ -536,6 +408,11 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
         <b style={{ color: theme.grn }}>It's your turn!</b> Pick a category below.
       </div>
     </div>
+  );
+
+  const myReadiness = !isCommissioner && !isComplete && (
+    <MyReadiness signedIn={signedIn} memberId={memberId} onSignIn={onSignIn} pushSupported={pushSupported}
+      pushEnabled={pushEnabled} onEnablePush={onEnablePush} pushBusy={pushBusy} />
   );
 
   const pickErrorBanner = pickError && (
@@ -561,10 +438,9 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
   // at finalize (roadmap 6a, phase26_pick_external_ids.sql).
   const makePick = async (catId, selection, isCustom, externalRef = null) => {
     if (!member || makingPickRef.current) return;
-    if (liveSession && !canPick) return;
+    if (!canPick) return;
     makingPickRef.current = true;
     setSubmittingPick(true);
-    const key = member.id + "-" + catId;
     const expectedPick = effective.currentPick;
     // Computed fresh here, not from render-time state — the countdown
     // display's own 1Hz tick lives inside DraftCountdown now, not in this
@@ -578,63 +454,59 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
       category: DRAFT_ID_TO_CATEGORY_KEY[catId] || catId,
       member_id: member.id,
       is_custom_pick: !!isCustom,
-      seconds_remaining: liveSession ? computeLiveRemaining(liveSession, Date.now() + clockOffsetRef.current) : timer,
-      is_timer_active: liveSession ? !!liveSession.timer_active : timerActive,
+      seconds_remaining: computeLiveRemaining(liveSession, Date.now() + clockOffsetRef.current),
+      is_timer_active: !!liveSession.timer_active,
     });
     setSelectedCategory(null); setSearchFilter(""); setCustomInput(""); setPickError("");
     if (isMobile) setMobilePanel("draft");
 
     try {
-      if (liveSession) {
-        // All of this — whose turn it really is, whether `selection` is
-        // still actually available, applying the pick, advancing
-        // current_pick, resetting the timer — happens in ONE locked,
-        // server-side transaction now (see phase19_draft_pick_rpcs.sql's
-        // own comment on why: once more than one browser can submit a
-        // pick, this client constructing the "next" state itself and
-        // pushing a patch — the old pattern, still used for the
-        // commissioner-only timer controls below — is a real corruption
-        // race). The RPC returns the full updated row directly, so this
-        // client's own screen updates from that without waiting for a
-        // second round-trip through Realtime.
-        const { row, code } = await submitDraftPick(expectedPick, catId, selection, isCustom, externalRef);
-        if (row) {
-          setLiveSession(row);
-          notifyTurn();
-        } else if (code === "stale_pick") {
-          // The ordinary result of losing a race, or this client's view
-          // just lagging one Realtime tick behind — not an error.
-          await refreshSession();
-        } else if (code === "network_error") {
-          // The request itself never got a response — can't tell "lost
-          // a race" apart from "that was actually MY successful write"
-          // from the failure alone. Check ground truth: if pick_history
-          // at this pick's index matches what was just attempted, it was
-          // the latter — treat it as success, not an error.
-          const real = await refreshSession();
-          const landed = real && real.pick_history && real.pick_history[expectedPick];
-          const isMine = landed && landed.categoryId === catId && landed.selection === selection;
-          if (!isMine) setPickError("Couldn't confirm your pick went through — please try again.");
-        } else {
-          await refreshSession();
-          setPickError(
-            code === "not_your_turn" ? "It's not your turn anymore." :
-            code === "claim_not_verified" ? "Your account isn't verified to pick for yourself yet — ask your commissioner to make this pick for you." :
-            code === "selection_already_taken" ? "Someone already took that — pick again." :
-            code === "category_already_picked" ? "You've already picked that category — choose a different one." :
-            code === "draft_already_complete" ? "The draft is already complete." :
-            "Something went wrong submitting that pick — please try again."
-          );
-        }
+      // All of this — whose turn it really is, whether `selection` is
+      // still actually available, applying the pick, advancing
+      // current_pick, resetting the timer — happens in ONE locked,
+      // server-side transaction now (see phase19_draft_pick_rpcs.sql's
+      // own comment on why: once more than one browser can submit a
+      // pick, this client constructing the "next" state itself and
+      // pushing a patch — the old pattern, still used for the
+      // commissioner-only timer controls below — is a real corruption
+      // race). The RPC returns the full updated row directly, so this
+      // client's own screen updates from that without waiting for a
+      // second round-trip through Realtime.
+      let { row, code } = await submitDraftPick(expectedPick, catId, selection, isCustom, externalRef);
+      // No reply. Sending it again is safe: if the first one did land, the
+      // pick number has moved on and this one is refused.
+      if (code === "network_error") ({ row, code } = await submitDraftPick(expectedPick, catId, selection, isCustom, externalRef));
+      if (row) {
+        setLiveSession(row);
+        notifyTurn();
+      } else if (code === "stale_pick") {
+        // The ordinary result of losing a race, or this client's view
+        // just lagging one Realtime tick behind — not an error. It can
+        // also be our own pick whose reply was lost, so the next member
+        // still needs their alert (the server sends it only once).
+        await refreshSession();
+        notifyTurn();
+      } else if (code === "network_error") {
+        // The request itself never got a response — can't tell "lost
+        // a race" apart from "that was actually MY successful write"
+        // from the failure alone. Check ground truth: if pick_history
+        // at this pick's index matches what was just attempted, it was
+        // the latter — treat it as success, not an error.
+        const real = await refreshSession();
+        const landed = real && real.pick_history && real.pick_history[expectedPick];
+        const isMine = landed && landed.categoryId === catId && landed.selection === selection;
+        if (isMine) notifyTurn();
+        else setPickError("Couldn't confirm your pick went through — please try again.");
       } else {
-        setPicks((p) => ({ ...p, [key]: selection }));
-        setPickHistory((h) => [...h, {
-          pick: currentPick, memberId: member.id, categoryId: catId, selection,
-          externalId: externalRef ? externalRef.externalId : null,
-          externalSource: externalRef ? externalRef.externalSource : null,
-        }]);
-        setCurrentPick((c) => c + 1);
-        setTimer(TIMER_DURATION); setTimerActive(true);
+        await refreshSession();
+        setPickError(
+          code === "not_your_turn" ? "It's not your turn anymore." :
+          code === "claim_not_verified" ? "Your account isn't verified to pick for yourself yet — ask your commissioner to make this pick for you." :
+          code === "selection_already_taken" ? "Someone already took that — pick again." :
+          code === "category_already_picked" ? "You've already picked that category — choose a different one." :
+          code === "draft_already_complete" ? "The draft is already complete." :
+          "Something went wrong submitting that pick — please try again."
+        );
       }
     } finally {
       makingPickRef.current = false;
@@ -647,27 +519,20 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
     setUndoing(true);
     try {
     track(EVENTS.DRAFT_PICK_UNDONE, { pick_number: effective.pickHistory.length });
-    if (liveSession) {
-      // Commissioner-only (gated by canControlTimer in the render below),
-      // but still routed through the same locked-row RPC pattern as
-      // makePick — not because concurrent undos are possible (only one
-      // role can call this), but because a plain client-constructed
-      // UPDATE could now race a MEMBER's pick landing between the
-      // commissioner's last render and their Undo click. See
-      // undo_last_draft_pick's own comment (phase19_draft_pick_rpcs.sql).
-      const { row } = await undoLastDraftPick(liveSession.current_pick);
-      if (row) setLiveSession(row); else await refreshSession();
-      // Undo reassigns current_pick back to whoever it was before —
-      // that member is newly on the clock again and deserves the same
-      // push a fresh pick's turn transition gets (Codex-caught: this
-      // path was the other turn transition notifyTurn() missed).
-      if (row) notifyTurn();
-    } else {
-      const last = pickHistory[pickHistory.length - 1];
-      setPicks((p) => { const n = { ...p }; delete n[last.memberId + "-" + last.categoryId]; return n; });
-      setPickHistory((h) => h.slice(0, -1));
-      setCurrentPick((c) => c - 1);
-    }
+    // Commissioner-only (the button shows for nobody else),
+    // but still routed through the same locked-row RPC pattern as
+    // makePick — not because concurrent undos are possible (only one
+    // role can call this), but because a plain client-constructed
+    // UPDATE could now race a MEMBER's pick landing between the
+    // commissioner's last render and their Undo click. See
+    // undo_last_draft_pick's own comment (phase19_draft_pick_rpcs.sql).
+    const { row } = await undoLastDraftPick(liveSession.current_pick);
+    if (row) setLiveSession(row); else await refreshSession();
+    // Undo reassigns current_pick back to whoever it was before —
+    // that member is newly on the clock again and deserves the same
+    // push a fresh pick's turn transition gets (Codex-caught: this
+    // path was the other turn transition notifyTurn() missed).
+    if (row) notifyTurn();
     setSelectedCategory(null);
     } finally {
       setUndoing(false);
@@ -676,42 +541,30 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
 
   const handleTimerStart = async () => {
     track(EVENTS.DRAFT_TIMER_TOGGLED, { action: "start" });
-    if (liveSession) {
-      const remaining = computeLiveRemaining(liveSession, Date.now() + clockOffsetRef.current);
-      // timer_started_at left null (not a client guess) so this
-      // browser shows the flat `remaining` value, not yet ticking,
-      // until the server-confirmed timestamp arrives — see the longer
-      // comment on this same pattern in makePick() above.
-      const patch = { timer_active: true, timer_started_at: null, timer_remaining: remaining };
-      setLiveSession((s) => (s ? { ...s, ...patch } : s));
-      if (!(await saveDraftSession(patch))) await refreshSession();
-    } else {
-      setTimerActive(true);
-    }
+    const remaining = computeLiveRemaining(liveSession, Date.now() + clockOffsetRef.current);
+    // timer_started_at left null (not a client guess) so this
+    // browser shows the flat `remaining` value, not yet ticking,
+    // until the server-confirmed timestamp arrives — see the longer
+    // comment on this same pattern in makePick() above.
+    const patch = { timer_active: true, timer_started_at: null, timer_remaining: remaining };
+    setLiveSession((s) => (s ? { ...s, ...patch } : s));
+    if (!(await saveDraftSession(patch))) await refreshSession();
   };
   const handleTimerPause = async () => {
     track(EVENTS.DRAFT_TIMER_TOGGLED, { action: "pause" });
-    if (liveSession) {
-      const remaining = computeLiveRemaining(liveSession, Date.now() + clockOffsetRef.current);
-      const patch = { timer_active: false, timer_started_at: null, timer_remaining: remaining };
-      setLiveSession((s) => (s ? { ...s, ...patch } : s));
-      if (!(await saveDraftSession(patch))) await refreshSession();
-    } else {
-      setTimerActive(false);
-    }
+    const remaining = computeLiveRemaining(liveSession, Date.now() + clockOffsetRef.current);
+    const patch = { timer_active: false, timer_started_at: null, timer_remaining: remaining };
+    setLiveSession((s) => (s ? { ...s, ...patch } : s));
+    if (!(await saveDraftSession(patch))) await refreshSession();
   };
   const handleTimerReset = async () => {
     track(EVENTS.DRAFT_TIMER_TOGGLED, { action: "reset" });
-    if (liveSession) {
-      // Gives a fresh 2:00 and keeps it running — same "shouldn't have
-      // to restart" reasoning as the auto-restart-on-pick behavior above.
-      // timer_started_at left null for the same no-glitch reason too.
-      const patch = { timer_active: true, timer_started_at: null, timer_remaining: TIMER_DURATION };
-      setLiveSession((s) => (s ? { ...s, ...patch } : s));
-      if (!(await saveDraftSession(patch))) await refreshSession();
-    } else {
-      setTimer(TIMER_DURATION); setTimerActive(true);
-    }
+    // Gives a fresh 2:00 and keeps it running — same "shouldn't have
+    // to restart" reasoning as the auto-restart-on-pick behavior above.
+    // timer_started_at left null for the same no-glitch reason too.
+    const patch = { timer_active: true, timer_started_at: null, timer_remaining: TIMER_DURATION };
+    setLiveSession((s) => (s ? { ...s, ...patch } : s));
+    if (!(await saveDraftSession(patch))) await refreshSession();
   };
 
   const cancelDraft = async () => {
@@ -784,12 +637,8 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
       // Not awaited: a slow or failed calendar must never hold up the draft.
       syncCalendar();
 
-      // The live session (if any) is done its job — nothing left for
-      // anyone to watch, and deleting it is what lets the next season's
-      // draft start fresh instead of resuming this one.
-      if (liveSession) {
-        await deleteDraftSession();
-      }
+      // Left behind, it would block next year's draft.
+      (await deleteDraftSession()) || (await deleteDraftSession());
 
       // ── 4. Build local season object and call onFinalize ──
       // This updates App.jsx state so Scoreboard shows the new season immediately.
@@ -830,13 +679,18 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
 
   const exportCSV = () => {
     track(EVENTS.DRAFT_CSV_EXPORTED, { member_count: effective.draftOrder.length });
-    const lines = ["Member," + DRAFT_CATEGORIES.map((c) => c.name).join(",")];
-    effective.draftOrder.forEach((m) => {
-      lines.push(m.name + "," + DRAFT_CATEGORIES.map((c) => '"' + (effective.picks[m.id + "-" + c.id] || "") + '"').join(","));
+    const csv = buildDraftCsv({
+      seasonName, members: effective.draftOrder, picks: picksFromHistory(effective.pickHistory, effective.snakeOrder),
     });
-    const blob = new Blob([lines.join("\n")], { type: "text/csv" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a"); a.href = url; a.download = "draft_" + seasonName + ".csv"; a.click();
+    saveFile("draft_" + seasonName + ".csv", csv, "text/csv");
+  };
+
+  // Puts a saved draft back. Returns a message to show if it couldn't.
+  const resumeSavedDraft = async (draft) => {
+    const { row, error } = await restoreDraftSession(draft);
+    if (row) { setLiveSession(row); notifyTurn(); return null; }
+    if (await refreshSession()) return null;
+    return "Couldn't resume the draft: " + error;
   };
 
   // ===== Still checking whether a live draft exists =====
@@ -856,137 +710,11 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
     );
   }
 
-  // ===== SETUP PHASE (local mock only — a live draft skips straight to the draft phase below) =====
-  if (phase === "setup" && !liveSession) {
+  if (!liveSession) {
     return (
-      <div style={{ maxWidth: 600, margin: "0 auto" }}>
-        <div style={{ marginBottom: space.md }}>
-          <StatusCard icon={Target} iconSize={48} iconColor={theme.acc} headingLevel={2}
-            titleSize={isMobile ? 18 : 22} title="New Season Draft" maxWidth="100%" padding={isMobile ? space.lg : space.xl}>
-            Set up members, enter guesses, and determine draft order.
-          </StatusCard>
-        </div>
-
-        {nonCommissionerBanner}
-
-        {/* Member Management */}
-        <div style={{ ...cardStyle, marginBottom: space.md }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: space.sm }}>
-            <h3 style={{ margin: 0, fontSize: 16, display: "flex", alignItems: "center", gap: space.xs }}>
-              <Users size={16} /> Members ({activeMembers.length})
-            </h3>
-            <button onClick={() => setShowMemberMgmt(!showMemberMgmt)}
-              style={{ ...buttonStyle(theme.srf), fontSize: 11, padding: `${space.xs}px ${space.sm}px`, border: `1px solid ${theme.bdr}` }}>
-              {showMemberMgmt ? "Close" : "Manage"}
-            </button>
-          </div>
-          {showMemberMgmt && (
-            <div style={{ marginBottom: space.md }}>
-              <div style={{ display: "flex", flexDirection: "column", gap: space.xs, marginBottom: space.sm }}>
-                {activeMembers.map((m) => (
-                  <div key={m.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center",
-                    padding: `${space.sm}px ${space.sm}px`, borderRadius: 6, background: theme.srf }}>
-                    <span style={{ fontWeight: 600, color: MEMBER_COLORS[m.id] }}>{m.name}</span>
-                    <button onClick={() => removeMember(m.id)}
-                      style={{ background: "none", border: "none",
-                        color: activeMembers.length <= 2 ? "#475569" : "#ef4444",
-                        cursor: activeMembers.length <= 2 ? "not-allowed" : "pointer", fontSize: 11, fontWeight: 700 }}>
-                      ✕ Remove
-                    </button>
-                  </div>
-                ))}
-              </div>
-              <div style={{ padding: space.md, borderRadius: 8, background: "rgba(59,130,246,0.08)", border: "1px solid rgba(59,130,246,0.2)" }}>
-                <div style={{ fontSize: 12, fontWeight: 700, color: theme.acc, marginBottom: space.sm }}>+ Add New Member</div>
-                <div style={{ display: "flex", flexDirection: isMobile ? "column" : "row", gap: space.sm }}>
-                  <input value={newMemberName} onChange={(e) => setNewMemberName(e.target.value)}
-                    placeholder="Display name" style={{ ...inputStyle, flex: 1 }}
-                    onKeyDown={(e) => { if (e.key === "Enter") addMember(); }} />
-                  <input value={newMemberFull} onChange={(e) => setNewMemberFull(e.target.value)}
-                    placeholder="Full name (opt)" style={{ ...inputStyle, flex: 1 }}
-                    onKeyDown={(e) => { if (e.key === "Enter") addMember(); }} />
-                  <button onClick={addMember} disabled={!newMemberName.trim()}
-                    style={{ ...buttonStyle(theme.grn), padding: `${space.sm}px ${space.md}px`, fontSize: 13, opacity: newMemberName.trim() ? 1 : 0.4 }}>
-                    Add
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Google Results */}
-        <div style={{ ...cardStyle, marginBottom: space.md }}>
-          <label style={{ fontSize: type.base, fontWeight: 600, color: theme.mut, display: "block", marginBottom: space.sm }}>Secret Word/Phrase</label>
-          <input value={searchPhrase} onChange={(e) => setSearchPhrase(e.target.value)}
-            placeholder="purple monkey dishwasher" style={inputStyle} />
-          <div style={{ marginTop: space.md }}>
-            <label style={{ fontSize: type.base, fontWeight: 600, color: theme.mut, display: "block", marginBottom: space.sm }}>Actual Google Results</label>
-            <input value={actualResults} onChange={(e) => setActualResults(e.target.value)}
-              placeholder="e.g. 1234567" type="number" style={inputStyle} />
-          </div>
-        </div>
-
-        {/* Guesses — hidden while Manage is open so the member list isn't
-            shown twice in a row the user has to scroll past */}
-        {!showMemberMgmt && (
-        <div style={{ ...cardStyle, marginBottom: space.md }}>
-          <h3 style={{ margin: `0 0 ${space.md}px`, fontSize: 16 }}>Member Guesses</h3>
-          <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: space.sm }}>
-            {activeMembers.map((m) => (
-              <div key={m.id} style={{ display: "flex", alignItems: "center", gap: space.sm }}>
-                <span style={{ fontSize: type.base, fontWeight: 600, minWidth: 60, color: MEMBER_COLORS[m.id] }}>{m.name}</span>
-                <input value={guesses[m.id] || ""}
-                  onChange={(e) => setGuesses((g) => ({ ...g, [m.id]: e.target.value }))}
-                  placeholder="Guess" type="number" style={{ ...inputStyle, width: isMobile ? "100%" : 120, flex: isMobile ? 1 : "unset" }} />
-              </div>
-            ))}
-          </div>
-        </div>
-        )}
-
-        <div style={{ display: "flex", flexDirection: "column", gap: space.sm, marginBottom: space.md }}>
-          <button onClick={calculateOrder} style={{ ...buttonStyle(), width: "100%" }}>Calculate Draft Order</button>
-          <button onClick={randomizeOrder}
-            style={{ ...buttonStyle(theme.srf), width: "100%", border: `1px solid ${theme.bdr}`, color: theme.dim,
-              display: "flex", alignItems: "center", justifyContent: "center", gap: space.sm }}>
-            <Shuffle size={14} /> Or Skip & Randomize Order
-          </button>
-        </div>
-
-        {draftOrder.length > 0 && (
-          <div style={{ ...cardStyle, marginBottom: space.md }}>
-            <h3 style={{ margin: `0 0 ${space.sm}px`, fontSize: 16, display: "flex", alignItems: "center", gap: space.sm }}>
-              <Trophy size={16} color={theme.yel} /> Draft Order (Snake)
-            </h3>
-            <p style={{ color: theme.dim, fontSize: type.base, margin: `0 0 ${space.sm}px` }}>
-              {draftOrder.length} members → max base = {draftOrder.length}
-            </p>
-            {draftOrder.map((m, i) => (
-              <div key={m.id} style={{ display: "flex", alignItems: "center", gap: space.md, padding: `${space.sm}px ${space.md}px`,
-                borderRadius: 8, background: i === 0 ? "rgba(234,179,8,0.1)" : theme.srf, marginBottom: space.xs }}>
-                <span style={{ fontSize: 20, fontWeight: 800, color: i === 0 ? theme.yel : theme.dim, minWidth: 30 }}>#{i + 1}</span>
-                <span style={{ fontWeight: 700, color: MEMBER_COLORS[m.id], flex: 1 }}>{m.name}</span>
-                {!isMobile && <span style={{ fontSize: type.base, color: theme.mut }}>Guessed: {m.guess?.toLocaleString()}</span>}
-              </div>
-            ))}
-            <div style={{ display: "flex", gap: space.sm, marginTop: space.md }}>
-              <button onClick={() => { track(EVENTS.DRAFT_ORDER_EDIT_REOPENED); setManualOrder(draftOrder); setDraftOrder([]); }}
-                style={{ ...buttonStyle(theme.srf), flex: 1, border: `1px solid ${theme.bdr}`,
-                  display: "flex", alignItems: "center", justifyContent: "center", gap: space.sm }}>
-                <Pencil size={14} /> Edit
-              </button>
-              <button onClick={startDraft} disabled={startingDraft}
-                style={{ ...buttonStyle(theme.grn), flex: 2, padding: space.md, fontSize: 16,
-                  display: "flex", alignItems: "center", justifyContent: "center", gap: space.sm,
-                  opacity: startingDraft ? 0.7 : 1, cursor: startingDraft ? "default" : "pointer" }}>
-                <Rocket size={16} /> {startingDraft ? "Starting…" : "Start Draft!"}
-              </button>
-            </div>
-            {startError && <div role="alert" style={{ color: theme.red, fontSize: type.base, marginTop: space.sm }}>{startError}</div>}
-          </div>
-        )}
-      </div>
+      <DraftSetup isCommissioner={isCommissioner} memberId={memberId} signedIn={signedIn} seasonName={seasonName}
+        currentSeasonYear={currentSeasonYear} startingMembers={startingMembers} onStart={startDraft}
+        onRestore={resumeSavedDraft} myReadiness={myReadiness} />
     );
   }
 
@@ -1087,8 +815,8 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
             <div style={{ display: "flex", gap: space.sm, alignItems: "center", justifyContent: "center", marginBottom: space.md,
               flexDirection: isMobile ? "column" : "row" }}>
               <label style={{ fontSize: 14, color: theme.mut, fontWeight: 600 }}>Season:</label>
-              <input value={seasonName} onChange={(e) => setSeasonName(e.target.value)} disabled={!canControlTimer}
-                style={{ ...inputStyle, width: 120, textAlign: "center", fontSize: 18, fontWeight: 700, opacity: canControlTimer ? 1 : 0.6 }} />
+              <input value={seasonName} onChange={(e) => setSeasonName(e.target.value)} disabled={!isCommissioner}
+                style={{ ...inputStyle, width: 120, textAlign: "center", fontSize: 18, fontWeight: 700, opacity: isCommissioner ? 1 : 0.6 }} />
             </div>
             <div style={{ display: "flex", gap: space.sm, justifyContent: "center", flexWrap: "wrap" }}>
               <button onClick={() => { track(EVENTS.DRAFT_FINALIZE_MODAL_OPENED, { season_name: seasonName }); setShowFinalizeModal(true); }} disabled={!isCommissioner}
@@ -1096,9 +824,11 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
                   display: "flex", alignItems: "center", gap: space.sm }}>
                 <Trophy size={16} /> Finalize & Launch {seasonName}
               </button>
-              <button onClick={exportCSV} style={{ ...buttonStyle(theme.acc), display: "flex", alignItems: "center", gap: space.sm }}>
-                <Download size={14} /> Export CSV
-              </button>
+              {isCommissioner && (
+                <button onClick={exportCSV} style={{ ...buttonStyle(theme.acc), display: "flex", alignItems: "center", gap: space.sm }}>
+                  <Download size={14} /> Export teams and draft order
+                </button>
+              )}
             </div>
             {!isCommissioner && (
               <div style={{ marginTop: space.md, fontSize: type.base, color: theme.dim }}>
@@ -1153,11 +883,9 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
             clockOffsetRef={clockOffsetRef}
             member={member}
             isMobile={isMobile}
-            canControlTimer={canControlTimer}
+            canControlTimer={isCommissioner}
             currentPick={effective.currentPick}
             pickCount={effective.pickHistory.length}
-            timer={timer}
-            timerActive={timerActive}
             onPause={handleTimerPause}
             onStart={handleTimerStart}
             onReset={handleTimerReset}
@@ -1181,7 +909,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
             </div>
           )}
 
-          {/* Category selection — commissioner, local mock, or (now)
+          {/* Category selection — the commissioner, or
               whoever's actually on the clock; a spectator watching
               someone else's turn has nothing to pick */}
           {canPick ? (
@@ -1319,17 +1047,22 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
     <div style={{ maxWidth: 900, margin: "0 auto" }}>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: space.md, flexWrap: "wrap", gap: space.sm }}>
         <h2 style={{ margin: 0, fontSize: isMobile ? 17 : 20, display: "flex", alignItems: "center", gap: space.sm }}>
-          <Target size={isMobile ? 17 : 20} /> {headerSeasonLabel} Draft
-          {liveSession && (
-            <span style={{ display: "inline-flex", alignItems: "center", gap: space.xs, fontSize: 10, fontWeight: 800,
-              color: theme.red, border: `1px solid ${theme.red}`, borderRadius: 999, padding: `${space.xs}px ${space.sm}px`,
-              textTransform: "uppercase", letterSpacing: 0.5 }}>
-              <span style={{ width: 6, height: 6, borderRadius: "50%", background: theme.red }} /> Live
-            </span>
-          )}
+          <Target size={isMobile ? 17 : 20} /> {live.season_name} Draft
+          <span style={{ display: "inline-flex", alignItems: "center", gap: space.xs, fontSize: 10, fontWeight: 800,
+            color: theme.red, border: `1px solid ${theme.red}`, borderRadius: 999, padding: `${space.xs}px ${space.sm}px`,
+            textTransform: "uppercase", letterSpacing: 0.5 }}>
+            <span style={{ width: 6, height: 6, borderRadius: "50%", background: theme.red }} /> Live
+          </span>
         </h2>
         <div style={{ display: "flex", gap: space.sm }}>
-          {liveSession && isCommissioner && (
+          {isCommissioner && effective.currentPick > 0 && cleanDraft(liveSession) && (
+            <button onClick={() => downloadBackup(cleanDraft(liveSession))}
+              style={{ ...buttonStyle(theme.srf), fontSize: 11, border: `1px solid ${theme.bdr}`,
+                display: "flex", alignItems: "center", gap: space.xs }}>
+              <Download size={13} /> Save backup
+            </button>
+          )}
+          {isCommissioner && (
             <button onClick={() => setShowCancelModal(true)}
               style={{ ...buttonStyle(theme.srf), fontSize: 11, border: `1px solid ${theme.bdr}`, color: theme.red,
                 display: "flex", alignItems: "center", gap: space.xs }}>
@@ -1345,7 +1078,7 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
         </div>
       </div>
 
-      {nonCommissionerBanner}
+      {myReadiness}
       {spectatorBanner}
       {yourTurnBanner}
       {pickErrorBanner}
@@ -1359,8 +1092,9 @@ export default function DraftTool({ onFinalize, isCommissioner, commissionerEmai
               <AlertTriangle size={18} /> Cancel this live draft?
             </h3>
             <div style={{ fontSize: type.base, color: theme.mut, lineHeight: 1.7, marginBottom: space.md }}>
-              Everyone watching will lose the live draft — picks made so far are not saved anywhere else.
-              You'll start over from setup.
+              The draft closes for everyone. {effective.currentPick > 0
+                ? "This device keeps a copy for 7 days, so you can resume it from the setup screen."
+                : "No picks have been made yet."}
             </div>
             <div style={{ display: "flex", gap: space.sm }}>
               <button onClick={() => setShowCancelModal(false)} disabled={cancelling}

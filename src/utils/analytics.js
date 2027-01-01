@@ -214,7 +214,9 @@ export const EVENTS = {
   DRAFT_MEMBER_ADDED: "draft_member_added",
   DRAFT_MEMBER_REMOVED: "draft_member_removed",
   DRAFT_ORDER_GENERATED: "draft_order_generated",
-  DRAFT_ORDER_EDIT_REOPENED: "draft_order_edit_reopened",
+  DRAFT_ORDER_ADJUSTED: "draft_order_adjusted",
+  DRAFT_GUESSING_TOGGLED: "draft_guessing_toggled",
+  DRAFT_GUESS_SUBMITTED: "draft_guess_submitted",
   DRAFT_STARTED: "draft_started",
 
   // Draft Tool — in-draft

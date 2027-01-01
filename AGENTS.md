@@ -216,7 +216,9 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
 | `draft_member_added` | draft | `member_count_after` |
 | `draft_member_removed` | draft | `member_count_after` |
 | `draft_order_generated` | draft | `method`, `member_count` |
-| `draft_order_edit_reopened` | draft | — |
+| `draft_order_adjusted` | draft | `from_slot`, `to_slot` |
+| `draft_guessing_toggled` | draft | `is_open`, `member_count` |
+| `draft_guess_submitted` | draft | `is_change` (never the guess) |
 | `draft_started` | draft | `member_count`, `round_count`, `total_picks` |
 | `draft_pick_made` | draft | `pick_number`, `round`, `category`, `member_id`, `is_custom_pick`, `seconds_remaining`, `is_timer_active` |
 | `draft_pick_undone` | draft | `pick_number` |
@@ -224,7 +226,7 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
 | `draft_panel_switched` | draft | `panel` |
 | `draft_roster_viewed` | draft | `member_id` |
 | `draft_history_panel_toggled` | draft | `is_visible` |
-| `draft_csv_exported` | draft | `member_count` |
+| `draft_csv_exported` | draft, recap | `member_count` |
 | `draft_finalize_modal_opened` | draft | `season_name` |
 | `draft_finalized` | draft | `season_year`, `member_count`, `total_picks`, auto `$duration` |
 | `draft_finalize_failed` | draft | `season_year`, `error_message` |
@@ -634,6 +636,30 @@ Change these once instead of editing each cron. They don't count toward the
   ESPN has nothing for the NFL Draft, CFP Selection Day, Grammy nominations,
   Grammys or Oscar nominations; those stay TBD until set by hand (if the
   estimate is already right, set `is_date_tbd` to false instead).
+
+## Draft day
+
+- **Before a draft** the Draft tab is `DraftSetup.jsx`. Members see only the
+  word and a box for their own guess; the roster, guesses, order and Start are
+  commissioner-only. There is no local practice draft any more: `DraftTool.jsx`
+  renders only a live `draft_sessions` row.
+- **Guessing round** (`supabase/phase31_draft_guesses.sql`, `draftGuess.js`):
+  both tables have no RLS policies; go through the four RPCs. Guesses stay
+  hidden from everyone, the commissioner included, until guessing is closed,
+  and then only the commissioner gets them. They're stripped from `draft_order`
+  at Start because that row is public. Moves after "Calculate" are agreed
+  handicaps, saved in `draft_guess_round.data` so a refresh keeps them.
+- **Backups** (`draftBackup.js`): every device with the Draft tab open keeps the
+  last 3 drafts for 7 days. The commissioner can resume one from the setup
+  screen, or from a "Save backup" file. `cleanDraft()` rebuilds the row from
+  `pick_history` and refuses one that doesn't add up. Restoring is an insert,
+  so it can't replace a running draft; the clock comes back paused.
+- **Readiness:** `?action=draft-readiness` in `api/push.js` (commissioner
+  session) reports per member: email on the list, how they signed in, devices
+  with alerts. It never returns an email.
+- **Whose turn:** `LiveDraftBar.jsx` shows on every tab except Draft.
+- **Export** (`draftExport.js`): teams, draft order and every pick in order.
+  Commissioner-only, on Draft Complete and in Recap for any past season.
 
 ## Finalizing a draft
 

@@ -394,6 +394,29 @@ async function handleCalendarSync(req, res, supabase) {
   }
 }
 
+// Commissioner-only: per member, whether their email is on the member list,
+// how they claimed their name (only 'auto' can pick for themselves, see
+// phase19) and how many devices get turn alerts. Never returns an email.
+async function handleDraftReadiness(req, res, supabase) {
+  if (!(await requireCommissioner(req, res))) return undefined;
+  const [map, profiles, subs] = await Promise.all([
+    supabase.from('email_member_map').select('member_id'),
+    supabase.from('profiles').select('member_id, claim_method').not('member_id', 'is', null),
+    supabase.from('push_subscriptions').select('member_id').not('member_id', 'is', null),
+  ]);
+  const failed = map.error || profiles.error || subs.error;
+  if (failed) {
+    console.error('draft-readiness failed:', failed.message);
+    return res.status(500).json({ error: 'Could not read member accounts' });
+  }
+  const members = {};
+  const entry = (id) => (members[id] = members[id] || { onEmailList: false, claim: null, devices: 0 });
+  map.data.forEach((r) => { entry(r.member_id).onEmailList = true; });
+  profiles.data.forEach((r) => { entry(r.member_id).claim = r.claim_method || 'manual'; });
+  subs.data.forEach((r) => { entry(r.member_id).devices += 1; });
+  return res.status(200).json({ members });
+}
+
 async function calendarSyncRoute(req, res, supabase) {
   const cronSecret = process.env.CRON_SECRET;
   if (cronSecret && req.headers['authorization'] === `Bearer ${cronSecret}`) {
@@ -435,6 +458,7 @@ module.exports = async function handler(req, res) {
     case 'test': return handleTest(req, res, supabase);
     case 'weekly-digest': return weeklyDigestRoute(req, res, supabase);
     case 'game-day': return gameDayRoute(req, res, supabase);
+    case 'draft-readiness': return handleDraftReadiness(req, res, supabase);
     case 'calendar-sync': return calendarSyncRoute(req, res, supabase);
     default: return res.status(404).json({ error: 'Unknown push action' });
   }
