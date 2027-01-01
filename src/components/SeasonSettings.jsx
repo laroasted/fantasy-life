@@ -1196,9 +1196,9 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
      <h3 style={{ margin: `0 0 ${space.xs}px`, fontSize: 16 }}>Unmatched picks</h3>
      <p style={{ color: theme.dim, fontSize: typeScale.sm, margin: `0 0 ${space.md}px` }}>
       Picks the latest successful run couldn't find in its data source, so they aren't being
-      scored. Usually a spelling or name mismatch; fix the pick in Swap Picks. Musician doesn't
-      report this (an artist with no chart weeks may just not have charted), and a category where
-      no pick matched at all is shown on its job above instead.
+      scored. Usually a spelling or name mismatch; fix the pick in Swap Picks. A musician
+      who just hasn't charted isn't listed, and a category where no pick matched at all is shown on
+      its job above instead.
      </p>
      {unmatched.length === 0 ? (
       <p style={{ color: theme.dim, fontSize: 13, margin: 0 }}>None.</p>
@@ -1210,6 +1210,7 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
          <div key={i} style={{ padding: `${space.sm}px ${space.md}px`, borderRadius: 8, background: "rgba(51,65,85,0.2)",
           border: "1px solid " + theme.bdr, fontSize: 12, color: theme.txt, wordBreak: "break-word" }}>
           <b>{u.item.pick}</b> · {u.item.category}{owner ? " · " + owner : ""}
+          {u.item.suggestion && <span style={{ color: theme.yel }}> · Did you mean {u.item.suggestion}?</span>}
           <span style={{ color: theme.dim }}> · {u.job}</span>
          </div>
         );
