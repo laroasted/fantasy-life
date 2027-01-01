@@ -210,7 +210,7 @@ value_moment" mini plan doesn't map directly. The closest equivalent:
 | `trends_load_failed` | trends | `error_message` |
 | `calendar_filter_changed` | calendar | `filter` |
 | `calendar_event_expanded` | calendar | `event_title`, `category`, `event_type`, `status`, `is_bonus_eligible` |
-| `draft_recap_view_changed` | recap | `view` |
+| `draft_recap_view_changed` | recap | `view` (also `season`\|`history` for the top switch) |
 | `draft_recap_member_selected` | recap | `member_name` |
 | `draft_recap_round_filtered` | recap | `round` |
 | `draft_member_added` | draft | `member_count_after` |
@@ -655,11 +655,18 @@ Change these once instead of editing each cron. They don't count toward the
   `pick_history` and refuses one that doesn't add up. Restoring is an insert,
   so it can't replace a running draft; the clock comes back paused.
 - **Readiness:** `?action=draft-readiness` in `api/push.js` (commissioner
-  session) reports per member: email on the list, how they signed in, devices
+  session) reports per member: email on the list, how they signed in, whether
+  that account's email is the listed one, devices
   with alerts. It never returns an email.
 - **Whose turn:** `LiveDraftBar.jsx` shows on every tab except Draft.
 - **Export** (`draftExport.js`): teams, draft order and every pick in order.
   Commissioner-only, on Draft Complete and in Recap for any past season.
+
+## League history
+
+- Recap → League history (`LeagueHistory.jsx`, `leagueHistory.js`) is worked
+  out from `picks.total` of every `archived` season on each view. Nothing is
+  stored, so a finished season appears by itself after the next draft.
 
 ## Finalizing a draft
 

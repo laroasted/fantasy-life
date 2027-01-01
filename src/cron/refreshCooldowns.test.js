@@ -201,12 +201,12 @@ describe("api/refresh-all.js with per-job cooldowns", () => {
     lookupError = null;
   });
 
-  test("empty log: every job runs, then snapshot", async () => {
+  test("empty log: every data job runs, and never the Trends snapshot", async () => {
     lastRuns = {};
     loadHandler();
     const body = await call();
-    expect(ran).toHaveLength(8);
-    expect(ran[ran.length - 1]).toBe("snapshot-scores");
+    expect(ran).toHaveLength(7);
+    expect(ran).not.toContain("snapshot-scores");
     expect(body.success).toBe(true);
     expect(body.jobs_skipped).toBe(0);
   });
@@ -223,7 +223,7 @@ describe("api/refresh-all.js with per-job cooldowns", () => {
     expect(ran).not.toContain("update-entertainment");
     expect(ran).not.toContain("update-country");
     expect(ran).toContain("update-sports");
-    expect(ran).toContain("snapshot-scores");
+    expect(ran).not.toContain("snapshot-scores");
     const ent = body.jobs.find((j) => j.name === "entertainment");
     expect(ent).toMatchObject({ ok: true, skipped: true, reason: "cooldown", last_run_trigger: "schedule", min_interval_minutes: 180 });
     expect(Date.parse(ent.next_eligible_at)).toBeGreaterThan(now);
@@ -232,15 +232,14 @@ describe("api/refresh-all.js with per-job cooldowns", () => {
     expect(body.skipped).toBe(false);
   });
 
-  test("everything recent: no jobs run and snapshot is skipped too", async () => {
+  test("everything recent: no jobs run", async () => {
     const recent = { started_at: new Date().toISOString(), trigger: "manual_refresh" };
     lastRuns = {};
     Object.keys(JOB_FILES).forEach((job) => { lastRuns[job] = recent; });
     loadHandler();
     const body = await call();
     expect(ran).toEqual([]);
-    expect(body.jobs.find((j) => j.name === "snapshot-scores")).toMatchObject({ skipped: true, reason: "no_data_jobs_ran" });
-    expect(body.jobs_skipped).toBe(8);
+    expect(body.jobs_skipped).toBe(7);
     expect(body.success).toBe(true);
   });
 
@@ -249,7 +248,7 @@ describe("api/refresh-all.js with per-job cooldowns", () => {
     lookupError = { code: "PGRST205", message: "Could not find the table 'public.cron_runs' in the schema cache" };
     loadHandler();
     const body = await call();
-    expect(ran).toHaveLength(8);
+    expect(ran).toHaveLength(7);
     expect(body.jobs_skipped).toBe(0);
   });
 });

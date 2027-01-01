@@ -59,13 +59,13 @@ const loadLiveDraftBar = () => import("./components/LiveDraftBar");
 const loadDraftTool = () => import("./components/DraftTool");
 const loadSeasonSettings = () => import("./components/SeasonSettings");
 const loadCalendar = () => import("./components/Calendar");
-const loadDraftRecap = () => import("./components/DraftRecap");
+const loadRecap = () => import("./components/Recap");
 const loadTrends = () => import("./components/Trends");
 const LiveDraftBar = lazy(loadLiveDraftBar);
 const DraftTool = lazy(loadDraftTool);
 const SeasonSettings = lazy(loadSeasonSettings);
 const Calendar = lazy(loadCalendar);
-const DraftRecap = lazy(loadDraftRecap);
+const Recap = lazy(loadRecap);
 const Trends = lazy(loadTrends);
 const PrivacyPolicy = lazy(() => import("./components/PrivacyPolicy"));
 
@@ -75,7 +75,7 @@ const PrivacyPolicy = lazy(() => import("./components/PrivacyPolicy"));
 // the rest off the critical path instead of onto the first tap.
 function prefetchTabChunks() {
   const run = () => {
-    [loadTrends, loadCalendar, loadDraftRecap, loadDraftTool, loadSeasonSettings]
+    [loadTrends, loadCalendar, loadRecap, loadDraftTool, loadSeasonSettings]
       .forEach((load) => load().catch(() => {}));
   };
   if (typeof window.requestIdleCallback === "function") window.requestIdleCallback(run, { timeout: 4000 });
@@ -1021,7 +1021,7 @@ export default function App() {
   // The lightweight loadSeason(true) refetch below only re-reads whatever
   // is already in Supabase — it doesn't recompute anything. Hitting
   // /api/refresh-all first runs every data-updating cron job on demand
-  // (and snapshot-scores after them), so Refresh actually pulls fresh
+  // so Refresh actually pulls fresh
   // numbers instead of just re-displaying the same ones. Best-effort: if
   // that call fails outright (network hiccup, a cold function timing out),
   // still fall through to the plain refetch rather than leaving the button
@@ -1783,7 +1783,7 @@ export default function App() {
         {activeTab === "recap" && (
           <TabErrorBoundary>
             <Suspense fallback={<TabFallback />}>
-              <DraftRecap seasonYear={viewingYear} isCommissioner={isCommissioner} />
+              <Recap seasonYear={viewingYear} isCommissioner={isCommissioner} />
             </Suspense>
           </TabErrorBoundary>
         )}

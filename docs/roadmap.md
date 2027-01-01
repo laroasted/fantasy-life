@@ -22,7 +22,7 @@ Each item is built in its own Claude Code session and PR. Migrations:
 phase26 (6a), phase27 (7) and phase28 (3). New ones are run by hand in the
 Supabase SQL editor; each file is idempotent.
 
-**SQL to run:** none. Phases 26-30 are live (checked 2026-12-29).
+**SQL to run:** none. Phases 26-31 are live (checked 2027-01-01).
 
 **Check after deploy:** item 8's schedule is the first in `vercel.json`
 with a query string in `path` (`/api/push?action=weekly-digest`). If the
@@ -251,9 +251,7 @@ must fit under the 12-function cap (see item 3).
 - `refreshCooldowns.js` recognizes no-data cron runs by message text
   (`NO_DATA_MESSAGES`, test-guarded). Returning non-200 for those runs
   would remove the coupling.
-- `snapshot-scores` reruns on every manual Refresh, so a day's trend point
-  reflects the last refresh of that day rather than a fixed time. Consider
-  only snapshotting from the scheduled run.
+- ✅ Trends points come only from the daily scheduled snapshot, not Refresh.
 
 **Maintainability**
 - ✅ Cron helpers shared in `api/_lib/` (see "Shared cron code" in
@@ -281,8 +279,8 @@ must fit under the 12-function cap (see item 3).
 - ✅ Game-day pushes: one 11am Eastern push per member on days their
   picks play, from ESPN daily scoreboards and Jolpica (per game, not
   Calendar data). Tennis covers only matches ESPN has scheduled by 11am.
-- All-time league history: standings, titles per member, record book from
-  archived seasons.
+- ✅ All-time league history (Recap tab): champions, standings, record book.
+- ✅ Draft day: member guesses, turn alerts, full export, resumable drafts.
 - ✅ "What do I need?" view (Path to 1st): see `docs/projections-feature-plan.md`.
 - ✅ New seasons get a Calendar at the draft, and film dates stay current
   (`api/_lib/calendarSync.js`). Sports dates are confirmed from ESPN.
