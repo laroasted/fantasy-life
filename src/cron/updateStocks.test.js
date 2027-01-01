@@ -88,6 +88,12 @@ async function runCron() {
   return res;
 }
 
+test('a 200 reply whose body says Not Found is notFound for both prices', async () => {
+  global.fetch = jest.fn(async () => ({ ok: true, status: 200, json: async () => ({ chart: { result: null, error: { code: 'Not Found' } } }) }));
+  expect(await cron.fetchPrice('NOPE', null)).toEqual({ notFound: true });
+  expect(await cron.fetchOpeningPrice('NOPE', '2027-03-14')).toEqual({ notFound: true });
+});
+
 test('fetchPrice: Yahoo 404 is notFound; a 5xx is a plain failure (null)', async () => {
   installFetch();
   expect(await cron.fetchPrice('NOPE', null)).toEqual({ notFound: true });

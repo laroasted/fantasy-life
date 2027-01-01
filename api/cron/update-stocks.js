@@ -84,7 +84,9 @@ async function fetchOpeningPrice(ticker, draftDay) {
     var res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
     if (res.status === 404) return { notFound: true };
     if (!res.ok) { console.error('Yahoo Finance HTTP ' + res.status + ' for ' + ticker + ' opening price'); return null; }
-    var result = (await res.json())?.chart?.result?.[0];
+    var chart = (await res.json())?.chart;
+    if (chart?.error?.code === 'Not Found') return { notFound: true };
+    var result = chart?.result?.[0];
     var closes = result?.indicators?.quote?.[0]?.close || [];
     var adjusted = result?.indicators?.adjclose?.[0]?.adjclose || [];
     var before = (result?.timestamp || [])
