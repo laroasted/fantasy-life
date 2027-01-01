@@ -749,7 +749,7 @@ Change these once instead of editing each cron. They don't count toward the
   `genericUnmatched()` for every job): `results[key].unmatched`, a list of
   pick strings (sports, no member id) or `{ member, pick, category? }`
   objects (college: not in ESPN's full team list; stocks: Yahoo 404s the
-  ticker, while a ticker Yahoo knows but with no open price goes in
+  ticker, while a ticker Yahoo knows but with no opening price goes in
   `results.Stock.missingOpenPrice` and `summary.missing_open_price`
   instead; events/country early-return skips). Plus job-specific readers of
   ranking rows: events (`espnMatch: 'Not found'`), country (GDP
@@ -760,9 +760,12 @@ Change these once instead of editing each cron. They don't count toward the
   the list keeps the last-place metric but gets `status:
   'below_ranking_list'`, record "Outside ESPN top N", and is not unmatched.
   Only a name the search can't find (or a failed search) stays unmatched.
-  Billboard reports none on purpose: a Musician pick with
-  no chart weeks is usually an artist who didn't chart, and chart rows carry
-  no id to tell that apart from a bad name.
+  Billboard lists a Musician pick only when it has no chart weeks
+  **and** its name looks wrong (`findMisspelledArtists()` in
+  `api/_lib/artistNames.js`): one or two letters off a charting artist, or
+  unknown to MusicBrainz, or known there only as an alias ("J-Lo"). Its
+  entries can carry a `suggestion`, shown in Health as "Did you mean". When
+  MusicBrainz doesn't answer (it is often "busy"), nothing is reported.
 - `results[key].noneMatched: true` (with `category` when the key isn't the
   category, e.g. country's `gdp`) means every pick in that category failed
   at once, including a skip because the source returned no data at all
@@ -788,6 +791,24 @@ Change these once instead of editing each cron. They don't count toward the
   `CRON_JOBS` in `src/utils/cronHealth.js`, which must mirror
   `vercel.json`'s schedules (a test checks this). Opening the tab fires the
   existing `settings_mode_changed` with `mode: "health"`, no new event.
+
+## Musician and Stock in a new season
+
+- **Musician names** are matched by `artistMatches()` in
+  `api/_lib/artistNames.js`, for charts and Grammys: whole words only, and
+  accents and punctuation never count. The chart data drops accents
+  ("Beyonce") but the draft's suggestions keep them ("Beyoncé").
+- **Stock opening prices:** the first `update-stocks.js` run after a draft
+  saves each pick's last close before draft day (Eastern date of
+  `seasons.draft_date`) to `stock_prices.open_price`. An existing price is
+  never replaced; correct one in Settings.
+- **Stock dividends** count, as if reinvested, from the 2027 season; earlier
+  seasons are price only (`countsDividends()` in `src/constants/stock.js`).
+  `picks.metric` holds the full return and `stock_prices.pct_change` stays
+  price only, so the app reads the metric for those seasons. Compute a return
+  with `stockReturn()`, never from the two prices alone.
+- **F1:** ESPN's standings page shows the previous season until the new one
+  has standings, so its title's year has to match.
 
 ## Settings edits → Supabase
 

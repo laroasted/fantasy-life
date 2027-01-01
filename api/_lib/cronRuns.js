@@ -70,10 +70,9 @@ function truncate(str, max) {
 // of pick strings (update-sports, no member id) or { member, pick,
 // category? } objects; `category` defaults to the results key. A few crons
 // also mark unmatched rows inside their rankings, read by the job-specific
-// extractors below. Billboard reports nothing: a Musician pick with no
-// chart weeks is usually an artist who didn't chart, not a bad name, and
-// chart rows carry no id to tell the two apart. Snapshot and projections
-// have nothing to match.
+// extractors below. Billboard reports only picks whose name looks wrong
+// (api/_lib/artistNames.js), not every artist without chart weeks. Snapshot
+// and projections have nothing to match.
 function eachResult(body, fn) {
   const results = body && body.results;
   if (!results || typeof results !== 'object') return;
@@ -88,7 +87,7 @@ function genericUnmatched(body) {
   eachResult(body, (key, r) => {
     (Array.isArray(r.unmatched) ? r.unmatched : []).forEach((u) => {
       if (u && typeof u === 'object') {
-        out.push({ category: String(u.category || r.category || key), member_id: u.member || u.member_id || null, pick: String(u.pick == null ? '' : u.pick) });
+        out.push({ category: String(u.category || r.category || key), member_id: u.member || u.member_id || null, pick: String(u.pick == null ? '' : u.pick), ...(u.suggestion ? { suggestion: String(u.suggestion) } : {}) });
       } else if (u != null) {
         out.push({ category: String(r.category || key), member_id: null, pick: String(u) });
       }

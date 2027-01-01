@@ -22,6 +22,8 @@
  
 const { startCron, loadActiveSeason, loadMemberNames, noteWriteError, finishRun, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
+const { localDateString, addDays } = require('../_lib/dates');
+const { countsDividends, stockReturn } = require('../../src/constants/stock');
 
  
 /**
@@ -69,6 +71,33 @@ async function fetchPrice(ticker, sinceUnix) {
   } catch (err) { console.error('Failed to fetch ' + ticker + ':', err.message); return null; }
 }
  
+// The last close before draft day ("YYYY-MM-DD", Eastern), which is what a
+// Stock pick is measured from: 2026's Sunday draft used Friday's close.
+// Returns { price, dividendFactor }, { notFound: true } for an unknown ticker,
+// or null. Yahoo lowers past adjusted closes for every dividend since, so
+// close / adjusted close is what reinvesting them has added (1.02 = 2%).
+async function fetchOpeningPrice(ticker, draftDay) {
+  try {
+    var unix = function(day) { return Math.floor(Date.parse(day + 'T00:00:00Z') / 1000); };
+    var url = 'https://query1.finance.yahoo.com/v8/finance/chart/' + ticker.replace(/\./g, '-')
+      + '?period1=' + unix(addDays(draftDay, -10)) + '&period2=' + unix(addDays(draftDay, 1)) + '&interval=1d';
+    var res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(10000) });
+    if (res.status === 404) return { notFound: true };
+    if (!res.ok) { console.error('Yahoo Finance HTTP ' + res.status + ' for ' + ticker + ' opening price'); return null; }
+    var chart = (await res.json())?.chart;
+    if (chart?.error?.code === 'Not Found') return { notFound: true };
+    var result = chart?.result?.[0];
+    var closes = result?.indicators?.quote?.[0]?.close || [];
+    var adjusted = result?.indicators?.adjclose?.[0]?.adjclose || [];
+    var before = (result?.timestamp || [])
+      .map(function(t, i) { return { day: localDateString(new Date(t * 1000)), close: closes[i], adjusted: adjusted[i] }; })
+      .filter(function(b) { return b.close > 0 && b.day < draftDay; });
+    var last = before[before.length - 1];
+    if (!last) return null;
+    return { price: Math.round(last.close * 10000) / 10000, dividendFactor: last.adjusted > 0 ? last.close / last.adjusted : null };
+  } catch (err) { console.error('Failed to fetch opening price for ' + ticker + ':', err.message); return null; }
+}
+
 // Ends the run as a failure: HTTP 500, so withRunLog records ok=false
 // with this error text, refresh-all reports the job as failed, and no
 // Refresh cooldown starts. Nothing has been written when this is called.
@@ -128,15 +157,40 @@ module.exports = async function handler(req, res) {
   // "check spelling" alert); all of them means the table itself is wrong,
   // which is a failed run.
   var noOpenPricePicks = [];
-  var missingOpenPrice = picks.filter(function(p) { var o = openPriceByPickId[p.id]; return o == null || o === 0 || isNaN(o); });
-  if (missingOpenPrice.length === picks.length) {
+  var hasOpenPrice = function(p) { return openPriceByPickId[p.id] > 0; };
+
+  // A new season's picks start with no opening price, so the first run after
+  // the draft fills it in. One already there, typed in Settings or saved by an
+  // earlier run, is never replaced.
+  var draftDay = season.draft_date ? localDateString(new Date(season.draft_date)) : null;
+  var withDividends = countsDividends(seasonYear) && !!draftDay;
+  if (draftDay) {
+    for (var newPick of picks.filter(function(p) { return !hasOpenPrice(p); })) {
+      if (isFieldLocked(locks, 'Stock', memberNameById[newPick.member_id] || newPick.member_id, 'openPrice')) continue;
+      var opening = await fetchOpeningPrice(newPick.pick, draftDay);
+      if (opening && opening.notFound) unmatchedPicks.push({ member: newPick.member_id, pick: newPick.pick });
+      if (!opening || !opening.price) continue;
+      // Yahoo's past closes already include every split up to now.
+      var through = Math.floor(Date.now() / 1000);
+      var { error: openErr } = await supabase.from('stock_prices').upsert(
+        { pick_id: newPick.id, open_price: opening.price, split_adjusted_through: through }, { onConflict: 'pick_id' });
+      noteWriteError(supabase, 'stock_prices ' + newPick.member_id, openErr);
+      if (openErr) { console.error('  ' + newPick.pick + ': opening price not saved:', openErr.message); continue; }
+      openPriceByPickId[newPick.id] = opening.price;
+      splitAdjustedThroughByPickId[newPick.id] = through;
+      console.log('  ' + newPick.pick + ': opening price set to $' + opening.price.toFixed(2) + ' (last close before ' + draftDay + ')');
+    }
+  }
+
+  if (!picks.some(hasOpenPrice) && unmatchedPicks.length < picks.length) {
     return failRun(res, 'no Stock pick has an open price', { message: 'stock_prices has no usable open_price for any of ' + picks.length + ' Stock picks' });
   }
 
   for (var pick of picks) {
     var ticker = pick.pick;
     var openPrice = openPriceByPickId[pick.id];
-    if (openPrice == null || openPrice === 0 || isNaN(openPrice)) {
+    if (!hasOpenPrice(pick)) {
+      if (unmatchedPicks.some(function(u) { return u.member === pick.member_id; })) continue;
       console.warn('  ' + ticker + ': No open price or open price is 0 — skipping (check stock_prices table)');
       noOpenPricePicks.push({ member: pick.member_id, pick: ticker });
       continue;
@@ -165,8 +219,15 @@ module.exports = async function handler(req, res) {
     });
     if (splitNotes.length > 0) console.log('  ' + ticker + ': split-adjusted open price for ' + splitNotes.join(', ') + ' → $' + openPrice.toFixed(2));
 
-    var pctChange = ((closePrice - openPrice) / openPrice) * 100;
-    priceResults.push({ ...pick, openPrice: openPrice, closePrice: closePrice, pctChange: pctChange, splitAdjustedThrough: splitAdjustedThrough, preSplitOpenPrice: preSplitOpenPrice == null ? null : preSplitOpenPrice });
+    var dividendFactor = 1;
+    if (withDividends) {
+      // Without this a pick would briefly rank on price alone, so a failed
+      // read keeps its score, like a failed price.
+      dividendFactor = ((await fetchOpeningPrice(ticker, draftDay)) || {}).dividendFactor;
+      if (!dividendFactor) { console.warn('  ' + ticker + ': no dividend data — preserving existing'); continue; }
+    }
+    var pctChange = stockReturn(openPrice, closePrice, dividendFactor);
+    priceResults.push({ ...pick, dividendFactor: dividendFactor, openPrice: openPrice, closePrice: closePrice, pctChange: pctChange, splitAdjustedThrough: splitAdjustedThrough, preSplitOpenPrice: preSplitOpenPrice == null ? null : preSplitOpenPrice });
     console.log('  ' + ticker + ': $' + openPrice.toFixed(2) + ' → $' + closePrice.toFixed(2) + ' (' + (pctChange >= 0 ? '+' : '') + pctChange.toFixed(2) + '%)');
   }
  
@@ -248,7 +309,7 @@ module.exports = async function handler(req, res) {
         member_id: r.member_id,
         category: 'Stock',
         delta: delta,
-        cause: r.pick + ' ' + (r.pctChange >= 0 ? '+' : '') + r.pctChange.toFixed(2) + '% ($' + r.openPrice.toFixed(2) + ' → $' + r.closePrice.toFixed(2) + ')',
+        cause: r.pick + ' ' + (r.pctChange >= 0 ? '+' : '') + r.pctChange.toFixed(2) + '% ($' + r.openPrice.toFixed(2) + ' → $' + r.closePrice.toFixed(2) + (r.dividendFactor > 1.00005 ? ' plus dividends' : '') + ')',
         source: 'update-stocks',
       });
     }
@@ -264,6 +325,7 @@ module.exports = async function handler(req, res) {
 };
 
 module.exports.fetchPrice = fetchPrice;
+module.exports.fetchOpeningPrice = fetchOpeningPrice;
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.

@@ -71,10 +71,7 @@
 const TMDB_API_KEY = process.env.TMDB_API_KEY;
 const TMDB_BASE = 'https://api.themoviedb.org/3';
 
-// MusicBrainz's API usage policy requires a descriptive User-Agent
-// identifying the calling application — an anonymous/default one risks
-// being rate-limited or blocked outright.
-const MUSICBRAINZ_USER_AGENT = 'FantasyLifeHub/1.0 (+https://github.com/laroasted/fantasy-life)';
+const { searchArtists } = require('./_lib/artistNames');
 
 async function lookupActor(query) {
   if (!TMDB_API_KEY) return [];
@@ -100,11 +97,7 @@ async function lookupActor(query) {
 
 async function lookupMusician(query) {
   try {
-    const url = 'https://musicbrainz.org/ws/2/artist?query=' + encodeURIComponent(query) + '&fmt=json&limit=6';
-    const res = await fetch(url, { headers: { 'User-Agent': MUSICBRAINZ_USER_AGENT } });
-    if (!res.ok) return [];
-    const data = await res.json();
-    return (data.artists || []).map(function (a) {
+    return ((await searchArtists(query)) || []).map(function (a) {
       return {
         id: a.id,
         source: 'musicbrainz_artist',

@@ -245,9 +245,9 @@ must fit under the 12-function cap (see item 3).
   run per 24h; a failed run sets no cooldown, so repeated Refreshes after
   failures could still spend OMDb calls. Done: a manual Refresh reuses the
   stored RT for those films; scheduled runs still look every film up.
-- Billboard reports no unmatched picks: a pick that didn't chart looks
-  the same as a misspelled one. Musician and Stock don't use stored ids
-  (chart rows have no MusicBrainz id; a Stock id is its ticker).
+- ✅ Misspelled musicians now show in Health with a "Did you mean" hint. An
+  artist who just hasn't charted isn't flagged. Musician and Stock don't use
+  stored ids (chart rows have no MusicBrainz id; a Stock id is its ticker).
 - `refreshCooldowns.js` recognizes no-data cron runs by message text
   (`NO_DATA_MESSAGES`, test-guarded). Returning non-200 for those runs
   would remove the coupling.
@@ -266,9 +266,13 @@ must fit under the 12-function cap (see item 3).
   picks on four devices, finalize with failures, scoring jobs through Feb
   2028). Fixed: 20-second sign-in stalls, finalize leaving zero or two active
   seasons, a dropped request hiding a live draft, open pages staying on the
-  old season, and last season's Super Bowl scoring for new NFL picks. Not
-  covered: Golf, F1, Billboard, film, GDP and stock-price sources, which that
-  environment couldn't reach.
+  old season, and last season's Super Bowl scoring for new NFL picks.
+- ✅ Second rehearsal pass, with Golf, F1, Billboard, GDP, stock-price and
+  projection sources. Fixed: nothing filled in a new season's opening stock
+  prices, accented musicians chosen from the draft's suggestions scored 0
+  weeks, short names like "Pink" got other artists' weeks, and F1 scored last
+  season's standings. Still to do: films (needs a TMDB token) and a practice
+  draft on two real phones.
 - Trim change-history prose from code comments (`App.jsx` is 1,674 lines);
   keep the "why", move PR history to commit messages.
 - Plan for the Vercel 12-function cap: consolidate further or upgrade.

@@ -69,6 +69,7 @@ const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
 const { extractCategoryBlock } = require('../_lib/awardPages');
 const { applyRowLocks } = require('../_lib/rowLocks');
+const { artistMatches, findMisspelledArtists } = require('../_lib/artistNames');
 
  
 // ━━━ GitHub JSON source ━━━
@@ -681,28 +682,7 @@ async function fetchChart(dateStr) {
  
   return null;
 }
- 
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// ARTIST MATCHING
-// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- 
-function artistMatches(pickedArtist, billboardArtist) {
-  var picked = pickedArtist.toLowerCase().trim();
-  var billboard = billboardArtist.toLowerCase().trim();
-  if (billboard === picked || billboard.includes(picked)) return true;
-  var pn = picked.replace(/\$/g, 's');
-  var bn = billboard.replace(/\$/g, 's');
-  if (bn.includes(pn)) return true;
-  var pnt = picked.replace(/^the\s+/, '');
-  if (billboard.includes(pnt)) return true;
-  var parts = billboard.split(/\s+(?:featuring|feat\.?|ft\.?|with|x|&|,)\s+/i);
-  for (var p of parts) {
-    if (p.trim() === picked || p.trim().includes(picked)) return true;
-    if (p.trim().replace(/\$/g, 's').includes(pn)) return true;
-  }
-  return false;
-}
- 
+
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // MAIN HANDLER
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1046,6 +1026,13 @@ module.exports = async function handler(req, res) {
 
   await writeScoreEventsAndNotify(supabase, scoreEvents, memberNameById);
 
+  // No chart weeks is normal for an artist who didn't chart, so only the ones
+  // whose name looks wrong are reported (Settings → Health, and its alert).
+  var misspelled = await findMisspelledArtists(
+    ranked.filter(function(r) { return r.totalWeeks === 0; }).map(function(r) { return { member: r.member_id, pick: r.pick }; }),
+    allEntries.map(function(e) { return e.artist; }));
+  misspelled.forEach(function(m) { console.warn('  Musician "' + m.pick + '" looks misspelled' + (m.suggestion ? '; did you mean "' + m.suggestion + '"?' : '')); });
+
   var summary = {
     message: 'Billboard update complete — ' + updated + '/' + ranked.length + ' musicians updated',
     season: season.year,
@@ -1059,6 +1046,7 @@ module.exports = async function handler(req, res) {
     sources: sourceLog.length > 0 ? sourceLog : undefined,
     totalChartEntriesScanned: allEntries.length,
     rankings: rankings,
+    results: { Musician: { status: 'updated', updated: updated, total: picks.length, unmatched: misspelled } },
   };
  
   console.log('\n━━━ Summary ━━━');

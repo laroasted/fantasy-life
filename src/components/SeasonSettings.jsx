@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Lock, Trophy } from "lucide-react";
 import { CATEGORY_ORDER, CATEGORY_LABELS, SPORT_CATEGORIES } from "../constants/categories";
+import { stockReturn } from "../constants/stock";
 import { OLYMPIC_BONUS, olympicMedalNote } from "../constants/countries";
 import { MEMBER_COLORS } from "../constants/members";
 import { theme, cardStyle, inputStyle, buttonStyle, space, type as typeScale } from "../constants/theme";
@@ -716,7 +717,7 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
       log.push(cat + " \u2014 " + owner + ": " + (field === "openPrice" ? "open" : "close") + " $" + d[field] + " \u2192 $" + numVal);
       d[field] = numVal;
       // Same formula as update-stocks.js.
-      d.pctChange = Number(d.openPrice) > 0 ? ((Number(d.closePrice) - Number(d.openPrice)) / Number(d.openPrice)) * 100 : 0;
+      d.pctChange = stockReturn(d.openPrice, d.closePrice, d.dividendFactor);
       rerankCats[cat] = true;
      }
     }
@@ -1073,7 +1074,7 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
         // it's shown, not edited; it updates as you type a price.
         var openV = parseFloat(getDetailEdit(editCat, owner, 0, "openPrice") || d.openPrice) || 0;
         var closeV = parseFloat(getDetailEdit(editCat, owner, 0, "closePrice") || d.closePrice) || 0;
-        var pctV = openV > 0 ? ((closeV - openV) / openV) * 100 : 0;
+        var pctV = stockReturn(openV, closeV, d.dividendFactor);
         return (
          <div key={f}>
           <div style={{ marginBottom: space.xs }}>
@@ -1196,9 +1197,9 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
      <h3 style={{ margin: `0 0 ${space.xs}px`, fontSize: 16 }}>Unmatched picks</h3>
      <p style={{ color: theme.dim, fontSize: typeScale.sm, margin: `0 0 ${space.md}px` }}>
       Picks the latest successful run couldn't find in its data source, so they aren't being
-      scored. Usually a spelling or name mismatch; fix the pick in Swap Picks. Musician doesn't
-      report this (an artist with no chart weeks may just not have charted), and a category where
-      no pick matched at all is shown on its job above instead.
+      scored. Usually a spelling or name mismatch; fix the pick in Swap Picks. A musician
+      who just hasn't charted isn't listed, and a category where no pick matched at all is shown on
+      its job above instead.
      </p>
      {unmatched.length === 0 ? (
       <p style={{ color: theme.dim, fontSize: 13, margin: 0 }}>None.</p>
@@ -1210,6 +1211,7 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
          <div key={i} style={{ padding: `${space.sm}px ${space.md}px`, borderRadius: 8, background: "rgba(51,65,85,0.2)",
           border: "1px solid " + theme.bdr, fontSize: 12, color: theme.txt, wordBreak: "break-word" }}>
           <b>{u.item.pick}</b> · {u.item.category}{owner ? " · " + owner : ""}
+          {u.item.suggestion && <span style={{ color: theme.yel }}> · Did you mean {u.item.suggestion}?</span>}
           <span style={{ color: theme.dim }}> · {u.job}</span>
          </div>
         );

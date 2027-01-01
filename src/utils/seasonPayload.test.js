@@ -112,6 +112,18 @@ describe("shapeSeasonPayload", () => {
     ]);
   });
 
+  test("Stock from 2027 shows the full return, dividends included", () => {
+    const stock = (year) => shapeSeasonPayload({
+      season: { ...season, year }, members,
+      picks: [{ id: 1, member_id: "adam", category: "Stock", pick: "DIV", metric: 21, base: 1, total: 1 }],
+      stockPrices: [{ pick_id: 1, open_price: 100, close_price: 110, pct_change: 10 }],
+    }).detailedData.Stock[0];
+    expect(stock(2026)).toMatchObject({ pctChange: 10 });
+    expect(stock(2026)).not.toHaveProperty("dividendFactor");
+    expect(stock(2027).pctChange).toBe(21);
+    expect(stock(2027).dividendFactor).toBeCloseTo(1.1);
+  });
+
   test("missing detail arrays and empty locks/paywalls default cleanly", () => {
     const o = shapeSeasonPayload({
       season: { ...season, locks: null, paywalls: null },

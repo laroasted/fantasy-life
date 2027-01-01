@@ -526,6 +526,14 @@ async function fetchF1FromESPNHtml(seasonYear) {
       return null;
     }
     var html = await res.text();
+
+    // Until ESPN has standings for a year, this page quietly shows the
+    // previous season's. Its title says which year it really is.
+    var pageYear = (html.match(/<title>\s*(\d{4})\b/) || [])[1];
+    if (pageYear && Number(pageYear) !== Number(seasonYear)) {
+      console.log('  F1: ESPN HTML has ' + pageYear + ' standings, not ' + seasonYear);
+      return null;
+    }
  
     // Parse driver rows from the standings table
     // Each row has: racing/driver/_/id/{id}/{slug}  and then the driver name + points
@@ -954,7 +962,7 @@ module.exports = async function handler(req, res) {
 };
 
 // For src/cron/majorReads.test.js.
-module.exports.__testing = { fetchGolfMajorBonus, fetchTennisMajorBonus };
+module.exports.__testing = { fetchGolfMajorBonus, fetchTennisMajorBonus, fetchF1Standings };
 
 // Run log + Health panel + failure alerts (api/_lib/cronRuns.js). Keep last:
 // it wraps the export and keeps every helper attached to it above.
