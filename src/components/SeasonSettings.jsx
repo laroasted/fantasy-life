@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { Lock, Trophy } from "lucide-react";
 import { CATEGORY_ORDER, CATEGORY_LABELS, SPORT_CATEGORIES } from "../constants/categories";
+import { stockReturn } from "../constants/stock";
 import { OLYMPIC_BONUS, olympicMedalNote } from "../constants/countries";
 import { MEMBER_COLORS } from "../constants/members";
 import { theme, cardStyle, inputStyle, buttonStyle, space, type as typeScale } from "../constants/theme";
@@ -716,7 +717,7 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
       log.push(cat + " \u2014 " + owner + ": " + (field === "openPrice" ? "open" : "close") + " $" + d[field] + " \u2192 $" + numVal);
       d[field] = numVal;
       // Same formula as update-stocks.js.
-      d.pctChange = Number(d.openPrice) > 0 ? ((Number(d.closePrice) - Number(d.openPrice)) / Number(d.openPrice)) * 100 : 0;
+      d.pctChange = stockReturn(d.openPrice, d.closePrice, d.dividendFactor);
       rerankCats[cat] = true;
      }
     }
@@ -1073,7 +1074,7 @@ export default function SeasonSettings({ seasonData, onSave, isCommissioner, com
         // it's shown, not edited; it updates as you type a price.
         var openV = parseFloat(getDetailEdit(editCat, owner, 0, "openPrice") || d.openPrice) || 0;
         var closeV = parseFloat(getDetailEdit(editCat, owner, 0, "closePrice") || d.closePrice) || 0;
-        var pctV = openV > 0 ? ((closeV - openV) / openV) * 100 : 0;
+        var pctV = stockReturn(openV, closeV, d.dividendFactor);
         return (
          <div key={f}>
           <div style={{ marginBottom: space.xs }}>

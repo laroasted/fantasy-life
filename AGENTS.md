@@ -802,6 +802,11 @@ Change these once instead of editing each cron. They don't count toward the
   saves each pick's last close before draft day (Eastern date of
   `seasons.draft_date`) to `stock_prices.open_price`. An existing price is
   never replaced; correct one in Settings.
+- **Stock dividends** count, as if reinvested, from the 2027 season; earlier
+  seasons are price only (`countsDividends()` in `src/constants/stock.js`).
+  `picks.metric` holds the full return and `stock_prices.pct_change` stays
+  price only, so the app reads the metric for those seasons. Compute a return
+  with `stockReturn()`, never from the two prices alone.
 - **F1:** ESPN's standings page shows the previous season until the new one
   has standings, so its title's year has to match.
 

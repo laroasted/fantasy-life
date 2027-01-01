@@ -23,6 +23,7 @@
 const { startCron, loadActiveSeason, loadMemberNames, noteWriteError, finishRun, isFieldLocked, assignRankPoints, updatePickScore, scoreDelta } = require('../_lib/scoring');
 const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { localDateString, addDays } = require('../_lib/dates');
+const { countsDividends, stockReturn } = require('../../src/constants/stock');
 
  
 /**
@@ -72,7 +73,9 @@ async function fetchPrice(ticker, sinceUnix) {
  
 // The last close before draft day ("YYYY-MM-DD", Eastern), which is what a
 // Stock pick is measured from: 2026's Sunday draft used Friday's close.
-// Returns { price }, { notFound: true } for an unknown ticker, or null.
+// Returns { price, dividendFactor }, { notFound: true } for an unknown ticker,
+// or null. Yahoo lowers past adjusted closes for every dividend since, so
+// close / adjusted close is what reinvesting them has added (1.02 = 2%).
 async function fetchOpeningPrice(ticker, draftDay) {
   try {
     var unix = function(day) { return Math.floor(Date.parse(day + 'T00:00:00Z') / 1000); };
@@ -83,10 +86,13 @@ async function fetchOpeningPrice(ticker, draftDay) {
     if (!res.ok) { console.error('Yahoo Finance HTTP ' + res.status + ' for ' + ticker + ' opening price'); return null; }
     var result = (await res.json())?.chart?.result?.[0];
     var closes = result?.indicators?.quote?.[0]?.close || [];
+    var adjusted = result?.indicators?.adjclose?.[0]?.adjclose || [];
     var before = (result?.timestamp || [])
-      .map(function(t, i) { return { day: localDateString(new Date(t * 1000)), close: closes[i] }; })
+      .map(function(t, i) { return { day: localDateString(new Date(t * 1000)), close: closes[i], adjusted: adjusted[i] }; })
       .filter(function(b) { return b.close > 0 && b.day < draftDay; });
-    return before.length > 0 ? { price: Math.round(before[before.length - 1].close * 10000) / 10000 } : null;
+    var last = before[before.length - 1];
+    if (!last) return null;
+    return { price: Math.round(last.close * 10000) / 10000, dividendFactor: last.adjusted > 0 ? last.close / last.adjusted : null };
   } catch (err) { console.error('Failed to fetch opening price for ' + ticker + ':', err.message); return null; }
 }
 
@@ -154,8 +160,9 @@ module.exports = async function handler(req, res) {
   // A new season's picks start with no opening price, so the first run after
   // the draft fills it in. One already there, typed in Settings or saved by an
   // earlier run, is never replaced.
-  if (season.draft_date) {
-    var draftDay = localDateString(new Date(season.draft_date));
+  var draftDay = season.draft_date ? localDateString(new Date(season.draft_date)) : null;
+  var withDividends = countsDividends(seasonYear) && !!draftDay;
+  if (draftDay) {
     for (var newPick of picks.filter(function(p) { return !hasOpenPrice(p); })) {
       if (isFieldLocked(locks, 'Stock', memberNameById[newPick.member_id] || newPick.member_id, 'openPrice')) continue;
       var opening = await fetchOpeningPrice(newPick.pick, draftDay);
@@ -210,8 +217,15 @@ module.exports = async function handler(req, res) {
     });
     if (splitNotes.length > 0) console.log('  ' + ticker + ': split-adjusted open price for ' + splitNotes.join(', ') + ' → $' + openPrice.toFixed(2));
 
-    var pctChange = ((closePrice - openPrice) / openPrice) * 100;
-    priceResults.push({ ...pick, openPrice: openPrice, closePrice: closePrice, pctChange: pctChange, splitAdjustedThrough: splitAdjustedThrough, preSplitOpenPrice: preSplitOpenPrice == null ? null : preSplitOpenPrice });
+    var dividendFactor = 1;
+    if (withDividends) {
+      // Without this a pick would briefly rank on price alone, so a failed
+      // read keeps its score, like a failed price.
+      dividendFactor = ((await fetchOpeningPrice(ticker, draftDay)) || {}).dividendFactor;
+      if (!dividendFactor) { console.warn('  ' + ticker + ': no dividend data — preserving existing'); continue; }
+    }
+    var pctChange = stockReturn(openPrice, closePrice, dividendFactor);
+    priceResults.push({ ...pick, dividendFactor: dividendFactor, openPrice: openPrice, closePrice: closePrice, pctChange: pctChange, splitAdjustedThrough: splitAdjustedThrough, preSplitOpenPrice: preSplitOpenPrice == null ? null : preSplitOpenPrice });
     console.log('  ' + ticker + ': $' + openPrice.toFixed(2) + ' → $' + closePrice.toFixed(2) + ' (' + (pctChange >= 0 ? '+' : '') + pctChange.toFixed(2) + '%)');
   }
  
@@ -293,7 +307,7 @@ module.exports = async function handler(req, res) {
         member_id: r.member_id,
         category: 'Stock',
         delta: delta,
-        cause: r.pick + ' ' + (r.pctChange >= 0 ? '+' : '') + r.pctChange.toFixed(2) + '% ($' + r.openPrice.toFixed(2) + ' → $' + r.closePrice.toFixed(2) + ')',
+        cause: r.pick + ' ' + (r.pctChange >= 0 ? '+' : '') + r.pctChange.toFixed(2) + '% ($' + r.openPrice.toFixed(2) + ' → $' + r.closePrice.toFixed(2) + (r.dividendFactor > 1.00005 ? ' plus dividends' : '') + ')',
         source: 'update-stocks',
       });
     }

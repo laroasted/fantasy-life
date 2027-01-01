@@ -12,6 +12,8 @@
 // row locks are keyed by position; see api/_lib/rowLocks.js), event_majors by
 // event_order. Grouping below preserves input order within each pick.
 
+import { countsDividends, stockReturn } from '../constants/stock';
+
 // ── Sport categories that have rounds[] ──
 export const SPORT_CATS = ['NFL', 'MLB', 'NBA', 'NHL', 'NCAAF', 'NCAAB', 'MLS'];
 
@@ -205,12 +207,18 @@ export function shapeSeasonPayload({
     } else if (cat === 'Stock') {
       detailedData[cat] = catPicks.map(p => {
         const st = stockByPick[p.id];
+        // stock_prices.pct_change is price only. Where dividends count, the
+        // cron's picks.metric has the full return; the gap is the dividends.
+        const pricePct = st ? Number(st.pct_change) : 0;
+        const growth = st ? 1 + stockReturn(st.open_price, st.close_price) / 100 : 0;
+        const dividends = countsDividends(season.year) && p.metric != null && growth > 0;
         return {
           owner: memberNameById[p.member_id],
           pick: p.pick,
           openPrice: st ? Number(st.open_price) : 0,
           closePrice: st ? Number(st.close_price) : 0,
-          pctChange: st ? Number(st.pct_change) : 0,
+          pctChange: dividends ? Number(p.metric) : pricePct,
+          ...(dividends ? { dividendFactor: (1 + Number(p.metric) / 100) / growth } : {}),
           base: Number(p.base) || 0,
           total: Number(p.total) || 0,
           note: st?.note || '',

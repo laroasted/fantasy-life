@@ -213,7 +213,7 @@ describe('opening prices for a newly drafted season', () => {
     const symbol = url.split('/chart/')[1].split('?')[0];
     if (symbol === 'NOPE') return { ok: false, status: 404, json: async () => ({}) };
     const result = url.includes('interval=1d')
-      ? { meta: {}, timestamp: bars.map(([d]) => Date.parse(d + 'T13:30:00Z') / 1000), indicators: { quote: [{ close: bars.map(([, c]) => c) }] } }
+      ? { meta: {}, timestamp: bars.map(([d]) => Date.parse(d + 'T13:30:00Z') / 1000), indicators: { quote: [{ close: bars.map(([, c]) => c) }], adjclose: [{ adjclose: bars.map(([, c]) => (symbol === 'DIV' ? c / 1.1 : c)) }] } }
       : { meta: { regularMarketPrice: symbol === 'MSFT' ? 120 : 110 }, events: {} };
     return { ok: true, status: 200, json: async () => ({ chart: { result: [result] } }) };
   }); };
@@ -245,5 +245,19 @@ describe('opening prices for a newly drafted season', () => {
     const res = await runCron();
     expect(tables.stock_prices.map((p) => p.open_price)).toEqual([55, 100]);
     expect(res.body.results.Stock).toMatchObject({ unmatched: [{ member: 'm2', pick: 'NOPE' }], missingOpenPrice: [] });
+  });
+
+  test('dividends count from 2027, not before', async () => {
+    const run = async (year) => {
+      const tables = newSeason(['AAPL', 'DIV']);
+      tables.seasons[0].year = year;
+      tables.picks.forEach((p) => { p.season_year = year; });
+      global.__fakeDb = createFakeDb(tables);
+      yahoo();
+      await runCron();
+      return tables.picks.map((p) => p.metric);
+    };
+    expect(await run(2026)).toEqual([10, 10]);
+    expect(await run(2027)).toEqual([10, 21]); // 110 × 1.1 / 100
   });
 });

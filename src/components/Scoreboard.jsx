@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, useRef, memo } from "react";
 import { Lock, ArrowUpRight, ChevronDown, ChevronRight, TrendingUp, TrendingDown, Trophy } from "lucide-react";
 import { CATEGORY_ORDER, CATEGORY_LABELS, CATEGORY_BONUS_RULES, SPORT_CATEGORIES } from "../constants/categories";
+import { stockReturn } from "../constants/stock";
 import { MEMBER_COLORS } from "../constants/members";
 import { theme, cardStyle, shadow, font, space, type } from "../constants/theme";
 import { rowBackground, rowBorder, expandedWrapperStyle, expandedHeaderStyle, expandedFooterStyle, hasAnyLock, isPaywalled, getPaywallMessage } from "../utils/helpers";
@@ -712,6 +713,7 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
  
   // STOCK
   if (isStock) {
+   var dividendPct = d.pctChange - stockReturn(d.openPrice, d.closePrice);
    return (
     <div style={wp}>
      <div style={{ padding: `${space.sm}px ${space.md}px` }}>
@@ -727,6 +729,9 @@ export default function Scoreboard({ seasonData, surface, onUnlockPaywall, membe
         width: Math.min(100, Math.abs(d.pctChange || 0) + 5) + "%",
         background: d.pctChange >= 0 ? theme.grn : theme.red }} />
       </div>
+      {d.dividendFactor && dividendPct >= 0.05 && (
+       <div style={{ fontSize: 10, color: theme.dim, marginTop: space.xs }}>Includes +{dividendPct.toFixed(1)}% from reinvested dividends</div>
+      )}
       {d.note && <div style={{ fontSize: 10, color: "#64748b", marginTop: space.xs }}>{d.note}</div>}
      </div>
      <div style={ft}>
