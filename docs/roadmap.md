@@ -269,8 +269,12 @@ must fit under the 12-function cap (see item 3).
   projection sources. Fixed: nothing filled in a new season's opening stock
   prices, accented musicians chosen from the draft's suggestions scored 0
   weeks, short names like "Pink" got other artists' weeks, and F1 scored last
-  season's standings. Still to do: films (needs a TMDB token) and a practice
-  draft on two real phones.
+  season's standings. Still to do: a practice draft on two real phones.
+- ✅ Film rehearsal, draft day to Oscar night 2028. Fixed: names typed without
+  accents missed Oscar bonuses, a short title could be dropped as a duplicate of
+  a longer word ("Her" in "Brothers"), and a new film could borrow a past
+  season's numbers through a shared title. RT scores, 2027 box office and Oscar
+  pages were simulated.
 - Trim change-history prose from code comments (`App.jsx` is 1,674 lines);
   keep the "why", move PR history to commit messages.
 - Plan for the Vercel 12-function cap: consolidate further or upgrade.

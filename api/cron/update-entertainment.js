@@ -108,6 +108,8 @@ const { writeScoreEventsAndNotify } = require('../_lib/push');
 const { resolveFantasyYearEnd, parseInfoboxDate, fetchWikipediaWikitext } = require('../_lib/fantasyYear');
 const { extractCategoryBlock } = require('../_lib/awardPages');
 const { applyRowLocks } = require('../_lib/rowLocks');
+const { foldArtist } = require('../_lib/artistNames');
+const { normalizeStr } = require('../_lib/pickMatch');
 const { selectPicks, storedIdFor, namesAgree, createBackfiller } = require('../_lib/externalIds');
 const { TRIGGER_HEADER } = require('../_lib/cronRuns');
 
@@ -384,11 +386,17 @@ function extractWinnerAndNominees(sectionText, allowWinner) {
   return winners.length + nominees.length > 0 ? { winners: winners, nominees: nominees } : null;
 }
 
-function namesMatch(pickName, candidateName) {
-  var a = (pickName || '').toLowerCase().trim();
-  var b = (candidateName || '').toLowerCase().trim();
+// True when one text contains the other as whole words, both already folded
+// to words separated by single spaces.
+function containsWords(a, b) {
   if (!a || !b) return false;
-  return a === b || a.includes(b) || b.includes(a);
+  return (' ' + a + ' ').includes(' ' + b + ' ') || (' ' + b + ' ').includes(' ' + a + ' ');
+}
+
+// Accents and punctuation never count: a pick typed "Penelope Cruz" is
+// Wikipedia's "Penélope Cruz".
+function namesMatch(pickName, candidateName) {
+  return containsWords(foldArtist(pickName), foldArtist(candidateName));
 }
 
 // Each category's parsed result, cached for reuse across every pick in
@@ -634,9 +642,16 @@ function isLikelyNoise(film) {
   return d.boxOffice === 0 && (d.theatrical === false || !!film.titleNoise);
 }
 
+// A title as plain words for dedup: case, accents and punctuation dropped,
+// letters of every alphabet kept (a Japanese title must not become empty).
+function foldTitle(title) {
+  return normalizeStr(title).replace(/[^\p{L}\p{N}\p{M}\s]/gu, '').replace(/\s+/g, ' ').trim();
+}
+
 // Title dedup over one pick's credits. Two checks (either triggers a dedup):
-//   A) Title containment — one title is a substring of the other (any month)
-//      e.g. "The Mandalorian and Grogu" inside "Star Wars: The Mandalorian and Grogu"
+//   A) Title containment — one title is inside the other as whole words (any month)
+//      e.g. "The Mandalorian and Grogu" inside "Star Wars: The Mandalorian and Grogu",
+//      but not "Her" inside "Brothers"
 //   B) 2+ shared words of 4+ chars in the same release month
 // Of two duplicates, the one with box office wins (dedup must never lose
 // revenue: it runs before the handler's stored-value fallbacks), then a
@@ -656,15 +671,15 @@ function dedupeFilms(films) {
   for (var j = 0; j < films.length; j++) {
     var film = films[j];
     var dominated = false;
-    var filmLower = film.title.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+    var filmLower = foldTitle(film.title);
     var filmWords = filmLower.split(/\s+/).filter(function(w) { return w.length >= 4; });
 
     for (var k = 0; k < final.length; k++) {
       var existing = final[k];
-      var existingLower = existing.title.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+      var existingLower = foldTitle(existing.title);
       var isDupe = false;
 
-      if (filmLower.indexOf(existingLower) >= 0 || existingLower.indexOf(filmLower) >= 0) isDupe = true;
+      if (containsWords(filmLower, existingLower)) isDupe = true;
 
       if (!isDupe && film.releaseDate.substring(0, 7) === existing.releaseDate.substring(0, 7)) {
         var existingWords = existingLower.split(/\s+/).filter(function(w) { return w.length >= 4; });
@@ -817,6 +832,12 @@ async function handler(req, res) {
  
   var memberNameById = await loadMemberNames(supabase);
  
+  // Borrowing a film's numbers from another pick's row is limited to this
+  // season's picks: a new film can share its title with one from a past season.
+  var { data: seasonPicks, error: seasonPicksErr } = await supabase.from('picks').select('id').eq('season_year', seasonYear).in('category', ['Actor', 'Actress']);
+  if (seasonPicksErr) console.warn('  Season pick ids read failed, not borrowing film values this run:', seasonPicksErr.message);
+  var seasonPickIds = (seasonPicks || []).map(function(p) { return p.id; });
+
   var results = {};
   // Collected across both categories, then batch-written once at the end
   // via writeScoreEventsAndNotify (api/_lib/push.js) — same pattern
@@ -936,6 +957,7 @@ async function handler(req, res) {
               var { data: siblingRT } = await supabase
                 .from('film_entries')
                 .select('rotten_tom')
+                .in('pick_id', seasonPickIds)
                 .ilike('title', filmTitles[rti])
                 .gt('rotten_tom', 0)
                 .limit(1);
@@ -954,6 +976,7 @@ async function handler(req, res) {
               var { data: siblingBO } = await supabase
                 .from('film_entries')
                 .select('box_office, rotten_tom')
+                .in('pick_id', seasonPickIds)
                 .ilike('title', filmTitles[boi])
                 .gt('box_office', 0)
                 .limit(1);
