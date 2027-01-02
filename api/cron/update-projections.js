@@ -39,7 +39,8 @@
 
 const { startCron, loadActiveSeason, loadMemberNames, noteWriteError, finishRun, isFieldLocked } = require('../_lib/scoring');
 const { mlsSeason } = require('../_lib/mlsSeason');
-const { stripPickPrefix } = require('../_lib/pickMatch');
+const { stripPickPrefix, normalizeStr } = require('../_lib/pickMatch');
+const { foldArtist } = require('../_lib/artistNames');
 const { seasonTemplate } = require('../_lib/calendarTemplate');
 const { addDays } = require('../_lib/dates');
 
@@ -896,10 +897,11 @@ const QUALIFIER_BEFORE = new Set(['north', 'south', 'east', 'west', 'northern', 
 function escapeRegExp(str) { return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
 /** Whole-word match of `needle` inside `text` that isn't actually a
- * differently-named school sharing the same leading/trailing word. */
+ * differently-named school sharing the same leading/trailing word.
+ * Accents never count ("Montreal" is "CF Montréal"). */
 function mentionsTeam(text, needle) {
-  const hay = (text || '').toLowerCase();
-  const n = (needle || '').toLowerCase().trim();
+  const hay = normalizeStr(text || '');
+  const n = normalizeStr(needle || '').trim();
   if (!n) return false;
   const re = new RegExp('(^|[^a-z0-9&])' + escapeRegExp(n) + '(?=$|[^a-z0-9&])', 'g');
   let m;
@@ -986,11 +988,15 @@ function matchMarketProbabilities(allEvents, picksWithNameVariants, eventFilter,
     if (opts.targetYear && !marketIsForYear(question, ev.title || '', opts.targetYear)) return false;
     return true;
   };
+  // Accents never count, on either side: markets print "Timothee Chalamet"
+  // and "Timothée Chalamet" alike. People's names also ignore punctuation;
+  // team names keep it, since "Texas A&M" isn't "Texas".
+  const fold = strict ? (s) => normalizeStr(s || '').trim() : foldArtist;
   const textMatches = (m, needles) => {
     const question = (m.question || m.groupItemTitle || m.title || '');
     return strict
       ? needles.some((n) => mentionsTeam(question, n))
-      : needles.some((n) => question.toLowerCase().includes(n));
+      : needles.some((n) => fold(question).includes(n));
   };
 
   let marketsScanned = 0;
@@ -1019,7 +1025,7 @@ function matchMarketProbabilities(allEvents, picksWithNameVariants, eventFilter,
   const fieldRanks = {};
   let flatField = null; // set to the shared price if a matched event's whole field is untraded
   for (const entry of picksWithNameVariants) {
-    const needles = entry.nameVariants.map((v) => (v || '').toLowerCase().trim()).filter(Boolean);
+    const needles = entry.nameVariants.map(fold).filter(Boolean);
     let matchedPrice = null;
     let matchedFieldRank = null;
     for (const ev of events) {
@@ -1037,7 +1043,7 @@ function matchMarketProbabilities(allEvents, picksWithNameVariants, eventFilter,
         if (textMatches(m, needles)) candidates.push(m);
       }
       if (candidates.length === 0) continue;
-      const exact = strict ? candidates.find((m) => needles.includes((m.groupItemTitle || '').toLowerCase().trim())) : null;
+      const exact = strict ? candidates.find((m) => needles.includes(fold(m.groupItemTitle))) : null;
       for (const m of (exact ? [exact] : candidates)) {
         const price = marketYesPrice(m);
         if (price !== null) {
