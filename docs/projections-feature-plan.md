@@ -550,14 +550,9 @@ problem — not an odds-matching bug, a methodology gap:
 - ~~NCAAF/NCAAB bonus still on the single-market fractional-EV model~~ —
   done 2026-12, see "Bracket-slot ladders" at the end of this doc.
   (Actor/Actress/Musician later got their own award-shaped paths.)
-- `findMarketProbabilitiesForPicks` (and `applyF1FeaturedRaceBonus`'s
-  per-race searches) still don't normalize diacritics the way
-  update-events.js's `normalizeStr` does for ESPN name matching — a
-  driver/player name with an accent (not an issue for any example seen
-  live so far) could fail to match a betting market's plain-ASCII
-  question text. Same class of gap as the existing team-name-alias
-  table: fix if/when a live diagnostic actually shows it, not guessed at
-  in advance.
+- ~~Betting-market matching doesn't ignore accents~~ — done 2027-01:
+  `matchMarketProbabilities` folds accents on both sides for people and
+  teams, and punctuation too for people.
 
 ## Tenth iteration — two more live findings: one real data gap, one real
 bug (caught by the user's own domain knowledge, not from a stack trace)
