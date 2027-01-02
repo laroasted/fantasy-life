@@ -37,6 +37,19 @@ test("a win replaces the nomination, and only from ceremony day", () => {
   expect(score("Actress", "Kate Hudson", AIRED, true).tier).toBe(3);
 });
 
+test("accents and punctuation in a name never cost a bonus", () => {
+  expect(score("Actor", "Timothee Chalamet", AIRED, true).tier).toBe(3);
+  expect(score("Actor", "Michael B Jordan", AIRED, true).tier).toBe(10);
+  const page = AIRED.replace("[[Jessie Buckley]]", "[[Penélope Cruz]]").replace("[[Kate Hudson]]", "[[Lupita Nyong'o]]");
+  expect(score("Actress", "Penelope Cruz", page, true)).toEqual({ tier: 10, label: "Won Best Actress (Hamnet)" });
+  expect(score("Actress", "Lupita Nyongo", page, true).tier).toBe(3);
+});
+
+test("names match on whole words, not parts of one", () => {
+  const page = AIRED.replace("[[Sean Penn]]", "[[Sean Pennington]]");
+  expect(score("Actor", "Sean Penn", page, true)).toBeNull();
+});
+
 test("a role named after a real person isn't that person's nomination", () => {
   expect(score("Actress", "Anne Hathaway", AIRED, true)).toBeNull();
   expect(score("Actress", "Jessie Buckley", AIRED, true).tier).toBe(10);

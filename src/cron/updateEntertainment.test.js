@@ -192,6 +192,31 @@ test("OMDb daily limit keeps the stored RT score", async () => {
   expect(global.__scoreEvents).toEqual([]);
 });
 
+describe("a film with no numbers of its own", () => {
+  // Star Two's New Film reads 0 on TMDB and OMDb; Star Three has a row with the same title.
+  const seedSharedTitle = (seasonOfOtherPick) => {
+    const t = global.__fakeDb.tables;
+    t.picks.push({ id: 3, season_year: seasonOfOtherPick, category: "Actress", member_id: "alice", pick: "Star Three", base: 0, bonus: 0, metric: 0 });
+    t.film_entries.push({ id: 12, pick_id: 3, title: "New Film", release_date: "06-01-26", box_office: 180, rotten_tom: 50, score: 90, note: null });
+    installFetch((url) => (/\/person\/1002\/movie_credits/.test(url)
+      ? jsonResponse(200, { cast: [{ id: 999, title: "New Film", release_date: "2026-10-01" }] }) : null));
+  };
+
+  test("doesn't borrow from a past season's film with the same title", async () => {
+    seedSharedTitle(2025);
+    await runCron();
+    const row = global.__fakeDb.tables.film_entries.find((f) => f.pick_id === 2 && f.title === "New Film");
+    expect(row).toMatchObject({ box_office: 0, rotten_tom: 0, score: 0 });
+  });
+
+  test("still borrows from this season's picks, Actor and Actress alike", async () => {
+    seedSharedTitle(2026);
+    await runCron();
+    const row = global.__fakeDb.tables.film_entries.find((f) => f.pick_id === 2 && f.title === "New Film");
+    expect(row).toMatchObject({ box_office: 180, rotten_tom: 50, score: 90 });
+  });
+});
+
 test("film list outage leaves the pick's films and rank untouched", async () => {
   installFetch((url) => (url.includes("/person/1001/movie_credits") ? jsonResponse(503, {}) : null));
   await runCron();
@@ -771,6 +796,18 @@ describe("noise helpers", () => {
     const a = { tmdbId: 3, title: "The Mandalorian and Grogu", releaseDate: "2026-05-22", details: { boxOffice: 1, theatrical: true } };
     const b = { tmdbId: 4, title: "Star Wars: The Mandalorian and Grogu", releaseDate: "2026-05-22", details: { boxOffice: 1, theatrical: true } };
     expect(cron.dedupeFilms([a, b]).map((f) => f.tmdbId)).toEqual([4]);
+  });
+
+  test("dedup matches whole words only, in any alphabet", () => {
+    const f = (tmdbId, title, releaseDate) => ({ tmdbId, title, releaseDate, details: { boxOffice: 50, theatrical: true } });
+    const ids = (...films) => cron.dedupeFilms(films).map((x) => x.tmdbId);
+    const her = f(1, "Her", "2027-05-01"), brothers = f(2, "Brothers", "2027-09-01"), tokyo = f(3, "東京", "2027-06-01");
+    expect(ids(her, brothers, tokyo)).toEqual([1, 2, 3]);
+    expect(ids(tokyo, brothers, her)).toEqual([3, 2, 1]);
+    // Real duplicates still fold, whatever the accents and punctuation.
+    expect(ids(tokyo, f(4, "東京", "2027-06-02"))).toHaveLength(1);
+    expect(ids(f(5, "Amélie", "2027-06-01"), f(6, "Amelie - A Sneak Peek", "2027-07-01"))).toHaveLength(1);
+    expect(ids(f(7, "Spider-Man", "2027-06-01"), f(8, "Making 'Spider-Man'", "2027-07-01"))).toHaveLength(1);
   });
 
   test("isLikelyNoise", () => {
